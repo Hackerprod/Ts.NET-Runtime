@@ -21,6 +21,9 @@ public sealed class ExecutionContext : IDisposable
     private readonly CancellationTokenSource _cts;
     private bool _disposed;
 
+    internal object MathIdentity { get; } = new();
+    internal bool IsDisposed => _disposed;
+
     public long InstructionCount { get; set; }
     public Stack<CallFrame> CallStack { get; } = new();
     public CancellationToken CancellationToken => _cts.Token;
@@ -1786,6 +1789,9 @@ public sealed class Interpreter
                         break;
                     }
 
+                    if (!ctx.IsDisposed && module.TryGetMathHookSite(frame.Function, instructionOffset, out var hooks))
+                        obj.AttachMathHooks(new MathObjectHooks(module.MathIdentity, ctx.MathIdentity, hooks.ValueOfFunction, hooks.ToStringFunction));
+
                     string ctorName = $"{typeName}::.ctor";
                     if (module.FunctionIndex.TryGetValue(ctorName, out int ctorIdx))
                     {
@@ -3329,7 +3335,267 @@ public sealed class Interpreter
             }
         }
 
+        if (Builtins.TryGetMathConsumption(name, out int consumes) && consumes != 0)
+            return InvokeMathBuiltin(builtin, args, consumes, module, context, caller);
+
         return builtin(args);
+    }
+
+    private TsValue InvokeMathBuiltin(Func<TsValue[], TsValue> builtin, TsValue[] args, int consumes,
+        BytecodeModule module, ExecutionContext context, CallFrame caller)
+    {
+        int count = consumes < 0 ? args.Length : Math.Min(consumes, args.Length);
+        bool needsContext = false;
+        for (int i = 0; i < count; i++)
+            needsContext |= args[i] is TsObjectValue or TsArrayValue or TsUint8ArrayValue;
+        if (!needsContext)
+            return builtin(args); // the unchanged primitive-only path (including its BigInt errors)
+
+        // Only relevant arguments can invoke coercion or allocate a temporary slot.
+        long pending = 64 + 48L * count; // array slots plus boxed normalized numeric wrappers
+        CheckMathSpace(context, pending);
+        var converted = new TsValue[count];
+        for (int i = 0; i < count; i++)
+        {
+            double n = args[i] switch
+            {
+                TsObjectValue obj => Builtins.ConvertMathPrimitive(MathObjectPrimitive(obj, false, module, context, caller, pending)),
+                TsArrayValue or TsUint8ArrayValue => new MathJoin(this, module, context, caller, pending).Number(args[i]),
+                var other => Builtins.ConvertMathPrimitive(other)
+            };
+            CheckMathSpace(context, pending);
+            converted[i] = TsValue.FromFloat64(n);
+        }
+        return builtin(converted);
+    }
+
+    private static bool IsMathPrimitive(TsValue value) => value is TsNull or TsVoid or TsBoolValue or TsStringValue or
+        TsInt32Value or TsInt64Value or TsUInt64Value or TsFloat32Value or TsFloat64Value or TsDecimalValue or TsBigIntValue;
+
+    private TsValue MathObjectPrimitive(TsObjectValue receiver, bool stringHint, BytecodeModule module,
+        ExecutionContext context, CallFrame caller, long pending)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            bool text = (i == 0) == stringHint;
+            string selector = text ? "toString" : "valueOf";
+            TsValue result;
+            if (receiver.Value.Fields.TryGetValue(selector, out var own))
+            {
+                // Presence, not truthiness: even undefined suppresses a fallback.
+                if (own is not TsFunctionValue method)
+                    continue;
+                result = InvokeCallable(method, [], module, context, caller, receiver);
+            }
+            else if (receiver.Value.MathHooks is { } brand && !context.IsDisposed &&
+                ReferenceEquals(brand.Image, module.MathIdentity) && ReferenceEquals(brand.Context, context.MathIdentity) &&
+                (text ? brand.ToStringTarget : brand.ValueOfTarget) is int target && target >= 0)
+            {
+                var fn = module.Functions[target];
+                _profile.RecordCall(module.Name, fn.Name);
+                var frame = CreateCallFrame(fn, caller, [receiver], context, invocationReceiver: receiver);
+                result = ExecuteManagedFrame(fn, frame, module, context);
+            }
+            else if (text)
+            {
+                if (NativeDate.TryGetTimestamp(receiver, out double time))
+                {
+                    // A Date's absent toString fallback is nonnumeric (also in a join).
+                    // ISO is existing Date formatting, not Date constructor parsing or its join projection.
+                    CheckMathSpace(context, pending + 1024);
+                    return TsValue.FromString(double.IsNaN(time) ? "Invalid Date" : NativeDate.FormatIso(time));
+                }
+                return TsValue.FromString("[object Object]");
+            }
+            else if (NativeDate.TryGetTimestamp(receiver, out _))
+            {
+                return NativeDate.ValueOfMethod.Invoke(receiver);
+            }
+            else continue; // ordinary default valueOf returns the object itself
+
+            CheckMathSpace(context, pending);
+            if (IsMathPrimitive(result))
+                return result;
+            // Only a primitive wins; no recursive conversion of the hook's object result.
+        }
+        throw Builtins.ArrayScriptError("TypeError", "Cannot convert object to primitive value");
+    }
+
+    private static void CheckMathSpace(ExecutionContext context, long needed)
+    {
+        long limit = Math.Min(context.Heap.MaxBytes, context.Limits.MaximumMemoryBytes);
+        long used = context.Heap.LogicalBytes;
+        if (used > limit || needed > limit - used)
+            throw new InvalidOperationException("Memory limit exceeded while joining Math argument");
+    }
+
+    // Math-only bounded iterative join. Snapshot each active array's length,
+    // re-read each slot at consumption time, and keep cycles local to the active path.
+    private ref struct MathJoin(Interpreter interpreter, BytecodeModule module, ExecutionContext context,
+        CallFrame caller, long allocated)
+    {
+        private struct Level(TsArray array)
+        {
+            internal readonly TsArray Array = array;
+            internal readonly int Count = array.Count;
+            internal int Index = 0;
+        }
+        private char[]? _text;
+        private Level[]? _levels;
+        private int _length, _depth;
+        private long _allocated = allocated;
+
+        internal double Number(TsValue start)
+        {
+            AppendElement(start);
+            while (_depth != 0)
+            {
+                TsValue element;
+                {
+                    Charge(1);
+                    ref var level = ref _levels![_depth - 1];
+                    if (level.Index == level.Count)
+                    {
+                        level = default;
+                        _depth--;
+                        continue;
+                    }
+
+                    int index = level.Index++;
+                    if (index != 0) Append(",");
+                    element = level.Array.Get(index);
+                }
+                AppendElement(element);
+            }
+            Charge(_length);
+            return EcmaNumberText.Parse(_text.AsSpan(0, _length));
+        }
+
+        private void AppendElement(TsValue value)
+        {
+            Charge(1);
+            switch (value)
+            {
+                case TsNull or TsVoid: break; // hole, explicit null, and undefined are empty elements
+                case TsArrayValue array:
+                    for (int i = _depth - 1; i >= 0; i--)
+                    {
+                        Charge(1);
+                        if (ReferenceEquals(array.Value, _levels![i].Array))
+                            return;
+                    }
+                    if (_depth == (_levels?.Length ?? 0))
+                    {
+                        int size = Growth(_depth, _depth + 1);
+                        Reserve(64 + size * 24L);
+                        Charge(_depth);
+                        Array.Resize(ref _levels, size);
+                    }
+                    _levels![_depth++] = new Level(array.Value);
+                    break;
+                case TsUint8ArrayValue bytes:
+                    for (int i = 0; i < bytes.Length; i++)
+                    {
+                        Charge(1);
+                        if (i != 0) Append(",");
+                        AppendNumber(bytes.Get(i));
+                    }
+                    break;
+                case TsObjectValue obj:
+                    AppendScalar(interpreter.MathObjectPrimitive(obj, true, module, context, caller, _allocated));
+                    break;
+                default:
+                    AppendScalar(value);
+                    break;
+            }
+        }
+
+        private void AppendScalar(TsValue value)
+        {
+            switch (value)
+            {
+                case TsVoid: Append("undefined"); break;
+                case TsNull: Append("null"); break;
+                case TsStringValue s: Append(s.Value); break;
+                case TsBoolValue b: Append(b.Value ? "true" : "false"); break;
+                case TsInt32Value n: AppendNumber(n.Value); break;
+                case TsInt64Value n: AppendNumber(n.Value); break;
+                case TsUInt64Value n: AppendNumber(n.Value); break;
+                case TsFloat32Value n: AppendDouble(n.Value); break;
+                case TsFloat64Value n: AppendDouble(n.Value); break;
+                case TsDecimalValue n: AppendDouble((double)n.Value); break;
+                case TsBigIntValue n:
+                    long bits = n.Value.GetBitLength();
+                    if (bits > int.MaxValue - 3)
+                        throw new InvalidOperationException("Execution limit exceeded");
+                    long digits = bits / 3 + 3;
+                    Charge(bits + 1 + (bits / 32) * (bits / 32));
+                    Reserve(64 + 32 * digits); // bounded decimal formatting scratch
+                    EnsureChars((int)digits);
+                    if (!n.Value.TryFormat(_text.AsSpan(_length), out int used, default, CultureInfo.InvariantCulture))
+                        throw new InvalidOperationException("Math BigInt text exceeded its checked bound");
+                    Charge(used);
+                    _length += used;
+                    break;
+                default: Append("[object Object]"); break; // represented nonnumeric defaults, never CLR ToString
+            }
+        }
+
+        private void AppendDouble(double value)
+        {
+            // Reuse the existing ES canonical binary64 text conversion. Its
+            // scratch is bounded independently of the array or user text.
+            Reserve(1024);
+            Charge(32);
+            Append(Uint8ArrayOperations.CanonicalNumberText(value));
+        }
+
+        private void AppendNumber<T>(T value) where T : ISpanFormattable
+        {
+            Span<char> text = stackalloc char[32];
+            if (!value.TryFormat(text, out int count, default, CultureInfo.InvariantCulture))
+                throw new InvalidOperationException("Math numeric text exceeded its fixed buffer");
+            Append(text[..count]);
+        }
+
+        private void Append(scoped ReadOnlySpan<char> text)
+        {
+            if (text.IsEmpty) return;
+            Charge(text.Length);
+            EnsureChars(text.Length);
+            text.CopyTo(_text.AsSpan(_length));
+            _length += text.Length;
+        }
+
+        private void EnsureChars(int additional)
+        {
+            long needed = (long)_length + additional;
+            if (needed <= (_text?.Length ?? 0)) return;
+            if (needed > Array.MaxLength)
+                throw new InvalidOperationException("Memory limit exceeded while joining Math argument");
+            int size = Growth(_text?.Length ?? 0, (int)needed);
+            Reserve(64 + sizeof(char) * (long)size);
+            Charge(_length);
+            Array.Resize(ref _text, size);
+        }
+
+        private static int Growth(int old, int min) =>
+            (int)Math.Max(min, Math.Min(Array.MaxLength, Math.Max(8L, (long)old * 2)));
+
+        private void Reserve(long bytes)
+        {
+            CheckMathSpace(context, _allocated + bytes);
+            _allocated += bytes;
+        }
+
+        private void Charge(long count)
+        {
+            context.CheckCancellation();
+            long used = context.InstructionCount, limit = context.Limits.MaximumInstructions;
+            if (used > limit || count > limit - used)
+                throw new InvalidOperationException("Execution limit exceeded");
+            context.InstructionCount = used + count;
+        }
     }
 
     // Invokes any callable value (module function, closure, builtin, host

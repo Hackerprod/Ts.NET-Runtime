@@ -581,7 +581,10 @@ public sealed class Parser
             var method = new MethodDeclarationSyntax(name, parameters, returnType, body, isAsync, range,
                 mods.Any(m => m.Token.Kind == TokenKind.StaticKeyword),
                 mods.Any(m => m.Token.Kind == TokenKind.AbstractKeyword),
-                isPrivateName);
+                isPrivateName)
+            {
+                HasNonPublicAccess = mods.Any(m => m.Token.Kind is TokenKind.PrivateKeyword or TokenKind.ProtectedKeyword)
+            };
             method.GenericParameters.AddRange(genericParams);
             if (decorators != null)
                 method.Decorators.AddRange(decorators);

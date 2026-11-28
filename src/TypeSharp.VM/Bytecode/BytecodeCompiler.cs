@@ -37,20 +37,59 @@ public sealed class BytecodeFunction
     }
 }
 
+internal readonly record struct MathHookSite(int AllocationFunction, int OpcodeOffset,
+    int ValueOfFunction, int ToStringFunction, string Owner);
+
 public sealed class BytecodeModule
 {
     public string Name { get; }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
+    internal IReadOnlyList<MathHookSite> MathHookSites { get; }
+    internal object MathIdentity { get; } = new();
+    private readonly Dictionary<BytecodeFunction, int>? _mathOrdinals;
 
-    public BytecodeModule(string name, BytecodeFunction[] functions)
+    public BytecodeModule(string name, BytecodeFunction[] functions) : this(name, functions, []) { }
+
+    internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites)
     {
+        MathHookSites = Array.AsReadOnly(mathHookSites.ToArray());
+        if (MathHookSites.Count > 0)
+        {
+            _mathOrdinals = new Dictionary<BytecodeFunction, int>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < functions.Length; i++)
+                _mathOrdinals.TryAdd(functions[i], i);
+        }
         Name = name;
         Functions = functions;
         FunctionIndex = new Dictionary<string, int>();
 
         for (int i = 0; i < functions.Length; i++)
             FunctionIndex[functions[i].Name] = i;
+    }
+
+    internal bool TryGetMathHookSite(BytecodeFunction function, int offset, out MathHookSite site)
+    {
+        if (_mathOrdinals != null && _mathOrdinals.TryGetValue(function, out int ordinal) &&
+            ReferenceEquals(Functions[ordinal], function))
+        {
+            int lo = 0, hi = MathHookSites.Count - 1;
+            while (lo <= hi)
+            {
+                int mid = lo + (hi - lo) / 2;
+                var row = MathHookSites[mid];
+                int order = row.AllocationFunction.CompareTo(ordinal);
+                if (order == 0) order = row.OpcodeOffset.CompareTo(offset);
+                if (order == 0)
+                {
+                    site = row;
+                    return true;
+                }
+                if (order < 0) lo = mid + 1; else hi = mid - 1;
+            }
+        }
+        site = default;
+        return false;
     }
 }
 
@@ -69,18 +108,47 @@ public static class BytecodeCompiler
     public static BytecodeModule Compile(ModuleIR module)
     {
         var functions = new BytecodeFunction[module.Functions.Count];
+        var sites = new List<MathHookSite>();
+        Dictionary<FunctionIR, int>? ordinals = null;
+        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null))))
+        {
+            ordinals = new Dictionary<FunctionIR, int>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < module.Functions.Count; i++)
+                if (!ordinals.TryAdd(module.Functions[i], i))
+                    ordinals[module.Functions[i]] = -1;
+        }
 
         for (int i = 0; i < module.Functions.Count; i++)
         {
-            functions[i] = CompileFunction(module.Functions[i]);
+            int allocationFunction = i;
+            void Record(Instruction instruction, int offset)
+            {
+                var pair = instruction.MathHooks!;
+                if (instruction.Opcode != Opcode.NewObject || instruction.OperandObject is not string owner ||
+                    owner != pair.Owner || !BytecodeVerifier.IsMathHookOwner(owner))
+                    return;
+
+                int value = pair.ValueOf == null ? -1 : ordinals!.GetValueOrDefault(pair.ValueOf, -1);
+                int text = pair.Text == null ? -1 : ordinals!.GetValueOrDefault(pair.Text, -1);
+                // A lost exact IR target cannot be recovered by a name lookup.
+                if (value < 0 && pair.ValueOf != null || text < 0 && pair.Text != null ||
+                    value == text || ordinals![module.Functions[allocationFunction]] != allocationFunction)
+                    return;
+                if (sites.Count >= BytecodeVerifier.MaxMathHookEntries)
+                    throw new BytecodeCompilationException("Too many nominal Math hook sites");
+                sites.Add(new MathHookSite(allocationFunction, offset, value, text, owner));
+            }
+            functions[i] = CompileFunction(module.Functions[i], ordinals != null ? Record : null);
         }
 
-        var bytecode = new BytecodeModule(module.Name, functions);
+        var bytecode = new BytecodeModule(module.Name, functions, sites);
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
 
-    public static BytecodeFunction CompileFunction(FunctionIR function)
+    public static BytecodeFunction CompileFunction(FunctionIR function) => CompileFunction(function, null);
+
+    private static BytecodeFunction CompileFunction(FunctionIR function, Action<Instruction, int>? recordMathSite)
     {
         var writer = new BytecodeWriter();
 
@@ -99,6 +167,8 @@ public static class BytecodeCompiler
             {
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
+                if (instr.MathHooks != null)
+                    recordMathSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
             }
         }

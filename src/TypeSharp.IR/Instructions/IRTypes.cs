@@ -1,5 +1,7 @@
 using TypeSharp.Semantics.TypeSystem;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.VM")]
+
 namespace TypeSharp.IR;
 
 public enum Opcode
@@ -141,8 +143,12 @@ public enum Opcode
     NormalizeObjectRestKey, LoadObjectRestKey, ObjectRestComputed,
 }
 
+// Side-data holds exact emitted function identities; it is not an instruction operand.
+internal sealed record MathHookTargets(string Owner, FunctionIR? ValueOf, FunctionIR? Text);
+
 public sealed class Instruction
 {
+    internal MathHookTargets? MathHooks { get; set; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }

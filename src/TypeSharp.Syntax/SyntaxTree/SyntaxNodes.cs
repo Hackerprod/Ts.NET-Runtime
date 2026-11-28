@@ -1,3 +1,5 @@
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.Semantics")]
+
 namespace TypeSharp.Syntax.SyntaxTree;
 
 public enum SyntaxNodeType
@@ -988,6 +990,7 @@ public sealed class PropertyDeclarationSyntax : SyntaxNode
 
 public sealed class MethodDeclarationSyntax : SyntaxNode
 {
+    internal bool HasNonPublicAccess { get; init; }
     public string Name { get; }
     public List<ParameterSyntax> Parameters { get; }
     public TypeSyntax? ReturnType { get; }

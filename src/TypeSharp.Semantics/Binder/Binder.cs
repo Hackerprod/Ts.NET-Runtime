@@ -297,8 +297,18 @@ public sealed class Binder
         return function;
     }
 
+    // Each registration is for the exact currently defined lexical symbol, including
+    // colliding declarations and class expressions that later lifting may hide.
+    private sealed record MathClassCandidate(ClassSymbol Symbol, string SourceName, bool IsOrdinary)
+    {
+        internal BoundClassDeclaration? Declaration { get; set; }
+    }
+
+    private readonly Dictionary<ClassSymbol, MathClassCandidate> _mathClasses = new(ReferenceEqualityComparer.Instance);
+
     public BoundSourceFile Bind(SourceFileSyntax sourceFile)
     {
+        _mathClasses.Clear();
         _currentSourceFileName = sourceFile.FileName;
         var members = new List<BoundNode>();
 
@@ -344,7 +354,56 @@ public sealed class Binder
 
         RegisterTopLevelSymbols(sourceFile);
         ReportNeverInitializedLocalReads();
-        return new BoundSourceFile(sourceFile.FileName, members);
+        return new BoundSourceFile(sourceFile.FileName, members)
+        {
+            MathHookClasses = FinalizeMathHookClasses()
+        };
+    }
+
+    private IReadOnlySet<ClassSymbol> FinalizeMathHookClasses()
+    {
+        var typeCounts = new Dictionary<TsClassType, int>(ReferenceEqualityComparer.Instance);
+        var ownerCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var callableCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        static void Add<K>(Dictionary<K, int> counts, K key) where K : notnull =>
+            counts[key] = counts.GetValueOrDefault(key) + 1;
+        foreach (var entry in _mathClasses.Values)
+        {
+            var owner = entry.Symbol.Name; // same declaration owner used by GenerateClass
+            Add(typeCounts, entry.Symbol.ClassType);
+            Add(ownerCounts, owner);
+            if (entry.Declaration is not { } declaration) continue;
+            // Count every emitted callable before class-name/lifted-function dedupe.
+            foreach (var member in declaration.Members)
+            {
+                var name = member switch
+                {
+                    BoundMethodDeclaration method => $"{owner}::{method.Symbol.RuntimeName ?? method.Symbol.Name}",
+                    BoundConstructorDeclaration => $"{owner}::.ctor",
+                    BoundAccessorDeclaration a => a.IsGetter
+                        ? a.Symbol.GetterName ?? $"{owner}::get:{a.Symbol.Name}"
+                        : a.Symbol.SetterName ?? $"{owner}::set:{a.Symbol.Name}",
+                    BoundStaticBlock block => $"{owner}::static:{block.Ordinal}",
+                    _ => null
+                };
+                if (name != null) Add(callableCounts, name);
+            }
+        }
+
+        var eligible = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
+        foreach (var entry in _mathClasses.Values)
+        {
+            if (!entry.IsOrdinary || entry.Declaration is not { } decl ||
+                entry.Symbol.ClassType.BaseType != null ||
+                typeCounts[entry.Symbol.ClassType] != 1 || ownerCounts[entry.SourceName] != 1 ||
+                callableCounts.GetValueOrDefault($"{entry.SourceName}::.ctor") > 1)
+                continue;
+            var hooks = decl.Members.OfType<BoundMethodDeclaration>().Where(m => m.IsDeclaredMathHook).ToArray();
+            if (hooks.Length != 0 && hooks.All(m =>
+                callableCounts.GetValueOrDefault($"{entry.SourceName}::{m.Symbol.Name}") == 1))
+                eligible.Add(entry.Symbol);
+        }
+        return eligible;
     }
 
     private void RegisterTopLevelSymbols(SourceFileSyntax sourceFile)
@@ -1061,6 +1120,17 @@ public sealed class Binder
 
         if (defineSymbol)
             _symbolTable.Define(sym);
+        bool decorated = (decorators?.Count ?? 0) != 0 || classMembers.Any(member => member switch
+        {
+            MethodDeclarationSyntax method => method.Decorators.Count != 0,
+            FieldDeclarationSyntax field => field.Decorators.Count != 0,
+            AccessorDeclarationSyntax accessor => accessor.Decorators.Count != 0,
+            ConstructorDeclarationSyntax ctor => ctor.Decorators.Count != 0,
+            _ => false
+        });
+        var mathCandidate = new MathClassCandidate(sym, name, defineSymbol && !isAbstract && !decorated
+            && baseTypeSyntax == null && genericParameters.Count == 0);
+        _mathClasses.Add(sym, mathCandidate);
         PushTypeParameters(genericParameters);
         _symbolTable.PushScope();
 
@@ -1155,6 +1225,7 @@ public sealed class Binder
         }
 
         var declaration = new BoundClassDeclaration(sym, members);
+        mathCandidate.Declaration = declaration;
         if (decorators != null)
             declaration.Decorators.AddRange(decorators.Select(decorator => BindExpression(decorator.Expression)));
         ValidateAbstractImplementation(classType, range.Start);
@@ -1344,7 +1415,15 @@ public sealed class Binder
                     _functionDepth--;
                     _symbolTable.PopScope();
                     PopTypeParameters();
-                    var boundMethod = new BoundMethodDeclaration(classType.Name, methodSym, body!) { Receiver = receiver };
+                    var boundMethod = new BoundMethodDeclaration(classType.Name, methodSym, body!)
+                    {
+                        Receiver = receiver,
+                        IsDeclaredMathHook = receiver.Kind == BoundReceiverKind.InstanceMethod &&
+                            methodSym.AccessModifier == TsAccessModifier.Public && !method.HasNonPublicAccess &&
+                            !methodSym.IsStatic && !methodSym.IsAsync && !methodSym.IsAbstract &&
+                            !methodSym.IsPrivateName && method.Decorators.Count == 0 &&
+                            (methodSym.Name is "valueOf" or "toString") && methodSym.RuntimeName == methodSym.Name
+                    };
                     boundMethod.Decorators.AddRange(method.Decorators.Select(decorator => BindExpression(decorator.Expression)));
                     return boundMethod;
                 }
@@ -4675,10 +4754,18 @@ public sealed class Binder
 
     private BoundNode BindNew(NewExpressionSyntax newExpr)
     {
-        bool intrinsicArray = false;
-        var type = newExpr.Type is NamedTypeSyntax { Name: "Array" } named
-            ? ResolveNamedType(named, out intrinsicArray)
+        bool intrinsicArray = false, ordinaryClassBranch = false;
+        var type = newExpr.Type is NamedTypeSyntax named
+            ? ResolveNamedType(named, out intrinsicArray, out ordinaryClassBranch)
             : ResolveType(newExpr.Type);
+        ClassSymbol? mathAllocation = null;
+        if (ordinaryClassBranch && newExpr.Type is NamedTypeSyntax allocation &&
+            allocation.TypeArguments.Count == 0 && !allocation.Name.Contains('.') &&
+            _symbolTable.Lookup(allocation.Name) is ClassSymbol selected &&
+            _mathClasses.TryGetValue(selected, out var proof) && proof.IsOrdinary &&
+            string.Equals(proof.SourceName, allocation.Name, StringComparison.Ordinal) &&
+            ReferenceEquals(selected.ClassType, type))
+            mathAllocation = selected;
         var args = newExpr.Arguments.Select((argument, i) =>
             i == 0 && type is TsMapType map && argument is ArrayLiteralExpressionSyntax outer
                 ? BindMapEntryLiteral(outer, map)
@@ -4702,7 +4789,7 @@ public sealed class Binder
                 newExpr.Range.Start);
         }
 
-        return new BoundNewExpression(type, args);
+        return new BoundNewExpression(type, args) { MathDeclaredAllocation = mathAllocation };
     }
 
     private BoundArrayLiteralExpression BindMapEntryLiteral(ArrayLiteralExpressionSyntax outer, TsMapType map)
@@ -6045,11 +6132,12 @@ public sealed class Binder
         }
     }
 
-    private TsType ResolveNamedType(NamedTypeSyntax named) => ResolveNamedType(named, out _);
+    private TsType ResolveNamedType(NamedTypeSyntax named) => ResolveNamedType(named, out _, out _);
 
-    private TsType ResolveNamedType(NamedTypeSyntax named, out bool intrinsicArray)
+    private TsType ResolveNamedType(NamedTypeSyntax named, out bool intrinsicArray, out bool ordinaryClassBranch)
     {
         intrinsicArray = false;
+        ordinaryClassBranch = false;
         if (named.Name == "null")
             return TsType.Null;
         if (named.Name == "undefined")
@@ -6145,6 +6233,7 @@ public sealed class Binder
                 var typeArgs = named.TypeArguments.Select(ResolveType).ToList();
                 return new TsGenericType(classType, typeArgs);
             }
+            ordinaryClassBranch = true;
             return classType;
         }
 

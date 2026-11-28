@@ -4,6 +4,8 @@ using TypeSharp.Syntax;
 using TypeSharp.Syntax.Diagnostics;
 using TypeSharp.Syntax.SyntaxTree;
 
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.IR")]
+
 namespace TypeSharp.Semantics.Binder;
 
 public class BoundNode
@@ -391,6 +393,7 @@ public sealed class BoundConditionalExpression : BoundNode
 
 public sealed class BoundNewExpression : BoundNode
 {
+    internal ClassSymbol? MathDeclaredAllocation { get; init; }
     public TsType ConstructedType { get; }
     public List<BoundNode> Arguments { get; }
 
@@ -780,6 +783,7 @@ public sealed class BoundFunctionDeclaration : BoundNode
 
 public sealed class BoundMethodDeclaration : BoundNode
 {
+    internal bool IsDeclaredMathHook { get; init; }
     public BoundReceiver? Receiver { get; init; }
     public string ClassName { get; }
     public MethodSymbol Symbol { get; }
@@ -912,6 +916,7 @@ public sealed class BoundImportDeclaration : BoundNode
 
 public sealed class BoundSourceFile : BoundNode
 {
+    internal IReadOnlySet<ClassSymbol> MathHookClasses { get; init; } = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     public string FileName { get; }
     public List<BoundNode> Members { get; }
 

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 
 namespace TypeSharp.VM.Bytecode;
 
@@ -25,6 +26,75 @@ public static partial class BytecodeVerifier
                 Fail(function, "rest parameter must be the last parameter");
             VerifyFunction(function);
         }
+        VerifyMathHookSites(module);
+    }
+
+    internal const int MaxMathHookEntries = 1_000_000;
+    internal const int MaxMathHookOwnerBytes = 1_000_000;
+    internal static readonly UTF8Encoding MathHookUtf8 = new(false, true);
+
+    internal static bool IsMathHookOwner(string owner)
+    {
+        if (owner == null || owner.Length == 0 || owner.Length > MaxMathHookOwnerBytes || owner[0] == '\uFEFF' ||
+            owner.Contains('.') || owner.Contains(':') || owner.StartsWith("$class_expr_", StringComparison.Ordinal) ||
+            owner is "Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or
+                "Array" or "ReadonlyArray" or "ArrayBuffer" or "Uint8Array" or "Uint8ClampedArray" or
+                "Map" or "Set" or "Date" or "RegExp" or "Promise" or "Function" or "Generator" or
+                "Boolean" or "BigInt" or "Symbol" or "Math" or "Number" or "String" or "JSON" or "console" or "Console" or "List")
+            return false;
+        try { return MathHookUtf8.GetByteCount(owner) is > 0 and <= MaxMathHookOwnerBytes; }
+        catch (EncoderFallbackException) { return false; }
+    }
+
+    private static void VerifyMathHookSites(BytecodeModule module)
+    {
+        var sites = module.MathHookSites;
+        if (sites.Count == 0) return;
+        if (sites.Count > MaxMathHookEntries)
+            throw new BytecodeVerificationException("Invalid Math hook site count");
+
+        int priorFunction = -1, priorOffset = -1, cursor = 0;
+        foreach (var site in sites)
+        {
+            if (site.AllocationFunction < 0 || site.AllocationFunction >= module.Functions.Length ||
+                site.OpcodeOffset < 0 || site.AllocationFunction < priorFunction ||
+                site.AllocationFunction == priorFunction && site.OpcodeOffset <= priorOffset ||
+                !IsMathHookOwner(site.Owner) || site.ValueOfFunction == site.ToStringFunction)
+                throw new BytecodeVerificationException("Invalid Math hook site");
+
+            if (site.AllocationFunction != priorFunction) cursor = 0;
+            var function = module.Functions[site.AllocationFunction];
+            var code = function.Instructions;
+            // The normal verifier has already proved opcode widths and operands.
+            while (cursor < site.OpcodeOffset && cursor < code.Length)
+                cursor += OpcodeFormats.InstructionSize(code[cursor]);
+            if (cursor != site.OpcodeOffset || cursor >= code.Length || code[cursor] != Opcodes.NewObject ||
+                function.StringConstants[ReadInt32(code, cursor + 1)] != site.Owner)
+                Fail(function, "Math hook site is not its declared allocation");
+            CheckMathTarget(module, site.ValueOfFunction, site.Owner, "valueOf");
+            CheckMathTarget(module, site.ToStringFunction, site.Owner, "toString");
+            priorFunction = site.AllocationFunction;
+            priorOffset = site.OpcodeOffset;
+        }
+    }
+
+    private static void CheckMathTarget(BytecodeModule module, int ordinal, string owner, string selector)
+    {
+        if (ordinal == -1) return;
+        if (ordinal < 0 || ordinal >= module.Functions.Length)
+            throw new BytecodeVerificationException("Invalid Math hook target ordinal");
+        var function = module.Functions[ordinal];
+        string terminal = $"{owner}::{selector}";
+        // Linking applies the ordinary private clone prefix. This is a structural
+        // check, not lookup by name or proof that arbitrary inputs came from source.
+        bool named = function.Name == terminal ||
+            function.Name.StartsWith("$module_", StringComparison.Ordinal) &&
+            function.Name.EndsWith("_" + terminal, StringComparison.Ordinal) &&
+            function.Name.Length > "$module__".Length + terminal.Length;
+        if (!named || function.IsAsync || function.IsGenerator || function.ParameterCount < 1 ||
+            function.LocalCount < function.ParameterCount || function.RestParameterIndex == 0 ||
+            function.Instructions.Length == 0)
+            Fail(function, "invalid ordinary managed Math hook target");
     }
 
     public static void VerifyFunction(BytecodeFunction function)

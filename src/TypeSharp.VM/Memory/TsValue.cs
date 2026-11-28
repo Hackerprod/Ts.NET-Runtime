@@ -378,11 +378,21 @@ public sealed class TsGeneratorValue : TsValue
 }
 
 // Runtime objects
+// Detached, opaque identities and primitive indexes only. Never retain an image or context.
+internal sealed record MathObjectHooks(object Image, object Context, int ValueOfTarget, int ToStringTarget);
+
 public sealed class TsObject
 {
     public string TypeName { get; }
     public Dictionary<string, TsValue> Fields { get; } = new();
     private int _generationId;
+    internal MathObjectHooks? MathHooks { get; private set; }
+    internal void AttachMathHooks(MathObjectHooks hooks)
+    {
+        if (MathHooks != null)
+            throw new InvalidOperationException("Nominal Math hooks are assigned only at allocation");
+        MathHooks = hooks;
+    }
     // Native Date brand and timestamp, independent of script-visible Fields.
     // Null means unbranded; a present NaN is a branded invalid Date.
     internal double? NativeDateTimestamp { get; }

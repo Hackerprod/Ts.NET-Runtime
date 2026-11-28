@@ -24,6 +24,10 @@ public sealed partial class IRGenerator
     private readonly HashSet<string> _generatedFunctions = new();
     private readonly HashSet<string> _generatedClasses = new();
 
+    private IReadOnlySet<ClassSymbol> _mathHookClasses = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ClassSymbol, MathHookTargets> _mathTargets = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(Instruction Op, ClassSymbol Declaration)> _mathAllocations = new();
+
     // funcName -> captured variable names; direct calls to capturing functions
     // must build a closure carrying the current boxes.
     private readonly Dictionary<string, List<string>> _capturesByFunction = new();
@@ -45,6 +49,9 @@ public sealed partial class IRGenerator
     {
         var module = new ModuleIR(sourceFile.FileName);
         _moduleConstantInitializers.Clear();
+        _mathHookClasses = sourceFile.MathHookClasses;
+        _mathTargets.Clear();
+        _mathAllocations.Clear();
 
         CollectCaptureInfo(sourceFile);
         CollectModuleConstants(sourceFile);
@@ -71,6 +78,20 @@ public sealed partial class IRGenerator
                     GenerateClass(module, cls);
                 DrainLiftedFunctions(module);
             }
+        }
+
+        // Build proof only after all lifted/ordinary functions are emitted.
+        // Duplicate callable spellings in the final module cannot regain eligibility.
+        if (_mathAllocations.Count != 0)
+        {
+            var counts = module.Functions.GroupBy(f => f.Name, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+            var concrete = new HashSet<FunctionIR>(module.Functions, ReferenceEqualityComparer.Instance);
+            bool IsExact(FunctionIR? f) => f == null || concrete.Contains(f) && counts[f.Name] == 1 &&
+                !f.IsAsync && !f.IsGenerator && f.Parameters.Count != 0 && f.Parameters[0].Name == "this";
+            foreach (var (op, declaration) in _mathAllocations)
+                if (_mathTargets.TryGetValue(declaration, out var pair) && IsExact(pair.ValueOf) && IsExact(pair.Text))
+                    op.MathHooks = pair;
         }
 
         return module;
@@ -616,6 +637,7 @@ public sealed partial class IRGenerator
 
     private void GenerateClass(ModuleIR module, BoundClassDeclaration cls)
     {
+        FunctionIR? mathValueOf = null, mathToString = null;
         foreach (var member in cls.Members)
         {
             switch (member)
@@ -634,6 +656,11 @@ public sealed partial class IRGenerator
                         cls.Symbol.Name, method.Symbol.RuntimeName ?? method.Symbol.Name, method.Symbol.Type,
                         method.Symbol.Parameters, method.Body, method.Receiver, method.Symbol.IsAsync);
                     module.AddFunction(funcIR);
+                    if (_mathHookClasses.Contains(cls.Symbol) && method.IsDeclaredMathHook)
+                    {
+                        if (method.Symbol.Name == "valueOf") mathValueOf = funcIR;
+                        else mathToString = funcIR;
+                    }
                     break;
                 }
                 case BoundAccessorDeclaration accessor:
@@ -652,6 +679,8 @@ public sealed partial class IRGenerator
                     break;
             }
         }
+        if (mathValueOf != null || mathToString != null)
+            _mathTargets.Add(cls.Symbol, new MathHookTargets(cls.Symbol.Name, mathValueOf, mathToString));
     }
 
     private FunctionIR GenerateAccessorFunction(BoundAccessorDeclaration accessor)
@@ -2940,7 +2969,11 @@ public sealed partial class IRGenerator
         for (int i = 0; i < newExpr.Arguments.Count; i++)
             GenerateExpression(newExpr.Arguments[i]);
 
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count, className));
+        var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count, className);
+        _currentBlock!.Instructions.Add(op);
+        if (newExpr.MathDeclaredAllocation is { } symbol && _mathHookClasses.Contains(symbol) &&
+            string.Equals(className, symbol.Name, StringComparison.Ordinal))
+            _mathAllocations.Add((op, symbol));
     }
 
     private void GenerateObjectLiteral(BoundObjectLiteralExpression objLit)

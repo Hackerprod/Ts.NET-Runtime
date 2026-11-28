@@ -22,6 +22,7 @@ public static class Builtins
         return new TsThrownException(TsValue.FromObject(error));
     }
 
+    private static readonly Dictionary<string, (int Consumes, Func<TsValue[], TsValue> Kernel)> MathTable = BuildMath();
     private static readonly Dictionary<string, Func<TsValue[], TsValue>> Table = Build();
     private const int JsonCompositeDepthLimit = 1000;
     private static readonly JsonSerializerOptions LegacyJsonDepthOptions = new()
@@ -35,19 +36,19 @@ public static class Builtins
     public static bool TryGet(string name, out Func<TsValue[], TsValue> builtin) =>
         Table.TryGetValue(name, out builtin!);
 
-    private static Dictionary<string, Func<TsValue[], TsValue>> Build()
-    {
-        var t = new Dictionary<string, Func<TsValue[], TsValue>>(StringComparer.Ordinal)
+    // The public table and contextual invocation use these same arithmetic delegates.
+    // A negative count means every supplied argument, never an ignored extra.
+    private static Dictionary<string, (int Consumes, Func<TsValue[], TsValue> Kernel)> BuildMath() =>
+        new(StringComparer.Ordinal)
         {
-            // ── Math ──
-            ["Math::abs"] = args => Num(Math.Abs(MathArgument(args))),
-            ["Math::floor"] = args => Num(Math.Floor(MathArgument(args))),
-            ["Math::ceil"] = args => Num(Math.Ceiling(MathArgument(args))),
-            ["Math::round"] = args => Num(RoundJsNumber(MathArgument(args))),
-            ["Math::trunc"] = args => Num(Math.Truncate(MathArgument(args))),
-            ["Math::sqrt"] = args => Num(Math.Sqrt(MathArgument(args))),
-            ["Math::cbrt"] = args => Num(Math.Cbrt(MathArgument(args))),
-            ["Math::pow"] = args =>
+            ["Math::abs"] = (1, args => Num(Math.Abs(MathArgument(args)))),
+            ["Math::floor"] = (1, args => Num(Math.Floor(MathArgument(args)))),
+            ["Math::ceil"] = (1, args => Num(Math.Ceiling(MathArgument(args)))),
+            ["Math::round"] = (1, args => Num(RoundJsNumber(MathArgument(args)))),
+            ["Math::trunc"] = (1, args => Num(Math.Truncate(MathArgument(args)))),
+            ["Math::sqrt"] = (1, args => Num(Math.Sqrt(MathArgument(args)))),
+            ["Math::cbrt"] = (1, args => Num(Math.Cbrt(MathArgument(args)))),
+            ["Math::pow"] = (2, args =>
             {
                 var @base = MathArgument(args);
                 var exponent = MathArgument(args, 1);
@@ -57,59 +58,59 @@ public static class Builtins
                     return Num(double.NaN);
 
                 return Num(Math.Pow(@base, exponent));
-            },
-            ["Math::log"] = args => Num(Math.Log(MathArgument(args))),
-            ["Math::log2"] = args => Num(Math.Log2(MathArgument(args))),
-            ["Math::log10"] = args => Num(Math.Log10(MathArgument(args))),
-            ["Math::exp"] = args => Num(Math.Exp(MathArgument(args))),
-            ["Math::sign"] = args =>
+            }),
+            ["Math::log"] = (1, args => Num(Math.Log(MathArgument(args)))),
+            ["Math::log2"] = (1, args => Num(Math.Log2(MathArgument(args)))),
+            ["Math::log10"] = (1, args => Num(Math.Log10(MathArgument(args)))),
+            ["Math::exp"] = (1, args => Num(Math.Exp(MathArgument(args)))),
+            ["Math::sign"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(double.IsNaN(n) || n == 0.0 ? n : n < 0.0 ? -1.0 : 1.0);
-            },
-            ["Math::sin"] = args =>
+            }),
+            ["Math::sin"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Sin(n));
-            },
-            ["Math::cos"] = args => Num(System.Math.Cos(MathArgument(args))),
-            ["Math::fround"] = args => Num((double)(float)MathArgument(args)),
-            ["Math::clz32"] = args => Num(CountLeadingZeroBits32(MathArgument(args))),
-            ["Math::imul"] = args =>
+            }),
+            ["Math::cos"] = (1, args => Num(System.Math.Cos(MathArgument(args)))),
+            ["Math::fround"] = (1, args => Num((double)(float)MathArgument(args))),
+            ["Math::clz32"] = (1, args => Num(CountLeadingZeroBits32(MathArgument(args)))),
+            ["Math::imul"] = (2, args =>
             {
                 double left = MathArgument(args);
                 double right = MathArgument(args, 1);
                 return Num(unchecked((int)(ToUInt32(left) * ToUInt32(right))));
-            },
-            ["Math::acos"] = args => Num(System.Math.Acos(MathArgument(args))),
-            ["Math::acosh"] = args => Num(System.Math.Acosh(MathArgument(args))),
-            ["Math::asin"] = args =>
+            }),
+            ["Math::acos"] = (1, args => Num(System.Math.Acos(MathArgument(args)))),
+            ["Math::acosh"] = (1, args => Num(System.Math.Acosh(MathArgument(args)))),
+            ["Math::asin"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Asin(n));
-            },
-            ["Math::asinh"] = args =>
+            }),
+            ["Math::asinh"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Asinh(n));
-            },
-            ["Math::cosh"] = args => Num(System.Math.Cosh(MathArgument(args))),
-            ["Math::sinh"] = args =>
+            }),
+            ["Math::cosh"] = (1, args => Num(System.Math.Cosh(MathArgument(args)))),
+            ["Math::sinh"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Sinh(n));
-            },
-            ["Math::tan"] = args =>
+            }),
+            ["Math::tan"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Tan(n));
-            },
-            ["Math::atan"] = args =>
+            }),
+            ["Math::atan"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Atan(n));
-            },
-            ["Math::atan2"] = args =>
+            }),
+            ["Math::atan2"] = (2, args =>
             {
                 double y = MathArgument(args);
                 double x = MathArgument(args, 1);
@@ -127,22 +128,40 @@ public static class Builtins
                 if (double.IsNegativeInfinity(x)) return Num(System.Math.CopySign(System.Math.PI, y));
                 if (x == 0.0) return Num(System.Math.CopySign(System.Math.PI / 2.0, y));
                 return Num(System.Math.Atan2(y, x));
-            },
-            ["Math::atanh"] = args =>
+            }),
+            ["Math::atanh"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Atanh(n));
-            },
-            ["Math::tanh"] = args =>
+            }),
+            ["Math::tanh"] = (1, args =>
             {
                 var n = MathArgument(args);
                 return Num(n == 0.0 ? n : System.Math.Tanh(n));
-            },
-            ["Math::random"] = _ => Num(Random.Shared.NextDouble()),
-            ["Math::min"] = Min,
-            ["Math::max"] = Max,
-            ["Math::hypot"] = Hypot,
+            }),
+            ["Math::random"] = (0, _ => Num(Random.Shared.NextDouble())),
+            ["Math::min"] = (-1, Min),
+            ["Math::max"] = (-1, Max),
+            ["Math::hypot"] = (-1, Hypot),
+        };
 
+    internal static bool TryGetMathConsumption(string name, out int consumes)
+    {
+        if (MathTable.TryGetValue(name, out var policy))
+        {
+            consumes = policy.Consumes;
+            return true;
+        }
+        consumes = 0;
+        return false;
+    }
+
+    internal static double ConvertMathPrimitive(TsValue value) => MathNumber(value);
+
+    private static Dictionary<string, Func<TsValue[], TsValue>> Build()
+    {
+        var rest = new Dictionary<string, Func<TsValue[], TsValue>>(StringComparer.Ordinal)
+        {
             // ── Number ──
             ["Number::isInteger"] = args => Bool(NumberSlot(args) switch
             {
@@ -591,6 +610,9 @@ public static class Builtins
             ["String::padEnd"] = args => NativeString.Pad(args, before: false),
             ["String::split"] = NativeString.Split,
         };
+        var t = new Dictionary<string, Func<TsValue[], TsValue>>(StringComparer.Ordinal);
+        foreach (var (name, policy) in MathTable) t.Add(name, policy.Kernel);
+        foreach (var (name, kernel) in rest) t.Add(name, kernel);
         return t;
     }
 

@@ -388,17 +388,54 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         IReadOnlySet<string> valueReservedNames)
     {
         var functions = new List<BytecodeFunction>();
+        var mathSites = new List<MathHookSite>();
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         foreach (var module in generation.Modules.Values)
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
-            foreach (var function in module.Bytecode.Functions)
+            var original = module.Bytecode;
+            int[]? destination = null;
+            if (original.MathHookSites.Count != 0)
             {
-                functions.Add(CloneLinkedFunction(function, renameMap, callReservedNames, valueReservedNames));
+                BytecodeVerifier.Verify(original);
+                destination = new int[original.Functions.Length];
+            }
+            for (int i = 0; i < original.Functions.Length; i++)
+            {
+                var function = original.Functions[i];
+                var clone = CloneLinkedFunction(function, renameMap, callReservedNames, valueReservedNames);
+                if (destination != null) destination[i] = functions.Count;
+                functions.Add(clone);
+            }
+
+            if (destination == null) continue;
+            int Translate(int ordinal)
+            {
+                if (ordinal < 0) return ordinal;
+                var before = original.Functions[ordinal];
+                var clone = functions[destination[ordinal]];
+                // Name is checked only after the module-local exact clone is
+                // selected; it is not an association key for this mapping.
+                string expected = renameMap.TryGetValue(before.Name, out var renamed) ? renamed : before.Name;
+                if (clone.Name != expected)
+                    throw new BytecodeVerificationException("Inconsistent linked Math hook target");
+                return destination[ordinal];
+            }
+
+            foreach (var site in original.MathHookSites)
+            {
+                int alloc = Translate(site.AllocationFunction);
+                int offset = site.OpcodeOffset;
+                int size = OpcodeFormats.InstructionSize(Opcodes.NewObject);
+                if (!original.Functions[site.AllocationFunction].Instructions.AsSpan(offset, size)
+                    .SequenceEqual(functions[alloc].Instructions.AsSpan(offset, size)))
+                    throw new BytecodeVerificationException("Inconsistent linked Math hook allocation");
+                mathSites.Add(new MathHookSite(alloc, offset, Translate(site.ValueOfFunction),
+                    Translate(site.ToStringFunction), site.Owner));
             }
         }
 
-        var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray());
+        var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites);
         BytecodeVerifier.Verify(linked);
         return linked;
     }

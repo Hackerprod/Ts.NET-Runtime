@@ -6,6 +6,7 @@ public static class BytecodeSerializer
     private const int LegacyVersion = 2;
     private const int GeneratorVersion = 3;
     private const int ComputedRestVersion = 4;
+    private const int NominalMathVersion = 5;
     private const int MaxCollectionLength = 1_000_000;
 
     public static void Serialize(Stream destination, BytecodeModule module)
@@ -16,11 +17,26 @@ public static class BytecodeSerializer
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write(Magic);
         var extensions = BytecodeVerifier.GetExtensions(module);
-        writer.Write(extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
+        writer.Write(module.MathHookSites.Count != 0 ? NominalMathVersion :
+            extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
         writer.Write(module.Name);
         writer.Write(module.Functions.Length);
         foreach (var function in module.Functions)
             WriteFunction(writer, function);
+        if (module.MathHookSites.Count != 0)
+        {
+            writer.Write(module.MathHookSites.Count);
+            foreach (var site in module.MathHookSites)
+            {
+                writer.Write(site.AllocationFunction);
+                writer.Write(site.OpcodeOffset);
+                writer.Write(site.ValueOfFunction);
+                writer.Write(site.ToStringFunction);
+                var owner = BytecodeVerifier.MathHookUtf8.GetBytes(site.Owner);
+                writer.Write7BitEncodedInt(owner.Length);
+                writer.Write(owner);
+            }
+        }
     }
 
     public static BytecodeModule Deserialize(Stream source)
@@ -30,7 +46,7 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
-        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion))
+        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion))
             throw new BytecodeVerificationException("Unsupported bytecode version");
 
         var name = reader.ReadString();
@@ -39,7 +55,10 @@ public static class BytecodeSerializer
         for (int i = 0; i < functions.Length; i++)
             functions[i] = ReadFunction(reader);
 
-        var module = new BytecodeModule(name, functions);
+        // The last owner belongs to the one production frame. A caller may
+        // use the same stream for another frame; no read or EOF probe follows.
+        MathHookSite[] sites = version == NominalMathVersion ? ReadMathHookSites(reader) : [];
+        var module = new BytecodeModule(name, functions, sites);
         BytecodeVerifier.Verify(module);
         var extensions = BytecodeVerifier.GetExtensions(module);
         if (version < ComputedRestVersion && extensions.ComputedRest)
@@ -47,6 +66,53 @@ public static class BytecodeSerializer
         if (version < GeneratorVersion && extensions.Generator)
             throw new BytecodeVerificationException("Generator extension requires bytecode version 3");
         return module;
+    }
+
+    private static MathHookSite[] ReadMathHookSites(BinaryReader reader)
+    {
+        try
+        {
+            int count = reader.ReadInt32();
+            if (count is < 1 or > BytecodeVerifier.MaxMathHookEntries)
+                throw new BytecodeVerificationException("Invalid Math hook site count");
+            var sites = new MathHookSite[count];
+            for (int i = 0; i < count; i++)
+            {
+                int allocation = reader.ReadInt32(), offset = reader.ReadInt32();
+                int value = reader.ReadInt32(), text = reader.ReadInt32();
+                int length = ReadMathHookOwnerLength(reader);
+                var bytes = reader.ReadBytes(length);
+                if (bytes.Length != length)
+                    throw new BytecodeVerificationException("Incomplete Math hook owner");
+                var owner = BytecodeVerifier.MathHookUtf8.GetString(bytes);
+                sites[i] = new MathHookSite(allocation, offset, value, text, owner);
+            }
+            return sites;
+        }
+        catch (EndOfStreamException)
+        {
+            throw new BytecodeVerificationException("Incomplete Math hook table");
+        }
+        catch (System.Text.DecoderFallbackException)
+        {
+            throw new BytecodeVerificationException("Invalid Math hook owner UTF-8");
+        }
+    }
+
+    private static int ReadMathHookOwnerLength(BinaryReader reader)
+    {
+        int length = 0;
+        // The maximum authorized byte length fits in at most three groups.
+        for (int shift = 0; shift <= 14; shift += 7)
+        {
+            int digit = reader.ReadByte();
+            length |= (digit & 0x7F) << shift;
+            if ((digit & 0x80) != 0) continue;
+            if ((shift != 0 && digit == 0) || length is < 1 or > BytecodeVerifier.MaxMathHookOwnerBytes)
+                throw new BytecodeVerificationException("Noncanonical Math hook owner length");
+            return length;
+        }
+        throw new BytecodeVerificationException("Invalid Math hook owner length");
     }
 
     private static void WriteFunction(BinaryWriter writer, BytecodeFunction function)
