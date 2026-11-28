@@ -1525,7 +1525,7 @@ public sealed partial class IRGenerator
                 if (!deleteIndex.IsNullConditional)
                 {
                     GenerateExpression(deleteIndex.Index);
-                    EmitDeleteIndex(deleteIndex.IsMapStorage);
+                    EmitDeleteIndex(deleteIndex.IsMapStorage, IsEligibleErasedMapIndex(deleteIndex.Object.Type, deleteIndex.Index));
                     break;
                 }
 
@@ -1546,7 +1546,7 @@ public sealed partial class IRGenerator
 
                 _currentBlock = doDeleteBlock;
                 GenerateExpression(deleteIndex.Index);
-                EmitDeleteIndex(deleteIndex.IsMapStorage);
+                EmitDeleteIndex(deleteIndex.IsMapStorage, IsEligibleErasedMapIndex(deleteIndex.Object.Type, deleteIndex.Index));
                 EmitBranch(endBlock.Id);
 
                 _currentBlock = endBlock;
@@ -2073,7 +2073,7 @@ public sealed partial class IRGenerator
         EmitStoreLocal(tmpIdx);
         EmitLoadLocal(tmpObj);
         EmitLoadLocal(tmpIdx);
-        EmitLoadIndex(index.IsMapStorage);
+        EmitLoadIndex(index.IsMapStorage, IsEligibleErasedMapIndex(index.Object.Type, index.Index));
         if (unary.IsPrefix)
         {
             EmitConstOne(isInt64, isFloat);
@@ -2090,7 +2090,7 @@ public sealed partial class IRGenerator
         EmitLoadLocal(tmpObj);
         EmitLoadLocal(tmpIdx);
         EmitLoadLocal(tmpVal);
-        EmitStoreIndex(index.IsMapStorage);
+        EmitStoreIndex(index.IsMapStorage, IsEligibleErasedMapIndex(index.Object.Type, index.Index));
     }
 
     private void GenerateBoxedIncrement(BoundUnaryExpression unary, Symbol symbol)
@@ -2136,6 +2136,118 @@ public sealed partial class IRGenerator
 
     private void GenerateCall(BoundCallExpression call)
     {
+        if (call.Callee is BoundMemberAccessExpression member &&
+            (IsNativeMapMember(member) || (IsErasedMapReceiver(member.Object.Type) &&
+                IsMapSelector(member.Member.Name))))
+        {
+            GenerateMapCall(call, member.Object,
+                member.IsNullConditional, member.Member.Name, null, IsNativeMapMember(member));
+            return;
+        }
+
+        if (call.Callee is BoundIndexExpression { IsMapStorage: false } index &&
+            IsEligibleErasedMapIndex(index.Object.Type, index.Index))
+        {
+            GenerateMapCall(call, index.Object, index.IsNullConditional, null, index.Index, false);
+            return;
+        }
+
+        GenerateCallCore(call);
+    }
+
+    // Split only native Map from the exact pre-existing generic call route.
+    // The fallback still uses its former dispatch helper and positional ABI.
+    private void GenerateMapCall(BoundCallExpression call, BoundNode receiver,
+        bool optionalReceiver, string? field, BoundNode? key, bool typed)
+    {
+        int receiverSlot = _tempCounter++;
+        GenerateExpression(receiver);
+        EmitStoreLocal(receiverSlot);
+
+        var fn = _currentFunction!;
+        var finish = fn.CreateBlock();
+
+        // Receiver optionality is a syntax gate before even a nominal
+        // probe: an erased nullish receiver cannot carry a native brand.
+        if (optionalReceiver)
+        {
+            EmitLoadLocal(receiverSlot);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.NullCheck));
+            var skip = fn.CreateBlock();
+            var actual = fn.CreateBlock();
+            EmitBranchTrue(skip.Id);
+            EmitBranch(actual.Id);
+            _currentBlock = skip;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+            EmitBranch(finish.Id);
+            _currentBlock = actual;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+        }
+
+        if (!typed)
+        {
+            // A live non-Map receiver still takes its existing call path.
+            // Pass the capture only: the former branch still controls key evaluation.
+            EmitLoadLocal(receiverSlot);
+            EmitMapOperation(MapReceiverTest, 1);
+            var map = fn.CreateBlock();
+            var fallback = fn.CreateBlock();
+            EmitBranchTrue(map.Id);
+            EmitBranch(fallback.Id);
+            _currentBlock = fallback;
+            GenerateCallCore(call, receiverSlot);
+            EmitBranch(finish.Id);
+            _currentBlock = map;
+        }
+
+        int? keySlot = null;
+        if (key is not null)
+        {
+            keySlot = _tempCounter++;
+            GenerateExpression(key);
+            EmitStoreLocal(keySlot.Value);
+            EmitLoadLocal(receiverSlot);
+            EmitLoadLocal(keySlot.Value);
+            EmitMapOperation(MapSelectorTest, 2);
+            var member = fn.CreateBlock();
+            var raw = fn.CreateBlock();
+            EmitBranchTrue(member.Id);
+            EmitBranch(raw.Id);
+            _currentBlock = raw;
+            GenerateCallCore(call, receiverSlot, keySlot);
+            EmitBranch(finish.Id);
+            _currentBlock = member;
+        }
+
+        EmitLoadLocal(receiverSlot); // receiver channel
+        EmitLoadLocal(receiverSlot); // property lookup
+        if (keySlot is int classifiedKey)
+        {
+            EmitLoadLocal(classifiedKey);
+            EmitMapOperation(MapReadMember, 2);
+        }
+        else
+        {
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, field!));
+        }
+        GenerateSelectedMemberInvocation(call, InvokeMapMemberReference);
+        EmitBranch(finish.Id);
+        _currentBlock = finish;
+    }
+
+    private void GenerateCallCallee(BoundNode callee, int? receiverSlot, int? keySlot)
+    {
+        if (receiverSlot is null)
+            GenerateExpression(callee);
+        else if (callee is BoundIndexExpression index)
+            GenerateIndex(index, receiverSlot, keySlot, allowMapDispatch: false);
+        else
+            GenerateMemberAccess((BoundMemberAccessExpression)callee, receiverSlot);
+    }
+
+    private void GenerateCallCore(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null)
+    {
         bool hasSpread = call.Arguments.Any(arg => arg is BoundSpreadExpression);
         if (!call.IsNullConditional && call.Callee is BoundMemberAccessExpression { IsNullConditional: true } optionalSet
             && IsNativeSetMember(optionalSet))
@@ -2146,17 +2258,17 @@ public sealed partial class IRGenerator
         if (!(_currentFunction!.IsGenerator && _currentFunction.IsAsync) &&
             GetGeneratorReferenceTarget(call, hasSpread) is { } generatorReferenceTarget)
         {
-            GenerateMemberReferenceCall(call, generatorReferenceTarget, helper: null);
+            GenerateMemberReferenceCall(call, generatorReferenceTarget, helper: null, capturedReceiver: receiverSlot, capturedKey: keySlot);
             return;
         }
         if (GetSetReferenceTarget(call, hasSpread) is { } setReferenceTarget)
         {
-            GenerateMemberReferenceCall(call, setReferenceTarget);
+            GenerateMemberReferenceCall(call, setReferenceTarget, capturedReceiver: receiverSlot, capturedKey: keySlot);
             return;
         }
         if (GetRegexReferenceTarget(call, hasSpread) is { } regexReferenceTarget)
         {
-            GenerateMemberReferenceCall(call, regexReferenceTarget, InvokeRegexMemberReference);
+            GenerateMemberReferenceCall(call, regexReferenceTarget, InvokeRegexMemberReference, capturedReceiver: receiverSlot, capturedKey: keySlot);
             return;
         }
         if (call.Callee is BoundMemberAccessExpression { IsNullConditional: true } optionalString
@@ -2173,12 +2285,12 @@ public sealed partial class IRGenerator
                     BoundMemberAccessExpression member => member.IsNullConditional,
                     BoundIndexExpression index => index.IsNullConditional,
                     _ => false,
-                });
+                }, capturedReceiver: receiverSlot, capturedKey: keySlot);
             return;
         }
         if (call.IsNullConditional)
         {
-            GenerateOptionalCall(call);
+            GenerateOptionalCall(call, receiverSlot, keySlot);
             return;
         }
         if (hasSpread)
@@ -2190,7 +2302,7 @@ public sealed partial class IRGenerator
             }
             else
             {
-                GenerateSpreadCall(call);
+                GenerateSpreadCall(call, receiverSlot, keySlot);
             }
             return;
         }
@@ -2198,7 +2310,7 @@ public sealed partial class IRGenerator
         {
             if (memberAccess.Member is MethodSymbol { DeclaringClassName: null } structuralMethod)
             {
-                GenerateExpression(memberAccess.Object);
+                GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
                 for (int i = 0; i < call.Arguments.Count; i++)
                     GenerateExpression(call.Arguments[i]);
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1, structuralMethod.Name));
@@ -2223,7 +2335,7 @@ public sealed partial class IRGenerator
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.CallDynamic, call.Arguments.Count));
                     return;
                 }
-                GenerateExpression(memberAccess.Object);
+                GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
                 for (int i = 0; i < call.Arguments.Count; i++)
                     GenerateExpression(call.Arguments[i]);
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1, memberAccess.Member.Name));
@@ -2249,7 +2361,7 @@ public sealed partial class IRGenerator
                 && memberAccess.Member is MethodSymbol staticMethodSym
                 && staticMethodSym.Parameters.Count > 0;
             if (!isStatic)
-                GenerateExpression(memberAccess.Object);
+                GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
             else if (emitDummyReceiver)
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
             for (int i = 0; i < call.Arguments.Count; i++)
@@ -2310,13 +2422,61 @@ public sealed partial class IRGenerator
         {
             // Function-typed value (callback parameter, local, lambda result):
             // push the callee value, then args, and dispatch dynamically.
-            GenerateExpression(call.Callee);
+            GenerateCallCallee(call.Callee, receiverSlot, keySlot);
             for (int i = 0; i < call.Arguments.Count; i++)
                 GenerateExpression(call.Arguments[i]);
 
             _currentBlock!.Instructions.Add(new Instruction(Opcode.CallDynamic, call.Arguments.Count));
         }
     }
+
+    private const string MapReceiverTest = "Map::<is-receiver>";
+    private const string MapSelectorTest = "Map::<is-erased-member>";
+    private const string MapReadMember = "Map::<read-erased-member>";
+    private const string MapWriteMember = "Map::<write-erased-member>";
+    private const string MapDeleteMember = "Map::<delete-erased-member>";
+    private const string InvokeMapMemberReference = "Map::<invoke-member-reference>";
+
+    private static bool IsMapSelector(string name) => name is
+        "set" or "get" or "has" or "delete" or "clear" or "keys" or "values" or "entries" or "forEach";
+
+    private static bool IsNativeMapMember(BoundMemberAccessExpression member)
+    {
+        var type = member.Object.Type;
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        return (type is TsMapType || (member.IsNullConditional && type is TsUnionType union &&
+                union.Types.Count(t => t is not (TsNullType or TsUndefinedType)) == 1 &&
+                union.Types.Any(t => t is TsMapType))) &&
+            member.Member is MethodSymbol { DeclaringClassName: "Map", IsStatic: false } symbol &&
+            IsMapSelector(symbol.Name);
+    }
+
+    private static bool IsErasedMapReceiver(TsType type)
+    {
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        return type is TsAnyType;
+    }
+
+    private static bool IsEligibleErasedMapIndex(TsType receiver, BoundNode key)
+    {
+        if (!IsErasedMapReceiver(receiver)) return false;
+        if (key is not BoundLiteralExpression { Type: TsLiteralType literalType } literal)
+            return true;
+
+        // Follow GenerateLiteral's actual emitted carriers. Only the already
+        // bound literal is visible here; do not unwrap surviving casts, infer
+        // values from initializers, or convert anything to a string.
+        var type = literalType.BaseType;
+        if (type is TsPrimitiveType { Name: "string" } && literal.Value is string name)
+            return IsMapSelector(name);
+        if (type is TsPrimitiveType { IsNumericType: true } &&
+            literal.Value is sbyte or byte or short or ushort or int or uint or long or ulong or float or double or decimal)
+            return false;
+        return true;
+    }
+
+    private void EmitMapOperation(string selector, int arity) =>
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, arity, selector));
 
     // Existing qualified Call with [receiver, property value, positional array].
     // The spelling cannot be defined by TypeScript source or linked as a user function.
@@ -2453,16 +2613,20 @@ public sealed partial class IRGenerator
     }
 
     private void GenerateMemberReferenceCall(BoundCallExpression call, BoundNode target,
-        string? helper = InvokeSetMemberReference, bool guardStringReceiver = false)
+        string? helper = InvokeSetMemberReference, bool guardStringReceiver = false,
+        int? capturedReceiver = null, int? capturedKey = null)
     {
         // Keep the original receiver under the loaded value. Evaluate the key
         // (if any) and the property lookup before the argument expressions.
-        int receiverSlot = _tempCounter++;
-        GenerateExpression(target);
-        EmitStoreLocal(receiverSlot);
+        int receiverSlot = capturedReceiver ?? _tempCounter++;
+        if (capturedReceiver is null)
+        {
+            GenerateExpression(target);
+            EmitStoreLocal(receiverSlot);
+        }
         if (!guardStringReceiver)
         {
-            GenerateMemberReferenceFromSlot(call, helper, receiverSlot);
+            GenerateMemberReferenceFromSlot(call, helper, receiverSlot, capturedKey, capturedReceiver is null);
             return;
         }
 
@@ -2480,19 +2644,25 @@ public sealed partial class IRGenerator
         EmitBranch(end.Id);
         _currentBlock = load;
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
-        GenerateMemberReferenceFromSlot(call, helper, receiverSlot);
+        GenerateMemberReferenceFromSlot(call, helper, receiverSlot, capturedKey, capturedReceiver is null);
         EmitBranch(end.Id);
         _currentBlock = end;
     }
 
-    private void GenerateMemberReferenceFromSlot(BoundCallExpression call, string? helper, int receiverSlot)
+    private void GenerateMemberReferenceFromSlot(BoundCallExpression call, string? helper, int receiverSlot,
+        int? keySlot, bool allowMapDispatch)
     {
         EmitLoadLocal(receiverSlot);
         if (call.Callee is BoundIndexExpression index)
-            GenerateIndex(index, receiverSlot);
+            GenerateIndex(index, receiverSlot, keySlot, allowMapDispatch);
         else
             GenerateMemberAccess((BoundMemberAccessExpression)call.Callee, receiverSlot);
 
+        GenerateSelectedMemberInvocation(call, helper);
+    }
+
+    private void GenerateSelectedMemberInvocation(BoundCallExpression call, string? helper)
+    {
         if (!call.IsNullConditional)
         {
             EmitMemberReferenceInvocation(call.Arguments, helper);
@@ -2570,7 +2740,7 @@ public sealed partial class IRGenerator
             : new Instruction(Opcode.Call, 0, 3, helper));
     }
 
-    private void GenerateSpreadCall(BoundCallExpression call)
+    private void GenerateSpreadCall(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null)
     {
         if (call.Callee is BoundVariableExpression { Symbol: FunctionSymbol funcSym })
         {
@@ -2582,7 +2752,7 @@ public sealed partial class IRGenerator
         }
         else
         {
-            GenerateExpression(call.Callee);
+            GenerateCallCallee(call.Callee, receiverSlot, keySlot);
         }
 
         GenerateArgumentArray(call.Arguments);
@@ -2608,11 +2778,11 @@ public sealed partial class IRGenerator
         }
     }
 
-    private void GenerateOptionalCall(BoundCallExpression call)
+    private void GenerateOptionalCall(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null)
     {
         // `fn?.(arg())`: evaluate the callee once; do not evaluate arguments
         // if it is nullish. Optional member calls use the resolved property value.
-        GenerateExpression(call.Callee);
+        GenerateCallCallee(call.Callee, receiverSlot, keySlot);
         var func = _currentFunction!;
         var nullBlock = func.CreateBlock();
         var invokeBlock = func.CreateBlock();
@@ -2658,36 +2828,84 @@ public sealed partial class IRGenerator
 
     // Known Maps address storage by raw key. A generic index remains a
     // runtime dispatch, where the spelling "size" is the native property.
-    private void EmitLoadIndex(bool mapStorage) =>
-        _currentBlock!.Instructions.Add(mapStorage
+    private void EmitLoadIndex(bool mapStorage, bool erased = false)
+    {
+        if (!mapStorage && erased) EmitGuardedMapIndex(Opcode.LoadElement, MapReadMember, 2);
+        else _currentBlock!.Instructions.Add(mapStorage
             ? new Instruction(Opcode.Call, 0, 2, "Map::get")
             : new Instruction(Opcode.LoadElement));
+    }
 
-    private void EmitStoreIndex(bool mapStorage)
+    private void EmitStoreIndex(bool mapStorage, bool erased = false)
     {
         if (mapStorage)
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 3, "Map::set"));
             _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
         }
-        else
+        else if (erased) EmitGuardedMapIndex(Opcode.StoreElement, MapWriteMember, 3);
+        else _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreElement));
+    }
+
+    private void EmitDeleteIndex(bool mapStorage, bool erased = false)
+    {
+        if (!mapStorage && erased) EmitGuardedMapIndex(Opcode.DeleteIndex, MapDeleteMember, 2);
+        else _currentBlock!.Instructions.Add(mapStorage
+            ? new Instruction(Opcode.Call, 0, 2, "Map::delete")
+            : new Instruction(Opcode.DeleteIndex));
+    }
+
+    private void EmitGuardedMapIndex(Opcode original, string operation, int arity)
+    {
+        // The original operation's already-evaluated operands are on the stack.
+        int valueSlot = -1;
+        if (arity == 3)
         {
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreElement));
+            valueSlot = _tempCounter++;
+            EmitStoreLocal(valueSlot);
+        }
+        int key = _tempCounter++;
+        int receiver = _tempCounter++;
+        EmitStoreLocal(key);
+        EmitStoreLocal(receiver);
+        EmitLoadLocal(receiver);
+        EmitLoadLocal(key);
+        EmitMapOperation(MapSelectorTest, 2);
+
+        var fn = _currentFunction!;
+        var selected = fn.CreateBlock();
+        var fallback = fn.CreateBlock();
+        var join = fn.CreateBlock();
+        EmitBranchTrue(selected.Id);
+        EmitBranch(fallback.Id);
+
+        _currentBlock = selected;
+        Reload();
+        EmitMapOperation(operation, arity);
+        if (arity == 3) _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+        EmitBranch(join.Id);
+
+        _currentBlock = fallback;
+        Reload();
+        _currentBlock.Instructions.Add(new Instruction(original));
+        EmitBranch(join.Id);
+        _currentBlock = join;
+
+        void Reload()
+        {
+            EmitLoadLocal(receiver);
+            EmitLoadLocal(key);
+            if (arity == 3) EmitLoadLocal(valueSlot);
         }
     }
 
-    private void EmitDeleteIndex(bool mapStorage) =>
-        _currentBlock!.Instructions.Add(mapStorage
-            ? new Instruction(Opcode.Call, 0, 2, "Map::delete")
-            : new Instruction(Opcode.DeleteIndex));
-
-    private void GenerateIndex(BoundIndexExpression index, int? objectSlot = null, int? indexSlot = null)
+    private void GenerateIndex(BoundIndexExpression index, int? objectSlot = null, int? indexSlot = null, bool allowMapDispatch = true)
     {
         GenerateExpressionOrLoadCaptured(index.Object, objectSlot);
         if (!index.IsNullConditional)
         {
             GenerateExpressionOrLoadCaptured(index.Index, indexSlot);
-            EmitLoadIndex(index.IsMapStorage);
+            EmitLoadIndex(index.IsMapStorage, allowMapDispatch && IsEligibleErasedMapIndex(index.Object.Type, index.Index));
             return;
         }
 
@@ -2710,7 +2928,7 @@ public sealed partial class IRGenerator
         _currentBlock = loadBlock;
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
         GenerateExpressionOrLoadCaptured(index.Index, indexSlot);
-        EmitLoadIndex(index.IsMapStorage);
+        EmitLoadIndex(index.IsMapStorage, allowMapDispatch && IsEligibleErasedMapIndex(index.Object.Type, index.Index));
         EmitBranch(endBlock.Id);
         _currentBlock = endBlock;
     }
@@ -2864,7 +3082,7 @@ public sealed partial class IRGenerator
             EmitLoadLocal(tmpIndexObj);
             EmitLoadLocal(tmpIndexIdx);
             EmitLoadLocal(tmpIndexVal);
-            EmitStoreIndex(indexTarget.IsMapStorage);
+            EmitStoreIndex(indexTarget.IsMapStorage, IsEligibleErasedMapIndex(indexTarget.Object.Type, indexTarget.Index));
         }
         else if (assign.Target is BoundVariableExpression boxedTarget && IsBoxedSymbol(boxedTarget.Symbol))
         {
@@ -2964,11 +3182,12 @@ public sealed partial class IRGenerator
         // opcionales: este atajo no se aplica a accesos con `?.`.
         // Consecuencia: `C?.f` como valor deja el valor-clase (W-7) en vez
         // del método; arreglar ese caso es otro ciclo.
+        bool nativeMapMember = IsNativeMapMember(member);
         bool nativeSetMember = IsNativeSetMember(member);
         bool nativeStringMember = member.Member is MethodSymbol { DeclaringClassName: "String" } &&
             IsStringReceiver(member.Object.Type);
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
-            && !member.IsNullConditional && !nativeSetMember && !nativeStringMember)
+            && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember)
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0,
                 $"{methodSym.DeclaringClassName}::{methodSym.RuntimeName ?? methodSym.Name}"));
@@ -3010,7 +3229,7 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember)
+        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember && !nativeMapMember)
             return;
 
         if (member.IsNullConditional)

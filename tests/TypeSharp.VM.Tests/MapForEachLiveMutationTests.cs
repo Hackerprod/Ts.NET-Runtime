@@ -1,4 +1,5 @@
 using TypeSharp.IR;
+using TypeSharp.Semantics.Binder;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Memory;
 using Xunit;
@@ -58,13 +59,21 @@ public sealed class MapForEachLiveMutationTests(ITestOutputHelper output)
         Assert.Empty(binder.Diagnostics.All);
 
         var ir = new IRGenerator().Generate(bound);
-        var calls = ir.Functions.SelectMany(function => function.Blocks.SelectMany(block => block.Instructions)
-            .Where(instruction => instruction.Opcode == Opcode.Call && instruction.OperandObject is "Map::forEach")
-            .Select(instruction => (Function: function.Name, Argc: instruction.Operand1))).ToArray();
-        Assert.Equal(2, calls.Length);
-        Assert.Contains(("main", 2), calls);
-        Assert.Contains(("visitInner", 2), calls);
-        output.WriteLine("Map.forEach route: parser/binder=0/0; main and visitInner each call Map::forEach at argc=2");
+        var forEachOwners = ir.Functions.SelectMany(function => function.Blocks.SelectMany(block => block.Instructions)
+            .Where(op => op.Opcode == Opcode.LoadField && op.OperandObject is "forEach").Select(_ => function.Name)).ToArray();
+        Assert.Equal(2, forEachOwners.Length);
+        Assert.Contains("main", forEachOwners);
+        Assert.Contains("visitInner", forEachOwners);
+        foreach (var name in new[] { "main", "visitInner" })
+        {
+            var owner = MapTypedRouteAssertions.Owner(bound, name);
+            var body = Assert.IsType<BoundBlockStatement>(owner.Body);
+            var original = Assert.IsType<BoundCallExpression>(Assert.IsType<BoundExpressionStatement>(body.Statements[0]).Expression);
+            var function = Assert.Single(ir.Functions, x => x.Name == name);
+            string[] captures = name == "main" ? ["values", "visits", "flags", "mode"] : ["values", "visits"];
+            var call = MapTypedRouteAssertions.Require(function, owner, original, "forEach", [], captures);
+            output.WriteLine($"Map.forEach route: parser/binder=0/0; owner={name}; lookup=forEach; target={call.OperandObject}; argc={call.Operand1}; logicalArgs=1");
+        }
         var bytecode = BytecodeCompiler.Compile(ir);
 
         (string Name, string InitialKeys, string ExpectedVisits, string ExpectedEntries, string ExpectedFlags)[] rows =

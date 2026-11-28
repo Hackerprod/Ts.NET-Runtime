@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TypeSharp.IR;
+using TypeSharp.Semantics.Binder;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Memory;
 using Xunit;
@@ -51,6 +52,18 @@ public sealed class NativeKeyedCollectionNullishTests(ITestOutputHelper output)
         var irRoutes = routes.Select(route =>
         {
             var fn = Assert.Single(ir.Functions, f => f.Name == route.name);
+            if (map && route.name != "make")
+            {
+                var owner = MapTypedRouteAssertions.Owner(bound, route.name);
+                var body = Assert.IsType<BoundBlockStatement>(owner.Body);
+                var ret = Assert.IsType<BoundReturnStatement>(Assert.Single(body.Statements));
+                var call = Assert.IsType<BoundCallExpression>(ret.Value);
+                string member = route.target[5..];
+                int[] positionals = Enumerable.Range(1, route.argc - 1).ToArray();
+                var bridge = MapTypedRouteAssertions.Require(fn, owner, call, member, positionals);
+                return (object)new { route.name, opcode = bridge.Opcode.ToString(), member,
+                    target = Assert.IsType<string>(bridge.OperandObject), argc = bridge.Operand1, args = positionals };
+            }
             var ops = fn.Blocks.SelectMany(b => b.Instructions).ToArray();
             Assert.DoesNotContain(ops, op => op.Opcode is Opcode.CallVirt or Opcode.CallDynamic or Opcode.CallDynamicArray);
             var dispatched = Assert.Single(ops, op => op.Opcode is Opcode.NewObject or Opcode.Call);

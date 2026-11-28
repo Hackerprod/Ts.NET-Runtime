@@ -224,13 +224,29 @@ public sealed class MapSignedZeroKeyTests(ITestOutputHelper output)
             Assert.DoesNotContain(ops, op => op.Opcode is Opcode.CallVirt or Opcode.CallDynamic or Opcode.CallDynamicArray);
             var dispatch = Assert.Single(ops, op => op.Opcode is Opcode.NewObject or Opcode.Call);
             Assert.Equal(name == "make" ? Opcode.NewObject : Opcode.Call, dispatch.Opcode);
-            Assert.Equal(target, Assert.IsType<string>(dispatch.OperandObject));
-            Assert.Equal(argc, dispatch.Operand1);
-            var dispatchBlock = Assert.Single(irFn.Blocks, block => block.Instructions.Contains(dispatch));
-            var irArgs = dispatchBlock.Instructions.Take(dispatchBlock.Instructions.IndexOf(dispatch)).TakeLast(argc)
-                .Select(op => { Assert.Equal(Opcode.LoadArg, op.Opcode); return op.Operand0; }).ToArray();
-            Assert.Equal(Enumerable.Range(0, argc), irArgs);
-            Log("ir", new { name, target, argc, opcode = dispatch.Opcode.ToString(), args = irArgs });
+            int[] positional = name == "make" ? [] : Enumerable.Range(1, argc - 1).ToArray();
+            string emittedTarget = target;
+            int emittedArity = argc;
+            string? memberName = null;
+            if (name == "make")
+            {
+                Assert.Equal(target, Assert.IsType<string>(dispatch.OperandObject));
+                Assert.Equal(argc, dispatch.Operand1);
+                var dispatchBlock = Assert.Single(irFn.Blocks, block => block.Instructions.Contains(dispatch));
+                var irArgs = dispatchBlock.Instructions.Take(dispatchBlock.Instructions.IndexOf(dispatch)).TakeLast(argc)
+                    .Select(op => { Assert.Equal(Opcode.LoadArg, op.Opcode); return op.Operand0; }).ToArray();
+                Assert.Equal(Enumerable.Range(0, argc), irArgs);
+            }
+            else
+            {
+                memberName = target[5..];
+                Assert.Same(dispatch, MapTypedRouteAssertions.Require(irFn, fn,
+                    Assert.IsType<BoundCallExpression>(ret.Value), memberName, positional));
+                emittedTarget = Assert.IsType<string>(dispatch.OperandObject);
+                emittedArity = dispatch.Operand1;
+            }
+            Log("ir", new { name, target = emittedTarget, argc = emittedArity,
+                lookup = memberName, opcode = dispatch.Opcode.ToString(), args = positional });
 
             var encoded = Assert.Single(code.Functions, f => f.Name == name);
             var decoded = Decode(encoded.Instructions).ToArray();
@@ -238,19 +254,58 @@ public sealed class MapSignedZeroKeyTests(ITestOutputHelper output)
             var native = Assert.Single(decoded, op => op.Opcode is Opcodes.NewObject or Opcodes.Call);
             Assert.Equal(name == "make" ? Opcodes.NewObject : Opcodes.Call, native.Opcode);
             Assert.InRange(native.A, 0, encoded.StringConstants.Length - 1);
-            Assert.Equal(target, encoded.StringConstants[native.A]);
-            Assert.Equal(argc, native.B);
-            var nativeArgs = decoded.TakeWhile(op => op.Offset < native.Offset).TakeLast(argc)
-                .Select(op => { Assert.Equal(Opcodes.LoadArg, op.Opcode); return op.A; }).ToArray();
-            Assert.Equal(Enumerable.Range(0, argc), nativeArgs);
+            Assert.Equal(emittedTarget, encoded.StringConstants[native.A]);
+            Assert.Equal(emittedArity, native.B);
+            if (name == "make")
+            {
+                var nativeArgs = decoded.TakeWhile(op => op.Offset < native.Offset).TakeLast(argc)
+                    .Select(op => { Assert.Equal(Opcodes.LoadArg, op.Opcode); return op.A; }).ToArray();
+                Assert.Equal(Enumerable.Range(0, argc), nativeArgs);
+            }
+            else RequirePhysicalMember(encoded, decoded, native, memberName!, positional);
             Log("bytecode", new
             {
                 name, bytes = Convert.ToHexString(encoded.Instructions), strings = encoded.StringConstants,
                 instructions = decoded, target = encoded.StringConstants[native.A], targetIndex = native.A,
-                argc = native.B, args = nativeArgs
+                lookup = memberName, argc = native.B, args = positional
             });
         }
         return code;
+    }
+
+    private static void RequirePhysicalMember(BytecodeFunction encoded, Instruction[] decoded, Instruction native,
+        string member, int[] originalArguments)
+    {
+        int end = Array.IndexOf(decoded, native);
+        int start = end - (6 + originalArguments.Length * 3);
+        Assert.True(start >= 0);
+        int at = start;
+        Instruction Take(byte opcode)
+        {
+            var op = decoded[at++];
+            Assert.Equal(opcode, op.Opcode);
+            return op;
+        }
+        Assert.Single(decoded, op => op.Opcode == Opcodes.LoadArg && op.A == 0);
+        Assert.Equal(0, Take(Opcodes.LoadArg).A);
+        int capture = Take(Opcodes.StoreLocal).A;
+        Assert.Equal(capture, Take(Opcodes.LoadLocal).A);
+        Assert.Equal(capture, Take(Opcodes.LoadLocal).A);
+        int field = Take(Opcodes.LoadField).A;
+        Assert.InRange(field, 0, encoded.StringConstants.Length - 1);
+        Assert.Equal(member, encoded.StringConstants[field]);
+        Assert.Equal(0, Take(Opcodes.NewArray).A);
+        foreach (int arg in originalArguments)
+        {
+            Take(Opcodes.Dup);
+            Assert.Equal(arg, Take(Opcodes.LoadArg).A);
+            Take(Opcodes.ArrayAppend);
+        }
+        Assert.Same(native, Take(Opcodes.Call));
+        Assert.Equal(end + 1, at);
+        Assert.InRange(native.A, 0, encoded.StringConstants.Length - 1);
+        Assert.Equal(MapTypedRouteAssertions.Helper, encoded.StringConstants[native.A]);
+        Assert.Equal(3, native.B);
     }
 
     private sealed record Instruction(int Offset, byte Opcode, int A, int B);
@@ -262,7 +317,8 @@ public sealed class MapSignedZeroKeyTests(ITestOutputHelper output)
             byte opcode = bytes[offset];
             int next = offset + OpcodeFormats.InstructionSize(opcode);
             Assert.InRange(next, offset + 1, bytes.Length);
-            int a = opcode is Opcodes.LoadArg or Opcodes.Call or Opcodes.NewObject
+            int a = opcode is Opcodes.LoadArg or Opcodes.LoadLocal or Opcodes.StoreLocal
+                or Opcodes.LoadField or Opcodes.NewArray or Opcodes.Call or Opcodes.NewObject
                 ? BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 1, 4)) : 0;
             int b = opcode is Opcodes.Call or Opcodes.NewObject
                 ? BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(offset + 5, 4)) : 0;

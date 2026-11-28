@@ -421,7 +421,9 @@ public sealed class Interpreter
                             ? NativeSet.HasProperty(fieldName)
                             : receiver is TsRegexValue
                                 ? NativeRegex.HasProperty(fieldName)
-                            : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
+                            : receiver is TsMapValue map
+                                ? NativeMap.HasProperty(map, fieldName)
+                                : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
                     frame.Push(new TsBoolValue(hasField));
                     break;
                 }
@@ -437,8 +439,8 @@ public sealed class Interpreter
                     // AI: la escritura por punto sobre `null` lanza, como el
                     // camino de índice (`StoreElement`); los demás receptores
                     // no-objeto conservan el no-op silencioso de hoy.
-                    else if (obj is TsMapValue && fieldName == "size")
-                        throw NativeMap.TypeError(NativeMap.ReadonlySizeMessage);
+                    else if (obj is TsMapValue map)
+                        NativeMap.WriteProperty(map, fieldName, value);
                     else if (obj is TsSetValue && fieldName == "size")
                         throw NativeSet.TypeError(NativeSet.ReadonlySizeMessage);
                     else if (obj is TsRegexValue regex && fieldName == "lastIndex")
@@ -1255,7 +1257,12 @@ public sealed class Interpreter
                     var obj = frame.Pop();
                     if (obj is TsRegexValue && fieldName == "lastIndex")
                         throw NativeRegex.RejectCursorDeletion();
-                    bool deleted = (obj is TsMapValue or TsSetValue) && fieldName == "size";
+                    bool deleted = obj is TsSetValue && fieldName == "size";
+                    if (obj is TsMapValue map)
+                    {
+                        NativeMap.DeleteProperty(map, fieldName);
+                        deleted = true;
+                    }
                     if (obj is TsObjectValue objVal)
                         deleted = objVal.Value.Fields.Remove(fieldName) || objVal.Value.NativeDateTimestamp.HasValue;
                     frame.Push(new TsBoolValue(deleted));
@@ -1394,7 +1401,13 @@ public sealed class Interpreter
 
                     var calleeName = strings[funcIdx];
 
-                    if (calleeName == NativeRegex.ReadTypedTestReference)
+                    if (calleeName is NativeMap.IsReceiver or NativeMap.IsErasedMember or
+                        NativeMap.ReadErasedMember or NativeMap.WriteErasedMember or
+                        NativeMap.DeleteErasedMember or NativeMap.InvokeMemberReference)
+                    {
+                        frame.Push(ExecuteMapMemberOperation(calleeName, argCount, module, ctx, frame));
+                    }
+                    else if (calleeName == NativeRegex.ReadTypedTestReference)
                     {
                         if (argCount != 1)
                             throw new InvalidOperationException("RegExp typed reference requires one operand");
@@ -1485,7 +1498,7 @@ public sealed class Interpreter
                 {
                     int nameIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var name = strings[nameIdx];
-                    frame.Push(NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? new TsFunctionValue(name));
+                    frame.Push(NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name) ?? new TsFunctionValue(name));
                     break;
                 }
 
@@ -1647,12 +1660,20 @@ public sealed class Interpreter
                     }
                     else if (TryGetVirtualFieldCallable(calleeName, callArgs, out var fieldCallable, out var fieldArgs))
                     {
-                        // Only a borrowed Date intrinsic receives the actual
-                        // object here. Ordinary fields keep their old ABI.
-                        var dateReceiver = NativeDate.GetIntrinsicMethod(fieldCallable) is not null ? callArgs[0] : null;
-                        frame.Push(InvokeCallable(fieldCallable, fieldArgs, module, ctx, frame, dateReceiver));
+                        // Only canonical borrowed intrinsics receive the actual object.
+                        // Ordinary fields keep their old ABI.
+                        var invocationReceiver = NativeDate.GetIntrinsicMethod(fieldCallable) is not null
+                            || NativeMap.IsIntrinsicReference(fieldCallable) ? callArgs[0] : null;
+                        frame.Push(InvokeCallable(fieldCallable, fieldArgs, module, ctx, frame, invocationReceiver));
                     }
-                    // A polymorphic site's cached managed method must not steal a genuine Map call.
+                    // The old bare virtual route already carries a genuine receiver.
+                    // Qualified legacy calls still select native entry operations directly.
+                    else if (callArgs.Length > 0 && callArgs[0] is TsMapValue map &&
+                        !calleeName.Contains("::", StringComparison.Ordinal) &&
+                        NativeMap.TryReadMember(map, calleeName, out var mapMember))
+                    {
+                        frame.Push(InvokeMapMember(map, mapMember, callArgs.AsSpan(1).ToArray(), module, ctx, frame));
+                    }
                     else if (callArgs.Length > 0 && callArgs[0] is TsMapValue && NativeMap.IsMethod(resolvedName))
                     {
                         frame.Push(InvokeNativeMap(resolvedName, callArgs, module, ctx, frame));
@@ -2261,6 +2282,49 @@ public sealed class Interpreter
         "Array::some", "Array::every", "Array::find", "Array::findIndex", "Array::findLast", "Array::findLastIndex",
         "Array::sort", "Array::flatMap", "Array::from", "Map::forEach", "Set::forEach"
     };
+
+    private TsValue ExecuteMapMemberOperation(string name, int arity, BytecodeModule module,
+        ExecutionContext ctx, CallFrame frame)
+    {
+        int expected = name switch
+        {
+            NativeMap.IsReceiver => 1,
+            NativeMap.WriteErasedMember or NativeMap.InvokeMemberReference => 3,
+            _ => 2,
+        };
+        if (arity != expected)
+            throw new InvalidOperationException("Unexpected native Map member operand count");
+
+        if (name == NativeMap.IsReceiver) return new TsBoolValue(frame.Pop() is TsMapValue);
+        if (name == NativeMap.InvokeMemberReference)
+        {
+            var args = ToArgumentArray(frame.Pop());
+            var callable = frame.Pop();
+            if (frame.Pop() is not TsMapValue map) throw NativeMap.TypeError("Receiver is not a Map");
+            return InvokeMapMember(map, callable, args, module, ctx, frame);
+        }
+
+        var value = name == NativeMap.WriteErasedMember ? frame.Pop() : TsValue.Void;
+        var key = frame.Pop();
+        var receiver = frame.Pop();
+        if (name == NativeMap.IsErasedMember) return new TsBoolValue(NativeMap.IsErasedSelector(receiver, key));
+        var (owner, field) = NativeMap.RequireErasedSelector(receiver, key);
+        if (name == NativeMap.ReadErasedMember) return NativeMap.ReadProperty(owner, field);
+        if (name == NativeMap.DeleteErasedMember)
+        {
+            NativeMap.DeleteProperty(owner, field);
+            return new TsBoolValue(true);
+        }
+        NativeMap.WriteProperty(owner, field, value);
+        return TsValue.Void;
+    }
+
+    private TsValue InvokeMapMember(TsMapValue map, TsValue selected, TsValue[] positional,
+        BytecodeModule module, ExecutionContext ctx, CallFrame frame)
+    {
+        if (selected is not TsFunctionValue) throw NativeMap.TypeError("Map member is not callable");
+        return InvokeCallable(selected, positional, module, ctx, frame, map);
+    }
 
     private TsValue InvokeNativeMap(string name, TsValue[] args, BytecodeModule module,
         ExecutionContext ctx, CallFrame frame)
@@ -2959,7 +3023,7 @@ public sealed class Interpreter
         TsObjectValue { Value.NativeDateTimestamp: not null } date => NativeDate.ReadProperty(date, fieldName),
         TsObjectValue objVal => objVal.Value.GetField(fieldName),
         TsArrayValue arrVal when fieldName == "length" => TsValue.FromInt32(arrVal.Value.Count),
-        TsMapValue mapVal when fieldName == "size" => TsValue.FromFloat64(mapVal.Value.Count),
+        TsMapValue mapVal => NativeMap.ReadProperty(mapVal, fieldName),
         TsSetValue setVal => NativeSet.ReadProperty(setVal, fieldName),
         TsRegexValue regex => NativeRegex.ReadProperty(regex, fieldName),
         TsGeneratorValue g when g.Frame?.Function.IsAsync != true => fieldName switch

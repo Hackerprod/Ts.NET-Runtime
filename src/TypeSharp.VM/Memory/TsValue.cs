@@ -558,6 +558,11 @@ public sealed class TsMap
     private readonly List<KeyValuePair<TsValue, TsValue>> _entries = new();
     private readonly TsMapKeyComparer _comparer = TsMapKeyComparer.Instance;
     private ForEachCursor? _activeForEach;
+    // Script own properties belong to the native map identity, not its entries.
+    internal Dictionary<string, TsValue>? OwnProperties { get; private set; }
+
+    internal void SetOwnProperty(string name, TsValue value) =>
+        (OwnProperties ??= new(StringComparer.Ordinal))[name] = value;
 
     internal sealed class ForEachCursor(ForEachCursor? previous)
     {

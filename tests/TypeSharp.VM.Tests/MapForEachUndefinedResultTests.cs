@@ -1,4 +1,5 @@
 using TypeSharp.IR;
+using TypeSharp.Semantics.Binder;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Memory;
 using Xunit;
@@ -40,9 +41,10 @@ public sealed class MapForEachUndefinedResultTests(ITestOutputHelper output)
 
         var ir = new IRGenerator().Generate(bound);
         var main = Assert.Single(ir.Functions, item => item.Name == "main");
-        var call = Assert.Single(main.Blocks.SelectMany(block => block.Instructions), item => item.Opcode == Opcode.Call);
-        Assert.Equal("Map::forEach", Assert.IsType<string>(call.OperandObject));
-        Assert.Equal(2, call.Operand1);
+        var owner = MapTypedRouteAssertions.Owner(bound, "main");
+        var body = Assert.IsType<BoundBlockStatement>(owner.Body);
+        var original = Assert.IsType<BoundCallExpression>(Assert.IsType<BoundVariableDeclaration>(body.Statements[0]).Initializer);
+        var call = MapTypedRouteAssertions.Require(main, owner, original, "forEach", [], ["visits"]);
         var bytecode = BytecodeCompiler.Compile(ir);
 
         var values = new TsMap();
@@ -57,7 +59,7 @@ public sealed class MapForEachUndefinedResultTests(ITestOutputHelper output)
         var secondKey = Assert.IsType<TsStringValue>(visits.Get(2)).Value;
         var secondValue = Assert.IsType<TsInt32Value>(visits.Get(3)).Value;
         var actualTag = Assert.IsType<TsInt32Value>(result).Value;
-        output.WriteLine($"Map.forEach row={row}; parser/binder=0/0; target=Map::forEach; argc=2; expectedVisits=[b,2,a,4]; actualVisits=[{firstKey},{firstValue},{secondKey},{secondValue}]; expectedTag={expectedTag}; actualTag={actualTag}");
+        output.WriteLine($"Map.forEach row={row}; parser/binder=0/0; lookup=forEach; target={call.OperandObject}; argc={call.Operand1}; logicalArgs=1; expectedVisits=[b,2,a,4]; actualVisits=[{firstKey},{firstValue},{secondKey},{secondValue}]; expectedTag={expectedTag}; actualTag={actualTag}");
         Assert.Equal(("b", 2, "a", 4), (firstKey, firstValue, secondKey, secondValue));
         Assert.Equal(expectedTag, actualTag);
     }

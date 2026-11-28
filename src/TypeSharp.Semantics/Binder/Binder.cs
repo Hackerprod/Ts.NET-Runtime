@@ -5005,7 +5005,20 @@ public sealed class Binder
 
         // Preserve the existing callable shortcut.
         if (operand.Type is TsFunctionType)
+        {
+            // A native Map member is an observable property read: evaluating
+            // the receiver and seeing a possibly shadowed value are required.
+            // Limit the exception to the actual direct member syntax and binding.
+            if (typeofExpr.Operand is MemberAccessExpressionSyntax &&
+                operand is BoundMemberAccessExpression
+                {
+                    Member: MethodSymbol { DeclaringClassName: "Map", IsStatic: false } member
+                } access &&
+                EffectiveIndexReceiver(access.Object.Type, access.IsNullConditional) is TsMapType &&
+                member.Name is "set" or "get" or "has" or "delete" or "clear" or "keys" or "values" or "entries" or "forEach")
+                return new BoundTypeofExpression(operand);
             return new BoundLiteralExpression("function", TsType.String);
+        }
 
         // Known primitive tags still require evaluation of the operand.
         string? known = operand.Type switch
