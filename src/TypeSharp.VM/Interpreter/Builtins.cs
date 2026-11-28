@@ -984,6 +984,17 @@ public static class Builtins
         return Num(ParseIntExplicitRadix(text, radix32));
     }
 
+    internal static double ConvertNumberPrimitive(TsValue value) => NumberPrimitiveValue(value);
+    internal static string FormatNumberPrimitiveText(TsValue value) => NumberPrimitiveText(value);
+    internal static TsValue ParseNumberFloatText(string text) => Num(ParseFloatPrefix(text));
+    internal static TsValue ParseNumberIntText(string text, TsValue radix)
+    {
+        if (radix is TsBigIntValue)
+            throw MathBigIntTypeError();
+        int radix32 = unchecked((int)ToUInt32(NumberPrimitiveValue(radix)));
+        return Num(ParseIntExplicitRadix(text, radix32));
+    }
+
     // Only floating carriers change their text representation here; preserve other legacy carriers.
     private static string GlobalParseFloatText(TsValue value) =>
         value is TsFloat32Value or TsFloat64Value ? NumberPrimitiveText(value) : S(value);

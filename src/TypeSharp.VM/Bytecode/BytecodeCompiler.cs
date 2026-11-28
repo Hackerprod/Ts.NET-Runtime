@@ -40,6 +40,10 @@ public sealed class BytecodeFunction
 internal readonly record struct MathHookSite(int AllocationFunction, int OpcodeOffset,
     int ValueOfFunction, int ToStringFunction, string Owner);
 
+internal enum NumberSiteKind { None = 0, CallNumber = 1, ParseInt = 2, ParseFloat = 3, LoadNumber = 4 }
+
+internal readonly record struct NumberCallSite(int FunctionOrdinal, int OpcodeOffset, NumberSiteKind Kind);
+
 public sealed class BytecodeModule
 {
     public string Name { get; }
@@ -48,11 +52,26 @@ public sealed class BytecodeModule
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
     internal object MathIdentity { get; } = new();
     private readonly Dictionary<BytecodeFunction, int>? _mathOrdinals;
+    internal IReadOnlyList<NumberCallSite> NumberCallSites { get; }
+    internal object NumberIdentity { get; } = new();
+    private readonly Dictionary<BytecodeFunction, int>? _numberOrdinals;
 
     public BytecodeModule(string name, BytecodeFunction[] functions) : this(name, functions, []) { }
 
     internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites)
+        : this(name, functions, mathHookSites, []) { }
+
+    internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites,
+        IReadOnlyList<NumberCallSite> numberCallSites)
     {
+        NumberCallSites = Array.AsReadOnly(numberCallSites.ToArray());
+        if (NumberCallSites.Count > 0)
+        {
+            _numberOrdinals = new Dictionary<BytecodeFunction, int>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < functions.Length; i++)
+                if (!_numberOrdinals.TryAdd(functions[i], i))
+                    throw new BytecodeVerificationException("Ambiguous Number site function identity");
+        }
         MathHookSites = Array.AsReadOnly(mathHookSites.ToArray());
         if (MathHookSites.Count > 0)
         {
@@ -66,6 +85,25 @@ public sealed class BytecodeModule
 
         for (int i = 0; i < functions.Length; i++)
             FunctionIndex[functions[i].Name] = i;
+    }
+
+    internal NumberSiteKind GetNumberCallKind(BytecodeFunction function, int offset)
+    {
+        if (_numberOrdinals == null || !_numberOrdinals.TryGetValue(function, out int ordinal) ||
+            !ReferenceEquals(Functions[ordinal], function))
+            return NumberSiteKind.None;
+
+        int lo = 0, hi = NumberCallSites.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            var row = NumberCallSites[mid];
+            int order = row.FunctionOrdinal.CompareTo(ordinal);
+            if (order == 0) order = row.OpcodeOffset.CompareTo(offset);
+            if (order == 0) return row.Kind;
+            if (order < 0) lo = mid + 1; else hi = mid - 1;
+        }
+        return NumberSiteKind.None;
     }
 
     internal bool TryGetMathHookSite(BytecodeFunction function, int offset, out MathHookSite site)
@@ -109,6 +147,7 @@ public static class BytecodeCompiler
     {
         var functions = new BytecodeFunction[module.Functions.Count];
         var sites = new List<MathHookSite>();
+        var numberSites = new List<NumberCallSite>();
         Dictionary<FunctionIR, int>? ordinals = null;
         if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null))))
         {
@@ -123,7 +162,17 @@ public static class BytecodeCompiler
             int allocationFunction = i;
             void Record(Instruction instruction, int offset)
             {
-                var pair = instruction.MathHooks!;
+                if (instruction.NumberSite != TypeSharp.IR.NumberSiteKind.None)
+                {
+                    var kind = (NumberSiteKind)instruction.NumberSite;
+                    if (numberSites.Count >= BytecodeVerifier.MaxNumberSiteEntries ||
+                        instruction.Opcode != (kind == NumberSiteKind.LoadNumber ? Opcode.LoadFunc : Opcode.Call) ||
+                        BytecodeVerifier.NumberSiteSelector(kind) is not string selector ||
+                        instruction.OperandObject is not string operand || !string.Equals(operand, selector, StringComparison.Ordinal))
+                        throw new BytecodeCompilationException("Invalid Number site instruction");
+                    numberSites.Add(new NumberCallSite(allocationFunction, offset, kind));
+                }
+                if (instruction.MathHooks is not { } pair) return;
                 if (instruction.Opcode != Opcode.NewObject || instruction.OperandObject is not string owner ||
                     owner != pair.Owner || !BytecodeVerifier.IsMathHookOwner(owner))
                     return;
@@ -138,17 +187,17 @@ public static class BytecodeCompiler
                     throw new BytecodeCompilationException("Too many nominal Math hook sites");
                 sites.Add(new MathHookSite(allocationFunction, offset, value, text, owner));
             }
-            functions[i] = CompileFunction(module.Functions[i], ordinals != null ? Record : null);
+            functions[i] = CompileFunction(module.Functions[i], Record);
         }
 
-        var bytecode = new BytecodeModule(module.Name, functions, sites);
+        var bytecode = new BytecodeModule(module.Name, functions, sites, numberSites);
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
 
     public static BytecodeFunction CompileFunction(FunctionIR function) => CompileFunction(function, null);
 
-    private static BytecodeFunction CompileFunction(FunctionIR function, Action<Instruction, int>? recordMathSite)
+    private static BytecodeFunction CompileFunction(FunctionIR function, Action<Instruction, int>? recordSite)
     {
         var writer = new BytecodeWriter();
 
@@ -167,8 +216,8 @@ public static class BytecodeCompiler
             {
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
-                if (instr.MathHooks != null)
-                    recordMathSite?.Invoke(instr, writer.Position);
+                if (instr.MathHooks != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None)
+                    recordSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
             }
         }

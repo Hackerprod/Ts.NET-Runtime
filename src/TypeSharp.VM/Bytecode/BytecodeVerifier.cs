@@ -1,6 +1,5 @@
 using System.Buffers.Binary;
 using System.Text;
-
 namespace TypeSharp.VM.Bytecode;
 
 public sealed class BytecodeVerificationException : Exception
@@ -27,6 +26,59 @@ public static partial class BytecodeVerifier
             VerifyFunction(function);
         }
         VerifyMathHookSites(module);
+        VerifyNumberSites(module);
+    }
+
+    internal const int MaxNumberSiteEntries = 1_000_000;
+
+    internal static string? NumberSiteSelector(NumberSiteKind kind) => kind switch
+    {
+        NumberSiteKind.CallNumber or NumberSiteKind.LoadNumber => "Number",
+        NumberSiteKind.ParseInt => "Number::parseInt",
+        NumberSiteKind.ParseFloat => "Number::parseFloat",
+        _ => null
+    };
+
+    internal static int ValidateNumberSiteInstruction(BytecodeFunction function, NumberCallSite site)
+    {
+        var opcode = site.Kind == NumberSiteKind.LoadNumber ? Opcodes.LoadFunc : Opcodes.Call;
+        int size = OpcodeFormats.InstructionSize(opcode);
+        var code = function.Instructions;
+        if ((uint)site.OpcodeOffset >= (uint)code.Length || code.Length - site.OpcodeOffset < size ||
+            code[site.OpcodeOffset] != opcode || NumberSiteSelector(site.Kind) is not string expected)
+            throw new BytecodeVerificationException("Invalid Number site instruction");
+        int selector = ReadInt32(code, site.OpcodeOffset + 1);
+        if ((uint)selector >= (uint)function.StringConstants.Length ||
+            !string.Equals(function.StringConstants[selector], expected, StringComparison.Ordinal))
+            throw new BytecodeVerificationException("Invalid Number site selector");
+        return size;
+    }
+
+    private static void VerifyNumberSites(BytecodeModule module)
+    {
+        if (module.NumberCallSites.Count > MaxNumberSiteEntries)
+            throw new BytecodeVerificationException("Invalid Number site count");
+
+        int priorFunction = -1, priorOffset = -1, cursor = 0;
+        foreach (var site in module.NumberCallSites)
+        {
+            if ((uint)site.FunctionOrdinal >= (uint)module.Functions.Length ||
+                site.OpcodeOffset < 0 || site.FunctionOrdinal < priorFunction ||
+                site.FunctionOrdinal == priorFunction && site.OpcodeOffset <= priorOffset)
+                throw new BytecodeVerificationException("Invalid Number site order or owner");
+
+            if (site.FunctionOrdinal != priorFunction) cursor = 0;
+            var function = module.Functions[site.FunctionOrdinal];
+            var code = function.Instructions;
+            while (cursor < site.OpcodeOffset && cursor < code.Length)
+                cursor += OpcodeFormats.InstructionSize(code[cursor]);
+            if (cursor != site.OpcodeOffset)
+                throw new BytecodeVerificationException("Number site is not an instruction boundary");
+
+            ValidateNumberSiteInstruction(function, site);
+            priorFunction = site.FunctionOrdinal;
+            priorOffset = site.OpcodeOffset;
+        }
     }
 
     internal const int MaxMathHookEntries = 1_000_000;

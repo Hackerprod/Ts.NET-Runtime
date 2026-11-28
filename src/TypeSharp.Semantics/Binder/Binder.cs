@@ -14,6 +14,8 @@ public sealed class Binder
     private readonly SymbolTable _symbolTable;
     private readonly DiagnosticBag _diagnostics;
     private ClassSymbol? _builtinNumberNamespace;
+    private TsMethod? _builtinNumberParseInt;
+    private TsMethod? _builtinNumberParseFloat;
     private ClassSymbol? _builtinArrayNamespace;
     private FunctionSymbol? _builtinNumberConversion;
     private readonly Dictionary<string, TsClassType> _classTypes = new();
@@ -211,8 +213,8 @@ public sealed class Binder
         number.Methods["isFinite"] = new TsMethod("isFinite", TsType.Bool, new List<TsParameter>());
         number.Methods["isNaN"] = new TsMethod("isNaN", TsType.Bool, new List<TsParameter>());
         number.Methods["isSafeInteger"] = new TsMethod("isSafeInteger", TsType.Bool, new List<TsParameter>());
-        number.Methods["parseFloat"] = new TsMethod("parseFloat", TsType.Number, new List<TsParameter>());
-        number.Methods["parseInt"] = new TsMethod("parseInt", TsType.Number, new List<TsParameter>());
+        number.Methods["parseFloat"] = _builtinNumberParseFloat = new TsMethod("parseFloat", TsType.Number, new List<TsParameter>());
+        number.Methods["parseInt"] = _builtinNumberParseInt = new TsMethod("parseInt", TsType.Number, new List<TsParameter>());
         foreach (var constant in new[]
         {
             "MAX_SAFE_INTEGER", "MIN_SAFE_INTEGER", "MAX_VALUE", "MIN_VALUE",
@@ -3413,7 +3415,10 @@ public sealed class Binder
         // Ciclo 10 (W, W-3): una función referenciada como valor se tipa como
         // función (parámetros + retorno); Symbol.Type sigue siendo el retorno.
         if (symbol is FunctionSymbol funcSym)
-            return new BoundVariableExpression(symbol, FunctionTypeOf(funcSym.Parameters, funcSym.Type, funcSym.HasDynamicSignature));
+            return new BoundVariableExpression(symbol, FunctionTypeOf(funcSym.Parameters, funcSym.Type, funcSym.HasDynamicSignature))
+            {
+                NativeNumberOrigin = ReferenceEquals(symbol, _builtinNumberConversion) ? NumberOrigin.LoadNumber : NumberOrigin.None
+            };
         return new BoundVariableExpression(symbol);
     }
 
@@ -3592,6 +3597,7 @@ public sealed class Binder
 
     private BoundNode BindCall(CallExpressionSyntax call)
     {
+        int firstCallDiagnostic = _diagnostics.All.Count;
         var callee = call.Callee is MemberAccessExpressionSyntax member
             ? BindMemberAccess(member,
                 allowBuiltinNumberStaticCall: !call.IsNullConditional && !member.IsNullConditional
@@ -3721,6 +3727,17 @@ public sealed class Binder
             boundReturnType = new TsNullableType(boundReturnType);
         return new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
         {
+            NativeNumberOrigin = !call.IsNullConditional && call.TypeArguments.Count == 0 &&
+                boundArgs.All(arg => arg is not BoundSpreadExpression) &&
+                !_diagnostics.All.Skip(firstCallDiagnostic).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)
+                ? callee switch
+                {
+                    BoundVariableExpression { NativeNumberOrigin: NumberOrigin.LoadNumber } when call.Callee is IdentifierExpressionSyntax
+                        => NumberOrigin.CallNumber,
+                    BoundMemberAccessExpression access => access.NativeNumberOrigin,
+                    _ => NumberOrigin.None
+                }
+                : NumberOrigin.None,
             PacksArrayFromSpread = !call.IsNullConditional
                 && callee is BoundMemberAccessExpression
                 {
@@ -4039,6 +4056,8 @@ public sealed class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read)
     {
         var obj = BindExpression(member.Object);
+        bool originalNumberReceiver = false;
+        var numberOrigin = NumberOrigin.None;
 
         // The default conversion is the visible Number symbol. Reuse the original
         // namespace only for this direct call, and never for a shadowing symbol.
@@ -4046,6 +4065,8 @@ public sealed class Binder
             && _builtinNumberConversion is { } numberConversion
             && obj is BoundVariableExpression receiver && ReferenceEquals(receiver.Symbol, numberConversion))
         {
+            originalNumberReceiver = member.Object is IdentifierExpressionSyntax &&
+                receiver.NativeNumberOrigin == NumberOrigin.LoadNumber;
             obj = new BoundVariableExpression(numberNamespace);
         }
 
@@ -4125,6 +4146,13 @@ public sealed class Binder
                     if (method.IsPrivateName && _currentClassType?.Name != current.Name)
                         _diagnostics.Error($"Private method '{member.MemberName}' is not accessible here", member.Range.Start);
                     memberSym = CreateMethodSymbol(method, current.Name, member.Range, genericMap);
+                    if (originalNumberReceiver && ReferenceEquals(current, obj.Type))
+                    {
+                        if (ReferenceEquals(method, _builtinNumberParseInt))
+                            numberOrigin = NumberOrigin.ParseInt;
+                        else if (ReferenceEquals(method, _builtinNumberParseFloat))
+                            numberOrigin = NumberOrigin.ParseFloat;
+                    }
                 }
                 else if (current.Properties.TryGetValue(member.MemberName, out var prop) && prop.IsStatic == isStaticAccess)
                 {
@@ -4246,7 +4274,10 @@ public sealed class Binder
             resultType = narrowedType;
         }
 
-        return new BoundMemberAccessExpression(obj, memberSym, member.IsNullConditional, resultType);
+        return new BoundMemberAccessExpression(obj, memberSym, member.IsNullConditional, resultType)
+        {
+            NativeNumberOrigin = numberOrigin
+        };
     }
 
     private bool TryGetTemporaryMemberAccessType(string accessPath, out TsType type)

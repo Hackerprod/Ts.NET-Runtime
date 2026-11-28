@@ -22,6 +22,17 @@ public sealed class ExecutionContext : IDisposable
     private bool _disposed;
 
     internal object MathIdentity { get; } = new();
+    private ConditionalWeakTable<TsFunctionValue, object>? _numberReferences;
+
+    internal void RememberNumberReference(TsFunctionValue value, object image)
+    {
+        if (!_disposed)
+            (_numberReferences ??= new()).Add(value, image);
+    }
+
+    internal bool IsNumberReference(TsFunctionValue value, object image) =>
+        !_disposed && _numberReferences != null && _numberReferences.TryGetValue(value, out var token) &&
+        ReferenceEquals(token, image);
     internal bool IsDisposed => _disposed;
 
     public long InstructionCount { get; set; }
@@ -1463,7 +1474,11 @@ public sealed class Interpreter
                         var builtinArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             builtinArgs[i] = frame.Pop();
-                        frame.Push(InvokeSelectedBuiltin(calleeName, builtin, builtinArgs, module, ctx, frame, typedOperands: true));
+                        var numberSite = module.GetNumberCallKind(frame.Function, instructionOffset);
+                        frame.Push(!ctx.IsDisposed && (numberSite is NumberSiteKind.CallNumber or NumberSiteKind.ParseInt or NumberSiteKind.ParseFloat) &&
+                            string.Equals(BytecodeVerifier.NumberSiteSelector(numberSite), calleeName, StringComparison.Ordinal)
+                            ? InvokeNumberBuiltin(numberSite, builtinArgs, module, ctx, frame)
+                            : InvokeSelectedBuiltin(calleeName, builtin, builtinArgs, module, ctx, frame, typedOperands: true));
                     }
                     else if (TryGetHostFunction(calleeName, out var hostFunc))
                     {
@@ -1501,7 +1516,15 @@ public sealed class Interpreter
                 {
                     int nameIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var name = strings[nameIdx];
-                    frame.Push(NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name) ?? new TsFunctionValue(name));
+                    var reference = NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
+                    if (reference == null)
+                    {
+                        reference = new TsFunctionValue(name);
+                        if (module.GetNumberCallKind(frame.Function, instructionOffset) == NumberSiteKind.LoadNumber &&
+                            name == "Number" && Builtins.TryGet(name, out _))
+                            ctx.RememberNumberReference(reference, module.NumberIdentity);
+                    }
+                    frame.Push(reference);
                     break;
                 }
 
@@ -1524,7 +1547,7 @@ public sealed class Interpreter
                         dynArgs[i] = frame.Pop();
                     var calleeValue = frame.Pop();
 
-                    frame.Push(InvokeCallable(calleeValue, dynArgs, module, ctx, frame));
+                    frame.Push(InvokeCallableCore(calleeValue, dynArgs, module, ctx, frame, null, false, ordinaryDynamic: true));
                     break;
                 }
 
@@ -3598,10 +3621,271 @@ public sealed class Interpreter
         }
     }
 
+    private TsValue InvokeNumberBuiltin(NumberSiteKind kind, TsValue[] args, BytecodeModule module,
+        ExecutionContext context, CallFrame caller)
+    {
+        TsValue first = args.Length == 0 ? TsValue.Void : args[0];
+        if (kind == NumberSiteKind.CallNumber)
+            return TsValue.FromFloat64(args.Length == 0 ? 0d :
+                Builtins.ConvertNumberPrimitive(Primitive(first, false, 0)));
+
+        string text = ParserText(Primitive(first, true, 0));
+        if (kind == NumberSiteKind.ParseFloat)
+            return Builtins.ParseNumberFloatText(text);
+
+        // Converting the radix is observable even if the text will not parse.
+        long pending = 64 + 2L * text.Length;
+        var radix = Primitive(args.Length > 1 ? args[1] : TsValue.Void, false, pending);
+        return Builtins.ParseNumberIntText(text, radix);
+
+        TsValue Primitive(TsValue value, bool stringHint, long liveBytes) => value switch
+        {
+            TsObjectValue obj => NumberObjectPrimitive(obj, stringHint, module, context, caller, liveBytes),
+            TsArrayValue or TsUint8ArrayValue => TsValue.FromString(new NumberJoin(this, module, context, caller, liveBytes).Text(value)),
+            _ => value
+        };
+
+        string ParserText(TsValue value) => value is TsBigIntValue
+            ? new NumberJoin(this, module, context, caller, 0).Text(value)
+            : Builtins.FormatNumberPrimitiveText(value);
+    }
+
+    private TsValue NumberObjectPrimitive(TsObjectValue receiver, bool stringHint, BytecodeModule module,
+        ExecutionContext context, CallFrame caller, long pending)
+    {
+        for (int i = 0; i < 2; i++)
+        {
+            bool text = (i == 0) == stringHint;
+            string selector = text ? "toString" : "valueOf";
+            TsValue result;
+            if (receiver.Value.Fields.TryGetValue(selector, out var own))
+            {
+                // Presence, not truthiness: even undefined suppresses a fallback.
+                if (own is not TsFunctionValue method)
+                    continue;
+                result = InvokeCallable(method, [], module, context, caller, receiver);
+            }
+            else if (receiver.Value.MathHooks is { } brand && !context.IsDisposed &&
+                ReferenceEquals(brand.Image, module.MathIdentity) && ReferenceEquals(brand.Context, context.MathIdentity) &&
+                (text ? brand.ToStringTarget : brand.ValueOfTarget) is int target && target >= 0)
+            {
+                var fn = module.Functions[target];
+                _profile.RecordCall(module.Name, fn.Name);
+                var frame = CreateCallFrame(fn, caller, [receiver], context, invocationReceiver: receiver);
+                result = ExecuteManagedFrame(fn, frame, module, context);
+            }
+            else if (text)
+            {
+                if (NativeDate.TryGetTimestamp(receiver, out double time))
+                {
+                    CheckNumberSpace(context, pending + 1024);
+                    return TsValue.FromString(NativeDate.NumberParserPrefix(time));
+                }
+                return TsValue.FromString("[object Object]");
+            }
+            else if (NativeDate.TryGetTimestamp(receiver, out _))
+            {
+                return NativeDate.ValueOfMethod.Invoke(receiver);
+            }
+            else continue; // ordinary default valueOf returns the object itself
+
+            CheckNumberSpace(context, pending);
+            if (IsMathPrimitive(result))
+                return result;
+            // Only a primitive wins; no recursive conversion of the hook's object result.
+        }
+        throw Builtins.ArrayScriptError("TypeError", "Cannot convert object to primitive value");
+    }
+
+    private static void CheckNumberSpace(ExecutionContext context, long needed)
+    {
+        long limit = Math.Min(context.Heap.MaxBytes, context.Limits.MaximumMemoryBytes);
+        long used = context.Heap.LogicalBytes;
+        if (used > limit || needed > limit - used)
+            throw new InvalidOperationException("Memory limit exceeded while coercing Number argument");
+    }
+
+    // Number-only bounded iterative join. Snapshot each active array's length,
+    // re-read each slot at consumption time, and keep cycles local to the active path.
+    private ref struct NumberJoin(Interpreter interpreter, BytecodeModule module, ExecutionContext context,
+        CallFrame caller, long allocated)
+    {
+        private struct Level(TsArray array)
+        {
+            internal readonly TsArray Array = array;
+            internal readonly int Count = array.Count;
+            internal int Index = 0;
+        }
+        private char[]? _text;
+        private Level[]? _levels;
+        private int _length, _depth;
+        private long _allocated = allocated;
+
+        internal string Text(TsValue start)
+        {
+            if (start is TsArrayValue or TsUint8ArrayValue)
+                AppendElement(start);
+            else
+                AppendScalar(start);
+            while (_depth != 0)
+            {
+                TsValue element;
+                {
+                    Charge(1);
+                    ref var level = ref _levels![_depth - 1];
+                    if (level.Index == level.Count)
+                    {
+                        level = default;
+                        _depth--;
+                        continue;
+                    }
+
+                    int index = level.Index++;
+                    if (index != 0) Append(",");
+                    element = level.Array.Get(index);
+                }
+                AppendElement(element);
+            }
+            Charge(_length);
+            Reserve(64 + sizeof(char) * (long)_length);
+            return _length == 0 ? string.Empty : new string(_text.AsSpan(0, _length));
+        }
+
+        private void AppendElement(TsValue value)
+        {
+            Charge(1);
+            switch (value)
+            {
+                case TsNull or TsVoid: break; // hole, explicit null, and undefined are empty elements
+                case TsArrayValue array:
+                    for (int i = _depth - 1; i >= 0; i--)
+                    {
+                        Charge(1);
+                        if (ReferenceEquals(array.Value, _levels![i].Array))
+                            return;
+                    }
+                    if (_depth == (_levels?.Length ?? 0))
+                    {
+                        int size = Growth(_depth, _depth + 1);
+                        Reserve(64 + size * 24L);
+                        Charge(_depth);
+                        Array.Resize(ref _levels, size);
+                    }
+                    _levels![_depth++] = new Level(array.Value);
+                    break;
+                case TsUint8ArrayValue bytes:
+                    for (int i = 0; i < bytes.Length; i++)
+                    {
+                        Charge(1);
+                        if (i != 0) Append(",");
+                        AppendNumber(bytes.Get(i));
+                    }
+                    break;
+                case TsObjectValue obj:
+                    AppendScalar(interpreter.NumberObjectPrimitive(obj, true, module, context, caller, _allocated));
+                    break;
+                default:
+                    AppendScalar(value);
+                    break;
+            }
+        }
+
+        private void AppendScalar(TsValue value)
+        {
+            switch (value)
+            {
+                case TsVoid: Append("undefined"); break;
+                case TsNull: Append("null"); break;
+                case TsStringValue s: Append(s.Value); break;
+                case TsBoolValue b: Append(b.Value ? "true" : "false"); break;
+                case TsInt32Value n: AppendNumber(n.Value); break;
+                case TsInt64Value n: AppendNumber(n.Value); break;
+                case TsUInt64Value n: AppendNumber(n.Value); break;
+                case TsFloat32Value n: AppendDouble(n.Value); break;
+                case TsFloat64Value n: AppendDouble(n.Value); break;
+                case TsDecimalValue n: AppendDouble((double)n.Value); break;
+                case TsBigIntValue n:
+                    long bits = n.Value.GetBitLength();
+                    if (bits > int.MaxValue - 3)
+                        throw new InvalidOperationException("Execution limit exceeded");
+                    long digits = bits / 3 + 3;
+                    Charge(bits + 1 + (bits / 32) * (bits / 32));
+                    Reserve(64 + 32 * digits); // bounded decimal formatting scratch
+                    EnsureChars((int)digits);
+                    if (!n.Value.TryFormat(_text.AsSpan(_length), out int used, default, CultureInfo.InvariantCulture))
+                        throw new InvalidOperationException("Number BigInt text exceeded its checked bound");
+                    Charge(used);
+                    _length += used;
+                    break;
+                default: Append("[object Object]"); break; // represented nonnumeric defaults, never CLR ToString
+            }
+        }
+
+        private void AppendDouble(double value)
+        {
+            // Reuse the existing ES canonical binary64 text conversion. Its
+            // scratch is bounded independently of the array or user text.
+            Reserve(1024);
+            Charge(32);
+            Append(Uint8ArrayOperations.CanonicalNumberText(value));
+        }
+
+        private void AppendNumber<T>(T value) where T : ISpanFormattable
+        {
+            Span<char> text = stackalloc char[32];
+            if (!value.TryFormat(text, out int count, default, CultureInfo.InvariantCulture))
+                throw new InvalidOperationException("Number numeric text exceeded its fixed buffer");
+            Append(text[..count]);
+        }
+
+        private void Append(scoped ReadOnlySpan<char> text)
+        {
+            if (text.IsEmpty) return;
+            Charge(text.Length);
+            EnsureChars(text.Length);
+            text.CopyTo(_text.AsSpan(_length));
+            _length += text.Length;
+        }
+
+        private void EnsureChars(int additional)
+        {
+            long needed = (long)_length + additional;
+            if (needed <= (_text?.Length ?? 0)) return;
+            if (needed > Array.MaxLength)
+                throw new InvalidOperationException("Memory limit exceeded while coercing Number argument");
+            int size = Growth(_text?.Length ?? 0, (int)needed);
+            Reserve(64 + sizeof(char) * (long)size);
+            Charge(_length);
+            Array.Resize(ref _text, size);
+        }
+
+        private static int Growth(int old, int min) =>
+            (int)Math.Max(min, Math.Min(Array.MaxLength, Math.Max(8L, (long)old * 2)));
+
+        private void Reserve(long bytes)
+        {
+            CheckNumberSpace(context, _allocated + bytes);
+            _allocated += bytes;
+        }
+
+        private void Charge(long count)
+        {
+            context.CheckCancellation();
+            long used = context.InstructionCount, limit = context.Limits.MaximumInstructions;
+            if (used > limit || count > limit - used)
+                throw new InvalidOperationException("Execution limit exceeded");
+            context.InstructionCount = used + count;
+        }
+    }
+
     // Invokes any callable value (module function, closure, builtin, host
     // function). Shared by CALL_DYNAMIC and the higher-order array intrinsics.
     internal TsValue InvokeCallable(TsValue calleeValue, TsValue[] args, BytecodeModule module,
-        ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver = null, bool generatorMemberReference = false)
+        ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver = null, bool generatorMemberReference = false) =>
+        InvokeCallableCore(calleeValue, args, module, ctx, caller, invocationReceiver, generatorMemberReference, ordinaryDynamic: false);
+
+    private TsValue InvokeCallableCore(TsValue calleeValue, TsValue[] args, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver, bool generatorMemberReference, bool ordinaryDynamic)
     {
         if (calleeValue is not TsFunctionValue fnValue)
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
@@ -3645,7 +3929,9 @@ public sealed class Interpreter
         }
 
         if (Builtins.TryGet(fnValue.FunctionName, out var builtin))
-            return InvokeSelectedBuiltin(fnValue.FunctionName, builtin, args, module, ctx, caller);
+            return ordinaryDynamic && fnValue.FunctionName == "Number" && ctx.IsNumberReference(fnValue, module.NumberIdentity)
+                ? InvokeNumberBuiltin(NumberSiteKind.CallNumber, args, module, ctx, caller)
+                : InvokeSelectedBuiltin(fnValue.FunctionName, builtin, args, module, ctx, caller);
 
         if (module.FunctionIndex.TryGetValue(fnValue.FunctionName, out int fnIdx))
         {

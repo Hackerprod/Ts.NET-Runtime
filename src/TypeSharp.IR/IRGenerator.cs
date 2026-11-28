@@ -1714,7 +1714,7 @@ public sealed partial class IRGenerator
         }
     }
 
-    private void GenerateVariableLoad(BoundVariableExpression varExpr)
+    private void GenerateVariableLoad(BoundVariableExpression varExpr, bool allowNumberLoad = true)
     {
         if (varExpr.Symbol is LocalSymbol { ConstantInitializer: BoundNode exportedConstant }
             && IsCompileTimeConstant(exportedConstant))
@@ -1763,7 +1763,11 @@ public sealed partial class IRGenerator
             if (_capturesByFunction.TryGetValue(target, out var captured))
                 EmitClosureCreation(target, captured);
             else
-                _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, target));
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, target)
+                {
+                    NumberSite = allowNumberLoad && varExpr.NativeNumberOrigin == NumberOrigin.LoadNumber
+                        ? NumberSiteKind.LoadNumber : NumberSiteKind.None
+                });
         }
         else if (varExpr.Symbol is ClassSymbol cls)
         {
@@ -2414,7 +2418,15 @@ public sealed partial class IRGenerator
                 funcName = $"{className}::{propSym.Name}";
 
             int totalArgs = (!isStatic || emitDummyReceiver ? 1 : 0) + call.Arguments.Count;
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, totalArgs, funcName));
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, totalArgs, funcName)
+            {
+                NumberSite = isStatic && !emitDummyReceiver ? call.NativeNumberOrigin switch
+                {
+                    NumberOrigin.ParseInt => NumberSiteKind.ParseInt,
+                    NumberOrigin.ParseFloat => NumberSiteKind.ParseFloat,
+                    _ => NumberSiteKind.None
+                } : NumberSiteKind.None
+            });
         }
         else if (call.Callee is BoundSuperExpression superExpr)
         {
@@ -2444,8 +2456,11 @@ public sealed partial class IRGenerator
             for (int i = 0; i < call.Arguments.Count; i++)
                 GenerateExpression(call.Arguments[i]);
 
-            _currentBlock!.Instructions.Add(new Instruction(
-                Opcode.Call, 0, call.Arguments.Count, target));
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, call.Arguments.Count, target)
+            {
+                NumberSite = call.NativeNumberOrigin == NumberOrigin.CallNumber
+                    ? NumberSiteKind.CallNumber : NumberSiteKind.None
+            });
         }
         else
         {
@@ -2811,7 +2826,11 @@ public sealed partial class IRGenerator
     {
         // `fn?.(arg())`: evaluate the callee once; do not evaluate arguments
         // if it is nullish. Optional member calls use the resolved property value.
-        GenerateCallCallee(call.Callee, receiverSlot, keySlot);
+        // A syntactic optional callee is not an ordinary lexical value acquisition.
+        if (receiverSlot is null && call.Callee is BoundVariableExpression { NativeNumberOrigin: NumberOrigin.LoadNumber } variable)
+            GenerateVariableLoad(variable, allowNumberLoad: false);
+        else
+            GenerateCallCallee(call.Callee, receiverSlot, keySlot);
         var func = _currentFunction!;
         var nullBlock = func.CreateBlock();
         var invokeBlock = func.CreateBlock();

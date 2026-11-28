@@ -452,6 +452,26 @@ internal static class NativeDate
             (int)(time / 60_000 % 60), (int)(time / 1_000 % 60), (int)(time % 1_000));
     }
 
+    // The marked Number parsers never consume beyond the first ASCII space.
+    internal static string NumberParserPrefix(double timestamp)
+    {
+        if (double.IsNaN(timestamp)) return "Invalid Date";
+        if (timestamp < -62_135_596_800_000d || timestamp > 253_402_300_799_999d)
+            return "[object Date]";
+
+        long utcMillis = (long)timestamp;
+        var utc = DateTimeOffset.FromUnixTimeMilliseconds(utcMillis);
+        long offsetMillis = TimeZoneInfo.Local.GetUtcOffset(utc).Ticks / TimeSpan.TicksPerMillisecond;
+        long localDays = Math.DivRem(utcMillis + offsetMillis, DayMilliseconds, out long remainder);
+        if (remainder < 0) localDays--;
+        int weekday = (int)(((localDays + 4) % 7 + 7) % 7);
+        return weekday switch
+        {
+            0 => "Sun ", 1 => "Mon ", 2 => "Tue ", 3 => "Wed ",
+            4 => "Thu ", 5 => "Fri ", _ => "Sat "
+        };
+    }
+
     internal static string FormatIso(double timestamp)
     {
         var utc = Decompose((long)timestamp);

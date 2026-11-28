@@ -8,6 +8,8 @@ using TypeSharp.Syntax.SyntaxTree;
 
 namespace TypeSharp.Semantics.Binder;
 
+internal enum NumberOrigin { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
+
 public class BoundNode
 {
     public BoundNodeKind Kind { get; }
@@ -97,6 +99,7 @@ public sealed class BoundLiteralExpression : BoundNode
 
 public sealed class BoundVariableExpression : BoundNode
 {
+    internal NumberOrigin NativeNumberOrigin { get; init; }
     public Symbol Symbol { get; }
     // Ciclo 10 (W, W-1): una expresión-variable puede llevar un tipo distinto
     // del de su símbolo (una referencia a función se tipa como TsFunctionType
@@ -140,6 +143,7 @@ public sealed class BoundUnaryExpression : BoundNode
 
 public sealed class BoundCallExpression : BoundNode
 {
+    internal NumberOrigin NativeNumberOrigin { get; init; }
     public bool PacksArrayFromSpread { get; internal init; }
     public BoundNode Callee { get; }
     public List<BoundNode> Arguments { get; }
@@ -180,6 +184,7 @@ public sealed class BoundRegexLiteralExpression : BoundNode
 
 public sealed class BoundMemberAccessExpression : BoundNode
 {
+    internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }
     public Symbol Member { get; }
     public bool IsNullConditional { get; }

@@ -4,6 +4,8 @@ using TypeSharp.Semantics.TypeSystem;
 
 namespace TypeSharp.IR;
 
+internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
+
 public enum Opcode
 {
     // Arithmetic
@@ -149,6 +151,7 @@ internal sealed record MathHookTargets(string Owner, FunctionIR? ValueOf, Functi
 public sealed class Instruction
 {
     internal MathHookTargets? MathHooks { get; set; }
+    internal NumberSiteKind NumberSite { get; init; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }
