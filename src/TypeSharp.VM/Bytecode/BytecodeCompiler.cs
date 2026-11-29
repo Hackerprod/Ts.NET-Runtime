@@ -44,6 +44,8 @@ internal enum NumberSiteKind { None = 0, CallNumber = 1, ParseInt = 2, ParseFloa
 
 internal readonly record struct NumberCallSite(int FunctionOrdinal, int OpcodeOffset, NumberSiteKind Kind);
 
+internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOffset);
+
 public sealed class BytecodeModule
 {
     public string Name { get; }
@@ -55,6 +57,8 @@ public sealed class BytecodeModule
     internal IReadOnlyList<NumberCallSite> NumberCallSites { get; }
     internal object NumberIdentity { get; } = new();
     private readonly Dictionary<BytecodeFunction, int>? _numberOrdinals;
+    internal IReadOnlyList<StringCallSite> StringCallSites { get; }
+    private readonly Dictionary<BytecodeFunction, int>? _stringOrdinals;
 
     public BytecodeModule(string name, BytecodeFunction[] functions) : this(name, functions, []) { }
 
@@ -63,7 +67,19 @@ public sealed class BytecodeModule
 
     internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites,
         IReadOnlyList<NumberCallSite> numberCallSites)
+        : this(name, functions, mathHookSites, numberCallSites, []) { }
+
+    internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites,
+        IReadOnlyList<NumberCallSite> numberCallSites, IReadOnlyList<StringCallSite> stringCallSites)
     {
+        StringCallSites = Array.AsReadOnly(stringCallSites.ToArray());
+        if (StringCallSites.Count > 0)
+        {
+            _stringOrdinals = new Dictionary<BytecodeFunction, int>(ReferenceEqualityComparer.Instance);
+            for (int i = 0; i < functions.Length; i++)
+                if (!_stringOrdinals.TryAdd(functions[i], i))
+                    throw new BytecodeVerificationException("Ambiguous String site function identity");
+        }
         NumberCallSites = Array.AsReadOnly(numberCallSites.ToArray());
         if (NumberCallSites.Count > 0)
         {
@@ -85,6 +101,25 @@ public sealed class BytecodeModule
 
         for (int i = 0; i < functions.Length; i++)
             FunctionIndex[functions[i].Name] = i;
+    }
+
+    internal bool IsDirectStringCall(BytecodeFunction function, int offset)
+    {
+        if (_stringOrdinals == null || !_stringOrdinals.TryGetValue(function, out int ordinal) ||
+            (uint)ordinal >= (uint)Functions.Length || !ReferenceEquals(Functions[ordinal], function))
+            return false;
+
+        int lo = 0, hi = StringCallSites.Count - 1;
+        while (lo <= hi)
+        {
+            int mid = lo + (hi - lo) / 2;
+            var site = StringCallSites[mid];
+            int order = site.FunctionOrdinal.CompareTo(ordinal);
+            if (order == 0) order = site.OpcodeOffset.CompareTo(offset);
+            if (order == 0) return true;
+            if (order < 0) lo = mid + 1; else hi = mid - 1;
+        }
+        return false;
     }
 
     internal NumberSiteKind GetNumberCallKind(BytecodeFunction function, int offset)
@@ -148,6 +183,7 @@ public static class BytecodeCompiler
         var functions = new BytecodeFunction[module.Functions.Count];
         var sites = new List<MathHookSite>();
         var numberSites = new List<NumberCallSite>();
+        var stringSites = new List<StringCallSite>();
         Dictionary<FunctionIR, int>? ordinals = null;
         if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null))))
         {
@@ -172,6 +208,13 @@ public static class BytecodeCompiler
                         throw new BytecodeCompilationException("Invalid Number site instruction");
                     numberSites.Add(new NumberCallSite(allocationFunction, offset, kind));
                 }
+                if (instruction.IsDirectNativeString)
+                {
+                    if (stringSites.Count >= BytecodeVerifier.MaxStringSiteEntries ||
+                        instruction.Opcode != Opcode.Call || instruction.OperandObject is not "String")
+                        throw new BytecodeCompilationException("Invalid String site instruction");
+                    stringSites.Add(new StringCallSite(allocationFunction, offset));
+                }
                 if (instruction.MathHooks is not { } pair) return;
                 if (instruction.Opcode != Opcode.NewObject || instruction.OperandObject is not string owner ||
                     owner != pair.Owner || !BytecodeVerifier.IsMathHookOwner(owner))
@@ -190,7 +233,7 @@ public static class BytecodeCompiler
             functions[i] = CompileFunction(module.Functions[i], Record);
         }
 
-        var bytecode = new BytecodeModule(module.Name, functions, sites, numberSites);
+        var bytecode = new BytecodeModule(module.Name, functions, sites, numberSites, stringSites);
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -216,7 +259,7 @@ public static class BytecodeCompiler
             {
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
-                if (instr.MathHooks != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None)
+                if (instr.MathHooks != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
                     recordSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
             }

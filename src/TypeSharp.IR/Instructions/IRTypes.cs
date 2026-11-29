@@ -152,6 +152,7 @@ public sealed class Instruction
 {
     internal MathHookTargets? MathHooks { get; set; }
     internal NumberSiteKind NumberSite { get; init; }
+    internal bool IsDirectNativeString { get; init; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }

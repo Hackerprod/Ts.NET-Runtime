@@ -143,6 +143,7 @@ public sealed class BoundUnaryExpression : BoundNode
 
 public sealed class BoundCallExpression : BoundNode
 {
+    internal bool IsDirectNativeString { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public bool PacksArrayFromSpread { get; internal init; }
     public BoundNode Callee { get; }

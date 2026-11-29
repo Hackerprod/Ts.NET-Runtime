@@ -22,6 +22,9 @@ public sealed class ExecutionContext : IDisposable
     private bool _disposed;
 
     internal object MathIdentity { get; } = new();
+    // Synchronous, nested native String operations in this execution own
+    // separate deltas in this one in-flight scratch ledger.
+    internal long PendingNativeStringBytes { get; set; }
     private ConditionalWeakTable<TsFunctionValue, object>? _numberReferences;
 
     internal void RememberNumberReference(TsFunctionValue value, object image)
@@ -1474,6 +1477,13 @@ public sealed class Interpreter
                         var builtinArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             builtinArgs[i] = frame.Pop();
+                        if (!ctx.IsDisposed && calleeName == "String" &&
+                            module.IsDirectStringCall(frame.Function, instructionOffset))
+                        {
+                            using var conversion = NewStringConversion(module, ctx, frame);
+                            frame.Push(NativeString.ConvertValue(builtinArgs, conversion));
+                            break;
+                        }
                         var numberSite = module.GetNumberCallKind(frame.Function, instructionOffset);
                         frame.Push(!ctx.IsDisposed && (numberSite is NumberSiteKind.CallNumber or NumberSiteKind.ParseInt or NumberSiteKind.ParseFloat) &&
                             string.Equals(BytecodeVerifier.NumberSiteSelector(numberSite), calleeName, StringComparison.Ordinal)
@@ -1656,7 +1666,7 @@ public sealed class Interpreter
                         (callArgs.Length > 0 && callArgs[0] is TsStringValue && NativeString.IsMethod(resolvedName))) &&
                         Builtins.TryGet(resolvedName, out var stringMethod))
                     {
-                        frame.Push(stringMethod(callArgs));
+                        frame.Push(InvokeSelectedStringMethod(resolvedName, stringMethod, callArgs, module, ctx, frame));
                         break;
                     }
 
@@ -3342,6 +3352,9 @@ public sealed class Interpreter
         if (name == NativeRegex.TestName)
             return NativeRegex.TestBuiltin(args, RegexOwnCall(module, context, caller));
 
+        if (typedOperands && NativeString.ConsumesContext(name))
+            return InvokeSelectedStringMethod(name, builtin, args, module, context, caller);
+
         if (typedOperands && TryInvokeNativeDateOwn(name, args, module, context, caller, out var ownDateResult))
             return ownDateResult;
 
@@ -3362,6 +3375,75 @@ public sealed class Interpreter
             return InvokeMathBuiltin(builtin, args, consumes, module, context, caller);
 
         return builtin(args);
+    }
+
+    private TsValue InvokeSelectedStringMethod(string name, Func<TsValue[], TsValue> builtin, TsValue[] args,
+        BytecodeModule module, ExecutionContext context, CallFrame caller)
+    {
+        if (context.IsDisposed || args.Length == 0 || args[0] is not TsStringValue || !NativeString.ConsumesContext(name))
+            return builtin(args); // includes the existing receiver brand error and no hook execution
+        using var conversion = NewStringConversion(module, context, caller);
+        return NativeString.InvokeContextual(name, args, conversion);
+    }
+
+    // This consumes the existing exact nominal allocation proof, not a Number
+    // call site and not a name-based assumption about a host/script object.
+    private static bool HasStringAllocationProof(TsObjectValue receiver, BytecodeModule module, ExecutionContext context) =>
+        receiver.Value.MathHooks is { } brand && !context.IsDisposed &&
+        ReferenceEquals(brand.Image, module.MathIdentity) && ReferenceEquals(brand.Context, context.MathIdentity);
+
+    private NativeString.Conversion NewStringConversion(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
+        NativeString.Conversion.Create(context, receiver => HasStringAllocationProof(receiver, module, context),
+            (receiver, textHint) => StringObjectPrimitive(receiver, textHint, module, context, caller));
+
+    private TsValue StringObjectPrimitive(TsObjectValue receiver, bool textHint, BytecodeModule module,
+        ExecutionContext context, CallFrame caller)
+    {
+        if (!HasStringAllocationProof(receiver, module, context))
+            throw new InvalidOperationException("String hook requires a live nominal allocation proof");
+
+        var brand = receiver.Value.MathHooks!;
+        for (int i = 0; i < 2; i++)
+        {
+            context.CheckCancellation();
+            context.IncrementInstruction();
+            bool text = (i == 0) == textHint;
+            string selector = text ? "toString" : "valueOf";
+            TsValue result;
+            if (receiver.Value.Fields.TryGetValue(selector, out var own))
+            {
+                // A present own slot shadows the matching nominal method even
+                // if undefined, noncallable, a class constructor or unsupported.
+                if (own is not TsFunctionValue method ||
+                    method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) ||
+                    !module.FunctionIndex.TryGetValue(method.FunctionName, out int index) ||
+                    module.Functions[index].IsAsync || module.Functions[index].IsGenerator ||
+                    Builtins.TryGet(method.FunctionName, out _))
+                    continue;
+                result = InvokeCallable(method, [], module, context, caller, receiver);
+            }
+            else
+            {
+                int target = text ? brand.ToStringTarget : brand.ValueOfTarget;
+                if (target < 0)
+                {
+                    if (text) return TsValue.FromString("[object Object]");
+                    continue; // ordinary default valueOf yields the object, not a primitive
+                }
+                if ((uint)target >= (uint)module.Functions.Length)
+                    throw new BytecodeVerificationException("Invalid proven String hook target");
+                var fn = module.Functions[target];
+                _profile.RecordCall(module.Name, fn.Name);
+                var frame = CreateCallFrame(fn, caller, [receiver], context, invocationReceiver: receiver);
+                result = ExecuteManagedFrame(fn, frame, module, context);
+            }
+
+            if (result is TsNull or TsVoid or TsBoolValue or TsStringValue or TsInt32Value or TsInt64Value or
+                TsUInt64Value or TsFloat32Value or TsFloat64Value or TsDecimalValue or TsBigIntValue)
+                return result;
+            // A nonprimitive return never starts another conversion of its own.
+        }
+        throw Builtins.ArrayScriptError("TypeError", "Cannot convert object to primitive value");
     }
 
     private TsValue InvokeMathBuiltin(Func<TsValue[], TsValue> builtin, TsValue[] args, int consumes,
@@ -3901,7 +3983,8 @@ public sealed class Interpreter
             return dateMethod.Invoke(invocationReceiver ?? TsValue.Void);
 
         if (NativeString.IsMethod(fnValue.FunctionName))
-            return NativeString.InvokeReference(fnValue, invocationReceiver, args);
+            return NativeString.InvokeReference(fnValue, invocationReceiver, args,
+                (name, builtin, prefixed) => InvokeSelectedStringMethod(name, builtin, prefixed, module, ctx, caller));
 
         // Ciclo 10 (W, W-10): una clase no se invoca sin `new`. `NewObject`
         // no pasa por aquí (construye el frame del ctor directamente), así

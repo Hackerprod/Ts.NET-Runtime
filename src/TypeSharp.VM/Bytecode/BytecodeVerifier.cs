@@ -27,6 +27,47 @@ public static partial class BytecodeVerifier
         }
         VerifyMathHookSites(module);
         VerifyNumberSites(module);
+        VerifyStringSites(module);
+    }
+
+    internal const int MaxStringSiteEntries = 1_000_000;
+
+    internal static int ValidateStringSiteInstruction(BytecodeFunction function, StringCallSite site)
+    {
+        int size = OpcodeFormats.InstructionSize(Opcodes.Call);
+        var code = function.Instructions;
+        int offset = site.OpcodeOffset;
+        if ((uint)offset >= (uint)code.Length || code.Length - offset < size || code[offset] != Opcodes.Call)
+            throw new BytecodeVerificationException("Invalid String site instruction");
+        int selector = ReadInt32(code, offset + 1);
+        if ((uint)selector >= (uint)function.StringConstants.Length ||
+            !string.Equals(function.StringConstants[selector], "String", StringComparison.Ordinal))
+            throw new BytecodeVerificationException("Invalid String site selector");
+        return size;
+    }
+
+    private static void VerifyStringSites(BytecodeModule module)
+    {
+        if (module.StringCallSites.Count > MaxStringSiteEntries)
+            throw new BytecodeVerificationException("Invalid String site count");
+        int priorFunction = -1, priorOffset = -1, cursor = 0;
+        foreach (var site in module.StringCallSites)
+        {
+            if ((uint)site.FunctionOrdinal >= (uint)module.Functions.Length ||
+                site.OpcodeOffset < 0 || site.FunctionOrdinal < priorFunction ||
+                site.FunctionOrdinal == priorFunction && site.OpcodeOffset <= priorOffset)
+                throw new BytecodeVerificationException("Invalid String site order or owner");
+            if (site.FunctionOrdinal != priorFunction) cursor = 0;
+            var function = module.Functions[site.FunctionOrdinal];
+            var code = function.Instructions;
+            while (cursor < site.OpcodeOffset && cursor < code.Length)
+                cursor += OpcodeFormats.InstructionSize(code[cursor]);
+            if (cursor != site.OpcodeOffset)
+                throw new BytecodeVerificationException("String site is not an instruction boundary");
+            ValidateStringSiteInstruction(function, site);
+            priorFunction = site.FunctionOrdinal;
+            priorOffset = site.OpcodeOffset;
+        }
     }
 
     internal const int MaxNumberSiteEntries = 1_000_000;

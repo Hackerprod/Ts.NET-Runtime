@@ -2458,6 +2458,7 @@ public sealed partial class IRGenerator
 
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, call.Arguments.Count, target)
             {
+                IsDirectNativeString = call.IsDirectNativeString,
                 NumberSite = call.NativeNumberOrigin == NumberOrigin.CallNumber
                     ? NumberSiteKind.CallNumber : NumberSiteKind.None
             });

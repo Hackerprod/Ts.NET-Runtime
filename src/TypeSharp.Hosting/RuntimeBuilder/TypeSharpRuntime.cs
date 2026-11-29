@@ -390,13 +390,14 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var functions = new List<BytecodeFunction>();
         var mathSites = new List<MathHookSite>();
         var numberSites = new List<NumberCallSite>();
+        var stringSites = new List<StringCallSite>();
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         foreach (var module in generation.Modules.Values)
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
             var original = module.Bytecode;
             int[]? destination = null;
-            if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0)
+            if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 || original.StringCallSites.Count != 0)
             {
                 BytecodeVerifier.Verify(original);
                 destination = new int[original.Functions.Length];
@@ -445,9 +446,21 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     throw new BytecodeVerificationException("Inconsistent linked Number site instruction");
                 numberSites.Add(site with { FunctionOrdinal = ordinal });
             }
+            foreach (var site in original.StringCallSites)
+            {
+                int ordinal = Translate(site.FunctionOrdinal);
+                var before = original.Functions[site.FunctionOrdinal];
+                var clone = functions[ordinal];
+                int size = BytecodeVerifier.ValidateStringSiteInstruction(before, site);
+                BytecodeVerifier.ValidateStringSiteInstruction(clone, site);
+                if (!before.Instructions.AsSpan(site.OpcodeOffset, size)
+                    .SequenceEqual(clone.Instructions.AsSpan(site.OpcodeOffset, size)))
+                    throw new BytecodeVerificationException("Inconsistent linked String site instruction");
+                stringSites.Add(site with { FunctionOrdinal = ordinal });
+            }
         }
 
-        var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites);
+        var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites);
         BytecodeVerifier.Verify(linked);
         return linked;
     }

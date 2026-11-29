@@ -18,6 +18,7 @@ public sealed class Binder
     private TsMethod? _builtinNumberParseFloat;
     private ClassSymbol? _builtinArrayNamespace;
     private FunctionSymbol? _builtinNumberConversion;
+    private FunctionSymbol? _builtinStringConversion;
     private readonly Dictionary<string, TsClassType> _classTypes = new();
     // Classes for which a circular-inheritance diagnostic was already reported,
     // by object IDENTITY (TsType.Equals is by name: a default-comparer HashSet
@@ -283,7 +284,7 @@ public sealed class Binder
         DefineGlobalFunction("parseFloat", TsType.Number);
         DefineGlobalFunction("isNaN", TsType.Bool);
         DefineGlobalFunction("isFinite", TsType.Bool);
-        DefineGlobalFunction("String", TsType.String);
+        _builtinStringConversion = DefineGlobalFunction("String", TsType.String);
         _builtinNumberConversion = DefineGlobalFunction("Number", TsType.Number);
         DefineGlobalFunction("Boolean", TsType.Bool);
         DefineGlobalFunction("BigInt", TsType.BigInt);
@@ -3727,6 +3728,12 @@ public sealed class Binder
             boundReturnType = new TsNullableType(boundReturnType);
         return new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
         {
+            IsDirectNativeString = !call.IsNullConditional && call.TypeArguments.Count == 0 &&
+                call.Callee is IdentifierExpressionSyntax &&
+                callee is BoundVariableExpression { Symbol: FunctionSymbol symbol } &&
+                ReferenceEquals(symbol, _builtinStringConversion) &&
+                boundArgs.All(arg => arg is not BoundSpreadExpression) &&
+                !_diagnostics.All.Skip(firstCallDiagnostic).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error),
             NativeNumberOrigin = !call.IsNullConditional && call.TypeArguments.Count == 0 &&
                 boundArgs.All(arg => arg is not BoundSpreadExpression) &&
                 !_diagnostics.All.Skip(firstCallDiagnostic).Any(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error)

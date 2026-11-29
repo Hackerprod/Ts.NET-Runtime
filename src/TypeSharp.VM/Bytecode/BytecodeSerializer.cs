@@ -8,6 +8,7 @@ public static class BytecodeSerializer
     private const int ComputedRestVersion = 4;
     private const int NominalMathVersion = 5;
     private const int NumberOriginVersion = 6;
+    private const int StringOriginVersion = 7;
     private const int MaxCollectionLength = 1_000_000;
 
     public static void Serialize(Stream destination, BytecodeModule module)
@@ -19,13 +20,14 @@ public static class BytecodeSerializer
         writer.Write(Magic);
         var extensions = BytecodeVerifier.GetExtensions(module);
         bool writeNumberSites = module.NumberCallSites.Count != 0;
-        writer.Write(writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
+        bool writeStringSites = module.StringCallSites.Count != 0;
+        writer.Write(writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
             extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
         writer.Write(module.Name);
         writer.Write(module.Functions.Length);
         foreach (var function in module.Functions)
             WriteFunction(writer, function);
-        if (writeNumberSites || module.MathHookSites.Count != 0)
+        if (writeStringSites || writeNumberSites || module.MathHookSites.Count != 0)
         {
             writer.Write(module.MathHookSites.Count);
             foreach (var site in module.MathHookSites)
@@ -39,7 +41,7 @@ public static class BytecodeSerializer
                 writer.Write(owner);
             }
         }
-        if (writeNumberSites)
+        if (writeStringSites || writeNumberSites)
         {
             writer.Write(module.NumberCallSites.Count);
             foreach (var site in module.NumberCallSites)
@@ -47,6 +49,15 @@ public static class BytecodeSerializer
                 writer.Write(site.FunctionOrdinal);
                 writer.Write(site.OpcodeOffset);
                 writer.Write((int)site.Kind);
+            }
+        }
+        if (writeStringSites)
+        {
+            writer.Write(module.StringCallSites.Count);
+            foreach (var site in module.StringCallSites)
+            {
+                writer.Write(site.FunctionOrdinal);
+                writer.Write(site.OpcodeOffset);
             }
         }
     }
@@ -58,7 +69,7 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
-        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion))
+        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion))
             throw new BytecodeVerificationException("Unsupported bytecode version");
 
         var name = reader.ReadString();
@@ -68,9 +79,10 @@ public static class BytecodeSerializer
             functions[i] = ReadFunction(reader);
 
         // Consume one frame without probing the next, including both sections for v6.
-        MathHookSite[] sites = version >= NominalMathVersion ? ReadMathHookSites(reader, version == NumberOriginVersion) : [];
-        NumberCallSite[] numberSites = version == NumberOriginVersion ? ReadNumberSites(reader) : [];
-        var module = new BytecodeModule(name, functions, sites, numberSites);
+        MathHookSite[] sites = version >= NominalMathVersion ? ReadMathHookSites(reader, version >= NumberOriginVersion) : [];
+        NumberCallSite[] numberSites = version >= NumberOriginVersion ? ReadNumberSites(reader, version == StringOriginVersion) : [];
+        StringCallSite[] stringSites = version == StringOriginVersion ? ReadStringSites(reader) : [];
+        var module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
         BytecodeVerifier.Verify(module);
         var extensions = BytecodeVerifier.GetExtensions(module);
         if (version < ComputedRestVersion && extensions.ComputedRest)
@@ -111,12 +123,12 @@ public static class BytecodeSerializer
         }
     }
 
-    private static NumberCallSite[] ReadNumberSites(BinaryReader reader)
+    private static NumberCallSite[] ReadNumberSites(BinaryReader reader, bool allowEmpty)
     {
         try
         {
             int count = reader.ReadInt32();
-            if (count is < 1 or > BytecodeVerifier.MaxNumberSiteEntries)
+            if (count < (allowEmpty ? 0 : 1) || count > BytecodeVerifier.MaxNumberSiteEntries)
                 throw new BytecodeVerificationException("Invalid Number site count");
             var sites = new NumberCallSite[count];
             for (int i = 0; i < count; i++)
@@ -126,6 +138,24 @@ public static class BytecodeSerializer
         catch (EndOfStreamException)
         {
             throw new BytecodeVerificationException("Incomplete Number site table");
+        }
+    }
+
+    private static StringCallSite[] ReadStringSites(BinaryReader reader)
+    {
+        try
+        {
+            int count = reader.ReadInt32();
+            if (count is < 1 or > BytecodeVerifier.MaxStringSiteEntries)
+                throw new BytecodeVerificationException("Invalid String site count");
+            var sites = new StringCallSite[count];
+            for (int i = 0; i < sites.Length; i++)
+                sites[i] = new StringCallSite(reader.ReadInt32(), reader.ReadInt32());
+            return sites;
+        }
+        catch (EndOfStreamException)
+        {
+            throw new BytecodeVerificationException("Incomplete String site table");
         }
     }
 
