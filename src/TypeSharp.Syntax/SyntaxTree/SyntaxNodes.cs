@@ -747,6 +747,7 @@ public sealed class BlockStatementSyntax : StatementSyntax
 
 public sealed class VariableDeclarationSyntax : StatementSyntax
 {
+    internal bool IsLet { get; init; }
     public string Name { get; }
     public TypeSyntax? TypeAnnotation { get; }
     public ExpressionSyntax? Initializer { get; }

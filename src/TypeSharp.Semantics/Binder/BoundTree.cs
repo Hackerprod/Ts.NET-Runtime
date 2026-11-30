@@ -143,8 +143,22 @@ public sealed class BoundUnaryExpression : BoundNode
     }
 }
 
+internal sealed class BoundTaggedReference(BoundNode receiver, BoundNode? index, string? name, bool ordinaryLane)
+{
+    internal BoundNode Receiver { get; } = receiver;
+    internal BoundNode? Index { get; } = index;
+    internal string? Name { get; } = name;
+    internal bool OrdinaryLane { get; } = ordinaryLane;
+    internal BoundNewExpression? Allocation { get; set; }
+    internal BoundClassDeclaration? Class { get; set; }
+    internal IReadOnlyList<BoundNode> Members { get; set; } = [];
+    internal bool IsActive => OrdinaryLane || Members.Count != 0;
+}
+
 public sealed class BoundCallExpression : BoundNode
 {
+    internal BoundTaggedReference? TaggedReference { get; set; }
+    internal bool IsDirectIdentifierCall { get; init; }
     internal bool IsDirectNativeString { get; init; }
     internal bool IsTagged { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
@@ -188,6 +202,7 @@ public sealed class BoundRegexLiteralExpression : BoundNode
 
 public sealed class BoundMemberAccessExpression : BoundNode
 {
+    internal object? ManagedMethodDefinition { get; init; }
     internal bool IsNativeStringFactory { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }
@@ -405,6 +420,7 @@ public sealed class BoundNewExpression : BoundNode
 {
     internal bool IsNativeStringBox { get; init; }
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
+    internal ClassSymbol? TaggedDeclaredAllocation { get; init; }
     internal BoundClassDeclaration? Uint8LengthDeclaration { get; set; }
     public TsType ConstructedType { get; }
     public List<BoundNode> Arguments { get; }
@@ -736,6 +752,7 @@ public sealed class BoundBlockStatement : BoundNode
 
 public sealed class BoundVariableDeclaration : BoundNode
 {
+    internal bool IsLet { get; init; }
     public LocalSymbol Symbol { get; }
     public BoundNode? Initializer { get; }
 
@@ -777,6 +794,7 @@ public sealed class BoundTryStatement : BoundNode
 // Bound declarations
 public sealed class BoundFunctionDeclaration : BoundNode
 {
+    internal bool IsOrdinaryFactoryDeclaration { get; init; }
     public BoundReceiver? Receiver { get; init; }
     public FunctionSymbol Symbol { get; }
     public BoundNode Body { get; }

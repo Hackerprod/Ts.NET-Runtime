@@ -1475,7 +1475,7 @@ public sealed class Parser
             }
 
             declarations.Add(new VariableDeclarationSyntax(name, typeAnn, initializer, isConst,
-                new SourceRange(letKw.Location, Peek(-1).Location)));
+                new SourceRange(letKw.Location, Peek(-1).Location)) { IsLet = letKw.Kind == TokenKind.LetKeyword });
 
             if (Check(TokenKind.Comma))
             {

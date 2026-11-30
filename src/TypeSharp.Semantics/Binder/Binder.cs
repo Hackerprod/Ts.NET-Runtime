@@ -361,9 +361,77 @@ public sealed class Binder
 
     private readonly Dictionary<ClassSymbol, MathClassCandidate> _mathClasses = new(ReferenceEqualityComparer.Instance);
 
+    private readonly List<BoundTaggedReference> _taggedReferences = new();
+    private readonly Dictionary<LocalSymbol, BoundVariableDeclaration> _taggedLocals = new(ReferenceEqualityComparer.Instance);
+
+    // The nominated declaration and the live object are separate. Here we
+    // record only genuine bound allocation nodes, not a claim about mutable
+    // slots. At runtime an allocation made anywhere else cannot use this proof.
+    private void FinalizeTaggedReferences(List<BoundNode> members)
+    {
+        if (_taggedReferences.Count == 0) return;
+        var globals = new Dictionary<LocalSymbol, BoundVariableDeclaration>(ReferenceEqualityComparer.Instance);
+        var functions = new Dictionary<FunctionSymbol, BoundFunctionDeclaration>(ReferenceEqualityComparer.Instance);
+        var classes = new Dictionary<ClassSymbol, BoundClassDeclaration>(ReferenceEqualityComparer.Instance);
+        foreach (var member in members)
+        {
+            if (member is BoundVariableDeclaration global)
+                globals.TryAdd(global.Symbol, global);
+            if (member is BoundFunctionDeclaration { IsOrdinaryFactoryDeclaration: true } function)
+                functions.TryAdd(function.Symbol, function);
+            if (member is BoundClassDeclaration cls)
+                classes.TryAdd(cls.Symbol, cls);
+        }
+
+        foreach (var reference in _taggedReferences)
+        {
+            BoundNewExpression? allocation = reference.Receiver switch
+            {
+                BoundNewExpression direct => direct,
+                BoundVariableExpression { Symbol: LocalSymbol local } =>
+                    _taggedLocals.GetValueOrDefault(local)?.Initializer as BoundNewExpression,
+                BoundCallExpression { IsDirectIdentifierCall: true, Callee: BoundVariableExpression { Symbol: FunctionSymbol symbol } }
+                    when functions.TryGetValue(symbol, out var fn) => FactoryAllocation(fn),
+                _ => null
+            };
+            if (allocation?.TaggedDeclaredAllocation is not { } owner || owner.ClassType.TypeParameters.Count != 0 ||
+                !classes.TryGetValue(owner, out var declaration))
+                continue;
+            var eligible = new List<BoundNode>();
+            foreach (var member in declaration.Members)
+            {
+                if (member is BoundMethodDeclaration { Symbol: { IsStatic: false, IsPrivateName: false, HasManagedBody: true } } method &&
+                    reference.Index != null && method.Symbol.TypeParameters.Count == 0)
+                    eligible.Add(method);
+                if (member is BoundAccessorDeclaration { IsGetter: true, Symbol: { IsStatic: false, IsPrivateName: false } } getter &&
+                    (reference.Index != null || reference.Name == getter.Symbol.Name))
+                    eligible.Add(getter);
+            }
+            if (eligible.Count == 0) continue;
+            reference.Allocation = allocation;
+            reference.Class = declaration;
+            reference.Members = eligible;
+        }
+
+        BoundNewExpression? FactoryAllocation(BoundFunctionDeclaration fn)
+        {
+            if (fn.Body is not BoundBlockStatement block || block.Statements.Count == 0 ||
+                block.Statements[^1] is not BoundReturnStatement terminal ||
+                block.Statements.Take(block.Statements.Count - 1).Any(statement => statement is not BoundExpressionStatement))
+                return null;
+            if (terminal.Value is BoundNewExpression fresh) return fresh;
+            return terminal.Value is BoundVariableExpression { Symbol: LocalSymbol local } &&
+                globals.TryGetValue(local, out var global) && global.IsLet &&
+                _taggedLocals.ContainsKey(local)
+                ? global.Initializer as BoundNewExpression : null;
+        }
+    }
+
     public BoundSourceFile Bind(SourceFileSyntax sourceFile)
     {
         _mathClasses.Clear();
+        _taggedReferences.Clear();
+        _taggedLocals.Clear();
         _currentSourceFileName = sourceFile.FileName;
         var members = new List<BoundNode>();
 
@@ -410,6 +478,7 @@ public sealed class Binder
         RegisterTopLevelSymbols(sourceFile);
         ReportNeverInitializedLocalReads();
         FinalizeUint8LengthDeclarations();
+        FinalizeTaggedReferences(members);
         return new BoundSourceFile(sourceFile.FileName, members)
         {
             MathHookClasses = FinalizeMathHookClasses()
@@ -614,6 +683,7 @@ public sealed class Binder
                         IsStatic = method.IsStatic,
                         IsAbstract = method.IsAbstract,
                         HasManagedBody = method.Body != null,
+                        ManagedDeclaration = method,
                         IsPrivateName = method.IsPrivateName,
                         RuntimeName = GetRuntimeMemberName(className, method.Name, method.IsPrivateName)
                     };
@@ -805,7 +875,12 @@ public sealed class Binder
             factory.Statements.Take(factory.Statements.Count - 1).All(statement => statement is BoundExpressionStatement))
             sym.TaggedReceiverType = returned.Type;
 
-        var declaration = new BoundFunctionDeclaration(sym, body!) { Receiver = ownedReceiver };
+        var declaration = new BoundFunctionDeclaration(sym, body!)
+        {
+            Receiver = ownedReceiver,
+            IsOrdinaryFactoryDeclaration = func.ReturnType == null && !sym.IsAsync && !sym.IsGenerator &&
+                func.GenericParameters.Count == 0
+        };
         declaration.CapturedVariables.AddRange(collector);
         return declaration;
     }
@@ -1465,6 +1540,7 @@ public sealed class Binder
                     IsStatic = method.IsStatic,
                     IsAbstract = method.IsAbstract,
                     IsPrivateName = method.IsPrivateName,
+                    HasManagedBody = method.Body != null,
                     RuntimeName = GetRuntimeMemberName(classType.Name, method.Name, method.IsPrivateName)
                 };
                 methodSym.TypeParameters.AddRange(method.GenericParameters.Select(CreateTypeParameterType));
@@ -1482,6 +1558,7 @@ public sealed class Binder
                     IsStatic = method.IsStatic,
                     IsAbstract = method.IsAbstract,
                     HasManagedBody = method.Body != null,
+                    ManagedDeclaration = method,
                     IsPrivateName = method.IsPrivateName,
                     RuntimeName = methodSym.RuntimeName
                 };
@@ -2189,7 +2266,14 @@ public sealed class Binder
         if (symbol.IsExported)
             _exports[varDecl.ExportName ?? symbol.Name] = symbol;
 
-        return new BoundVariableDeclaration(symbol, initializer);
+        var bound = new BoundVariableDeclaration(symbol, initializer)
+        {
+            IsLet = varDecl.IsLet
+        };
+        if (varDecl.Initializer is NewExpressionSyntax && initializer is BoundNewExpression direct &&
+            direct.ConstructedType is TsClassType && ReferenceEquals(type, direct.ConstructedType))
+            _taggedLocals.TryAdd(symbol, bound);
+        return bound;
     }
 
     private void ReportNeverInitializedLocalReads()
@@ -3828,12 +3912,34 @@ public sealed class Binder
             ValidateCallArguments(boundArgs, substitutedParams, call.Range.Start, allowIgnoredTrailing: tagged);
         }
 
+        BoundTaggedReference? reference = null;
+        if (tagged)
+        {
+            reference = callee switch
+            {
+                BoundIndexExpression { IsNullConditional: false } index when !IsProvenNativeStringRawRoot(index.Object) &&
+                    index.Object.Type is TsAnyType or TsClassType or TsInterfaceType
+                    => new(index.Object, index.Index, null, true),
+                BoundMemberAccessExpression { IsNullConditional: false, IsNativeStringFactory: false } access
+                    when access.Member is FieldSymbol { IsStatic: false } or PropertySymbol { IsStatic: false } &&
+                    access.Object.Type is TsAnyType or TsClassType or TsInterfaceType
+                    => new(access.Object, null, access.Member is FieldSymbol field ? field.RuntimeName ?? field.Name :
+                        ((PropertySymbol)access.Member).RuntimeName ?? access.Member.Name,
+                        access.Member is not PropertySymbol { HasGetter: true }),
+                _ => null
+            };
+            if (reference != null) _taggedReferences.Add(reference);
+        }
+
         var boundReturnType = TsType.Substitute(returnType, genericArguments);
         if (call.IsNullConditional && boundReturnType is not TsNullableType)
             boundReturnType = new TsNullableType(boundReturnType);
         return new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
         {
             IsTagged = tagged,
+            TaggedReference = reference,
+            IsDirectIdentifierCall = !tagged && !call.IsNullConditional && call.TypeArguments.Count == 0 &&
+                call.Callee is IdentifierExpressionSyntax,
             IsDirectNativeString = !tagged && !call.IsNullConditional && call.TypeArguments.Count == 0 &&
                 call.Callee is IdentifierExpressionSyntax &&
                 callee is BoundVariableExpression { Symbol: FunctionSymbol symbol } &&
@@ -4236,6 +4342,7 @@ public sealed class Binder
         }
 
         Symbol? memberSym = null;
+        object? managedMethod = null;
 
         var objType = taggedReceiver && !member.IsNullConditional &&
             obj is BoundCallExpression
@@ -4289,6 +4396,10 @@ public sealed class Binder
                     if (method.IsPrivateName && _currentClassType?.Name != current.Name)
                         _diagnostics.Error($"Private method '{member.MemberName}' is not accessible here", member.Range.Start);
                     memberSym = CreateMethodSymbol(method, current.Name, member.Range, genericMap);
+                    if (!isStaticAccess && !member.IsNullConditional && !method.IsStatic && !method.IsPrivateName &&
+                        method.HasManagedBody && method.TypeParameters.Count == 0 && current.TypeParameters.Count == 0 &&
+                        genericMap.Count == 0 && ReferenceEquals(current, objType))
+                        managedMethod = method.ManagedDeclaration;
                     if (originalNumberReceiver && ReferenceEquals(current, obj.Type))
                     {
                         if (ReferenceEquals(method, _builtinNumberParseInt))
@@ -4419,7 +4530,8 @@ public sealed class Binder
 
         return new BoundMemberAccessExpression(obj, memberSym, member.IsNullConditional, resultType)
         {
-            NativeNumberOrigin = numberOrigin
+            NativeNumberOrigin = numberOrigin,
+            ManagedMethodDefinition = managedMethod
         };
     }
 
@@ -4970,7 +5082,12 @@ public sealed class Binder
                 newExpr.Range.Start);
         }
 
-        var result = new BoundNewExpression(type, args) { MathDeclaredAllocation = mathAllocation, IsNativeStringBox = nativeString };
+        var result = new BoundNewExpression(type, args)
+        {
+            MathDeclaredAllocation = mathAllocation,
+            TaggedDeclaredAllocation = mathAllocation,
+            IsNativeStringBox = nativeString
+        };
         if (ordinaryClassBranch && type is TsClassType localType && newExpr.Type is NamedTypeSyntax nominal &&
             IsUint8LengthLocalClass(nominal, localType))
             _uint8LengthAllocations.Add((result, localType));

@@ -31,6 +31,12 @@ public static partial class BytecodeVerifier
         VerifyStringSites(module);
         module.Uint8LengthOrigins?.Verify();
         module.Uint8SlotOrigins?.Verify();
+        if (module.TaggedReferences != null)
+        {
+            if (!HasTaggedReferenceExtension(module))
+                throw new BytecodeVerificationException("Tagged origins require reference instructions");
+            module.TaggedReferences.Verify(module);
+        }
     }
 
     internal const int MaxStringSiteEntries = 1_000_000;
@@ -257,8 +263,19 @@ public static partial class BytecodeVerifier
         return (generator, computedRest, stringBox, template);
     }
 
+    internal static bool IsTaggedReferenceOpcode(byte opcode) =>
+        opcode is Opcodes.ResolveTemplateReference or Opcodes.CallTemplateReference;
+
+    internal static bool HasTaggedReferenceExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (IsTaggedReferenceOpcode(function.Instructions[at])) return true;
+        return false;
+    }
+
     private static bool IsTemplateOpcode(byte opcode) =>
-        opcode is >= Opcodes.LoadTemplateObject and <= Opcodes.CallTemplateMethod;
+        opcode is >= Opcodes.LoadTemplateObject and <= Opcodes.CallTemplateReference;
 
     private static bool IsStringBoxOperand(string s) => s is StringValueOperand.IsBox or StringValueOperand.ConstructBox;
 
@@ -308,6 +325,11 @@ public static partial class BytecodeVerifier
                     Fail(function, "invalid declared template method argument count");
                 break;
             }
+            case Opcodes.ResolveTemplateReference:
+                if (ReadInt32(code, offset) is not (0 or 1))
+                    Fail(function, "invalid tagged reference kind");
+                break;
+            case Opcodes.CallTemplateReference:
             case Opcodes.CallTemplateValue:
                 if (ReadInt32(code, offset) is < 1 or > TemplateDescriptor.MaxSlots)
                     Fail(function, "invalid tagged argument count");

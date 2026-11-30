@@ -27,6 +27,11 @@ public sealed partial class IRGenerator
     private IReadOnlySet<ClassSymbol> _mathHookClasses = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ClassSymbol, MathHookTargets> _mathTargets = new(ReferenceEqualityComparer.Instance);
     private readonly List<(Instruction Op, ClassSymbol Declaration)> _mathAllocations = new();
+    private readonly Dictionary<BoundNewExpression, Instruction?> _taggedAllocations = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<BoundNode, FunctionIR> _taggedTargets = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<object, FunctionIR> _taggedMethods = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(Instruction Op, object Method)> _taggedLoads = new();
+    private readonly List<(Instruction Op, BoundTaggedReference Reference)> _taggedReferences = new();
     private readonly List<(Instruction Op, BoundClassDeclaration Declaration)> _uint8LengthAllocations = new();
     private readonly Dictionary<BoundClassDeclaration, FunctionIR?> _uint8EmittedClasses =
         new(ReferenceEqualityComparer.Instance);
@@ -55,6 +60,11 @@ public sealed partial class IRGenerator
         _mathHookClasses = sourceFile.MathHookClasses;
         _mathTargets.Clear();
         _mathAllocations.Clear();
+        _taggedAllocations.Clear();
+        _taggedTargets.Clear();
+        _taggedMethods.Clear();
+        _taggedLoads.Clear();
+        _taggedReferences.Clear();
         _uint8LengthAllocations.Clear();
         _uint8EmittedClasses.Clear();
 
@@ -99,9 +109,36 @@ public sealed partial class IRGenerator
                     op.MathHooks = pair;
         }
 
+        AttachTaggedProofs(module);
         AttachUint8LengthProofs(module);
         AttachUint8SlotProofs(module);
         return module;
+    }
+
+    private void AttachTaggedProofs(ModuleIR module)
+    {
+        if (_taggedReferences.Count == 0) return;
+        var counts = module.Functions.GroupBy(f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        bool Exact(FunctionIR function) => counts.GetValueOrDefault(function.Name) == 1 &&
+            function.Parameters.Count > 0 && function.Parameters[0].Name == "this";
+        foreach (var (op, proof) in _taggedReferences)
+        {
+            if (proof.Allocation is not { } allocation || proof.Class is not { } cls ||
+                _taggedAllocations.GetValueOrDefault(allocation) is not { } producer ||
+                !string.Equals(producer.OperandObject as string, cls.Symbol.Name, StringComparison.Ordinal))
+                continue;
+            var entries = proof.Members
+                .Where(m => _taggedTargets.TryGetValue(m, out var function) && Exact(function))
+                .Select(m => new TaggedMemberIR(m is BoundMethodDeclaration method ? method.Symbol.Name :
+                    ((BoundAccessorDeclaration)m).Symbol.Name, _taggedTargets[m], m is BoundAccessorDeclaration))
+                .GroupBy(m => m.Key, StringComparer.Ordinal).Where(group => group.Count() == 1)
+                .Select(group => group.Single()).OrderBy(m => m.Key, StringComparer.Ordinal).ToArray();
+            if (entries.Length != 0) op.TaggedReference = new(producer, entries);
+        }
+        foreach (var (op, definition) in _taggedLoads)
+            if (_taggedMethods.TryGetValue(definition, out var exact) && Exact(exact))
+                op.TaggedCallableTarget = exact;
     }
 
     private readonly Dictionary<BoundMethodDeclaration, FunctionIR> _uint8SlotMethods =
@@ -759,6 +796,14 @@ public sealed partial class IRGenerator
                         cls.Symbol.Name, method.Symbol.RuntimeName ?? method.Symbol.Name, method.Symbol.Type,
                         method.Symbol.Parameters, method.Body, method.Receiver, method.Symbol.IsAsync);
                     module.AddFunction(funcIR);
+                    if (!method.Symbol.IsStatic && !method.Symbol.IsPrivateName && method.Symbol.HasManagedBody &&
+                        cls.Symbol.ClassType.Methods.TryGetValue(method.Symbol.Name, out var definition) &&
+                        definition.ManagedDeclaration is { } identity &&
+                        (definition.RuntimeName ?? definition.Name) == (method.Symbol.RuntimeName ?? method.Symbol.Name))
+                    {
+                        _taggedTargets[method] = funcIR;
+                        _taggedMethods[identity] = funcIR;
+                    }
                     if (ReferenceEquals(method, cls.Uint8ValueSlot.Method) || ReferenceEquals(method, cls.Uint8TextSlot.Method))
                         _uint8SlotMethods.Add(method, funcIR);
                     if (_mathHookClasses.Contains(cls.Symbol) && method.IsDeclaredMathHook)
@@ -772,6 +817,8 @@ public sealed partial class IRGenerator
                 {
                     var funcIR = GenerateAccessorFunction(accessor);
                     module.AddFunction(funcIR);
+                    if (accessor.IsGetter && !accessor.Symbol.IsStatic && !accessor.Symbol.IsPrivateName)
+                        _taggedTargets[accessor] = funcIR;
                     if (ReferenceEquals(accessor, cls.Uint8LengthOwnGetter)) uint8LengthGetter = funcIR;
                     break;
                 }
@@ -2305,6 +2352,27 @@ public sealed partial class IRGenerator
             return;
         }
 
+        if (call.TaggedReference is { IsActive: true } reference)
+        {
+            var resolve = new Instruction(TaggedIROpcodes.ResolveTemplateReference, reference.Index == null ? 0 : 1);
+            if (call.Callee is BoundIndexExpression { IsNullConditional: false, IsMapStorage: false } indexed &&
+                IsEligibleErasedMapIndex(indexed.Object.Type, indexed.Index))
+            {
+                GenerateTaggedErasedMapResolution(reference.Receiver, indexed.Index, resolve);
+            }
+            else
+            {
+                GenerateExpression(reference.Receiver);
+                if (reference.Index is { } key) GenerateExpression(key);
+                else _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, reference.Name!));
+                _currentBlock!.Instructions.Add(resolve);
+            }
+            _taggedReferences.Add((resolve, reference));
+            foreach (var argument in call.Arguments) GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(TaggedIROpcodes.CallTemplateReference, call.Arguments.Count));
+            return;
+        }
+
         switch (call.Callee)
         {
             case BoundMemberAccessExpression
@@ -2337,6 +2405,39 @@ public sealed partial class IRGenerator
         }
         foreach (var argument in call.Arguments) GenerateExpression(argument);
         _currentBlock!.Instructions.Add(new Instruction(Opcode.CallTemplateValue, call.Arguments.Count));
+    }
+
+    private void GenerateTaggedErasedMapResolution(BoundNode baseExpression, BoundNode keyExpression, Instruction fallbackRead)
+    {
+        int receiver = _tempCounter++, key = _tempCounter++;
+        GenerateExpression(baseExpression); EmitStoreLocal(receiver);
+        GenerateExpression(keyExpression); EmitStoreLocal(key);
+        EmitLoadLocal(receiver);
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.CheckTemplateReceiver));
+        EmitLoadLocal(key);
+        EmitMapOperation(MapSelectorTest, 2); // consumes the checked base and raw key
+
+        var function = _currentFunction!;
+        var property = function.CreateBlock();
+        var fallback = function.CreateBlock();
+        var join = function.CreateBlock();
+        EmitBranchTrue(property.Id);
+        EmitBranch(fallback.Id);
+
+        _currentBlock = property;
+        EmitLoadLocal(receiver); // keep the original base below the read operands
+        EmitLoadLocal(receiver);
+        EmitLoadLocal(key);
+        EmitMapOperation(MapReadMember, 2);
+        EmitBranch(join.Id);
+
+        _currentBlock = fallback;
+        EmitLoadLocal(receiver);
+        EmitLoadLocal(key);
+        _currentBlock.Instructions.Add(fallbackRead);
+        EmitBranch(join.Id);
+
+        _currentBlock = join; // [captured base, selected]; next comes the template
     }
 
     private void GenerateCall(BoundCallExpression call)
@@ -3258,6 +3359,8 @@ public sealed partial class IRGenerator
 
         var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count, className);
         _currentBlock!.Instructions.Add(op);
+        if (newExpr.TaggedDeclaredAllocation != null && !_taggedAllocations.TryAdd(newExpr, op))
+            _taggedAllocations[newExpr] = null; // ambiguous producer
         if (newExpr.Uint8LengthDeclaration is { } candidate)
             _uint8LengthAllocations.Add((op, candidate));
         if (newExpr.MathDeclaredAllocation is { } symbol && _mathHookClasses.Contains(symbol) &&
@@ -3511,8 +3614,11 @@ public sealed partial class IRGenerator
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
             && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember)
         {
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0,
-                $"{methodSym.DeclaringClassName}::{methodSym.RuntimeName ?? methodSym.Name}"));
+            var load = new Instruction(Opcode.LoadFunc, 0, 0,
+                $"{methodSym.DeclaringClassName}::{methodSym.RuntimeName ?? methodSym.Name}");
+            _currentBlock!.Instructions.Add(load);
+            if (member.ManagedMethodDefinition is { } managed)
+                _taggedLoads.Add((load, managed));
             return;
         }
 

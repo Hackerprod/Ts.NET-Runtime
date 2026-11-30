@@ -417,6 +417,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var mathSites = new List<MathHookSite>();
         var numberSites = new List<NumberCallSite>();
         var stringSites = new List<StringCallSite>();
+        var taggedGroups = new List<TaggedGroup>();
+        var taggedSelections = new List<TaggedSelection>();
+        var taggedLoads = new List<TaggedLoad>();
         var lengthGroups = new List<Uint8LengthGroup>();
         var lengthDeclarations = new List<Uint8LengthDeclaration>();
         var lengthSites = new List<Uint8LengthSite>();
@@ -434,7 +437,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             var original = module.Bytecode;
             int[]? destination = null;
             if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 ||
-                original.StringCallSites.Count != 0 || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null)
+                original.StringCallSites.Count != 0 || original.TaggedReferences != null || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null)
             {
                 BytecodeVerifier.Verify(original);
                 destination = new int[original.Functions.Length];
@@ -494,6 +497,24 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     .SequenceEqual(clone.Instructions.AsSpan(site.OpcodeOffset, size)))
                     throw new BytecodeVerificationException("Inconsistent linked String site instruction");
                 stringSites.Add(site with { FunctionOrdinal = ordinal });
+            }
+            if (original.TaggedReferences is { } tagged)
+            {
+                string linkPrefix = $"$module_{ToLinkSafeName(module.Name)}_";
+                foreach (var group in tagged.Groups)
+                {
+                    // Source and deserialized single modules use an empty
+                    // prefix, then linkage owns the exact clone range.
+                    if (group.LinkPrefix.Length != 0)
+                        throw new BytecodeVerificationException("Cannot install an already linked tagged-proof generation as a source module");
+                    taggedGroups.Add(group with { Start = Translate(group.Start), LinkPrefix = linkPrefix });
+                }
+                TaggedLocation Relocate(TaggedLocation location) => location with { Function = Translate(location.Function) };
+                foreach (var row in tagged.Selections)
+                    taggedSelections.Add(new(Relocate(row.Site), Relocate(row.Allocation),
+                        row.Members.Select(member => member with { Function = Translate(member.Function) }).ToArray()));
+                foreach (var row in tagged.Loads)
+                    taggedLoads.Add(new(Relocate(row.Site), Translate(row.Target)));
             }
             if (original.Uint8LengthOrigins is { } origins)
             {
@@ -580,6 +601,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites,
             lengthSites.Count == 0 ? null : lengthGroups, lengthDeclarations, lengthSites,
             slotSites.Count == 0 ? null : new(slotGroups, slotDeclarations, slotSites));
+        if (taggedSelections.Count != 0 || taggedLoads.Count != 0)
+            linked.TaggedReferences = new(taggedGroups, taggedSelections, taggedLoads);
         BytecodeVerifier.Verify(linked);
         linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
         linked.Uint8SlotOrigins?.AttachLinked(slotIdentity!.Token, slotRegistrations);

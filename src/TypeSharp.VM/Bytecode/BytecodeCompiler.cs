@@ -7,6 +7,8 @@ public sealed class BytecodeFunction
     public string Name { get; }
     // Detached identity for genuine managed references consumed by String.
     private object? _stringCallableIdentity;
+    private object? _taggedCallableIdentity;
+    internal object TaggedCallableIdentity => LazyInitializer.EnsureInitialized(ref _taggedCallableIdentity);
     internal object GetStringCallableIdentity() => LazyInitializer.EnsureInitialized(ref _stringCallableIdentity);
     internal bool MatchesStringCallableIdentity(object? identity) =>
         identity != null && ReferenceEquals(identity, Volatile.Read(ref _stringCallableIdentity));
@@ -58,6 +60,7 @@ public sealed class BytecodeModule
     public string Name { get; }
     internal Uint8LengthOrigins? Uint8LengthOrigins { get; }
     internal Uint8SlotOrigins? Uint8SlotOrigins { get; }
+    internal TaggedReferenceProofs? TaggedReferences { get; set; }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
@@ -198,6 +201,11 @@ public static class BytecodeCompiler
         var sites = new List<MathHookSite>();
         var numberSites = new List<NumberCallSite>();
         var stringSites = new List<StringCallSite>();
+        var taggedPositions = new Dictionary<Instruction, TaggedLocation>(ReferenceEqualityComparer.Instance);
+        var taggedLookups = new List<(TaggedLocation Site, TaggedReferenceIR Proof)>();
+        var taggedLoads = new List<TaggedLoad>();
+        var taggedProducers = module.Functions.SelectMany(f => f.Blocks).SelectMany(b => b.Instructions)
+            .Select(i => i.TaggedReference?.Allocation).OfType<Instruction>().ToHashSet(ReferenceEqualityComparer.Instance);
         var lengthDeclarations = new List<Uint8LengthDeclaration>();
         var lengthSites = new List<Uint8LengthSite>();
         var lengthOrdinals = new Dictionary<Uint8LengthClassIR, int>(ReferenceEqualityComparer.Instance);
@@ -206,7 +214,7 @@ public static class BytecodeCompiler
         var slotOrdinals = new Dictionary<Uint8SlotClassIR, int>(ReferenceEqualityComparer.Instance);
         var supportedSlots = new Dictionary<Uint8SlotClassIR, bool>(ReferenceEqualityComparer.Instance);
         Dictionary<FunctionIR, int>? ordinals = null;
-        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null))))
+        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null || i.TaggedReference != null || i.TaggedCallableTarget != null))))
         {
             ordinals = new Dictionary<FunctionIR, int>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < module.Functions.Count; i++)
@@ -302,6 +310,12 @@ public static class BytecodeCompiler
             int allocationFunction = i;
             void Record(Instruction instruction, int offset)
             {
+                var location = new TaggedLocation(allocationFunction, offset);
+                if (taggedProducers.Contains(instruction)) taggedPositions.Add(instruction, location);
+                if (instruction.TaggedReference is { } reference) taggedLookups.Add((location, reference));
+                if (instruction.TaggedCallableTarget is { } callable)
+                    taggedLoads.Add(new(location, ordinals!.GetValueOrDefault(callable, -1)));
+
                 if (instruction.NumberSite != TypeSharp.IR.NumberSiteKind.None)
                 {
                     var kind = (NumberSiteKind)instruction.NumberSite;
@@ -360,6 +374,17 @@ public static class BytecodeCompiler
             lengthSites.Count == 0 ? null : [new Uint8LengthGroup(0, functions.Length, "")],
             lengthDeclarations, lengthSites, slotSites.Count == 0 ? null :
                 new([new Uint8LengthGroup(0, functions.Length, "")], slotDeclarations, slotSites));
+        if (taggedLookups.Count != 0 || taggedLoads.Count != 0)
+        {
+            var selection = taggedLookups.Where(x => x.Proof.Allocation.OperandObject is string owner &&
+                TaggedReferenceProofs.IsManagedAllocationOperand(owner))
+                .Select(x => new TaggedSelection(x.Site, taggedPositions[x.Proof.Allocation],
+                    x.Proof.Members.Where(m => BytecodeVerifier.MathHookUtf8.GetByteCount(m.Key) <= TaggedReferenceProofs.MaxKeyBytes)
+                        .Select(m => new TaggedMember(m.Key, ordinals!.GetValueOrDefault(m.Function, -1), m.Getter)).ToArray()))
+                .Where(x => x.Members.Count != 0).ToArray();
+            if (selection.Length != 0 || taggedLoads.Count != 0)
+                bytecode.TaggedReferences = new([new(0, functions.Length, "")], selection, taggedLoads);
+        }
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -385,7 +410,8 @@ public static class BytecodeCompiler
             {
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
-                if (instr.MathHooks != null || instr.Uint8LengthClass != null || instr.Uint8SlotClass != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
+                if (instr.Opcode == Opcode.NewObject || instr.TaggedReference != null || instr.TaggedCallableTarget != null ||
+                    instr.MathHooks != null || instr.Uint8LengthClass != null || instr.Uint8SlotClass != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
                     recordSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
             }
@@ -500,6 +526,8 @@ public static class BytecodeCompiler
         Opcode.Call or Opcode.CallTemplateMethod or Opcode.CallVirt => -(instr.Operand1),
         Opcode.CheckTemplateReceiver => 0,
         Opcode.CallTemplateValue or Opcode.CallDynamic => -(instr.Operand1),
+        TaggedIROpcodes.ResolveTemplateReference => 0,
+        TaggedIROpcodes.CallTemplateReference => -instr.Operand0 - 1,
         Opcode.GCallMember => -2,
         Opcode.GReturn => -1,
         Opcode.CallDynamicArray => -1, // pop callee + args array, push result
@@ -579,6 +607,14 @@ public static class BytecodeCompiler
                 writer.Write(Opcodes.CallTemplateMethod);
                 writer.WriteInt32(instr.Operand0);
                 writer.WriteInt32(instr.Operand1);
+                break;
+            case TaggedIROpcodes.ResolveTemplateReference:
+                writer.Write(Opcodes.ResolveTemplateReference);
+                writer.WriteInt32(instr.Operand0);
+                break;
+            case TaggedIROpcodes.CallTemplateReference:
+                writer.Write(Opcodes.CallTemplateReference);
+                writer.WriteInt32(instr.Operand0);
                 break;
             case Opcode.CallTemplateValue:
                 writer.Write(Opcodes.CallTemplateValue);

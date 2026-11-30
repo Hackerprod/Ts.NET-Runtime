@@ -16,6 +16,7 @@ public static class BytecodeSerializer
     private const int Uint8SlotOriginVersion = 9;
     private const int StringBoxVersion = 10;
     private const int TemplateVersion = 11;
+    private const int TaggedReferenceVersion = 12;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -34,7 +35,9 @@ public static class BytecodeSerializer
         bool writeStringSites = module.StringCallSites.Count != 0;
         // The extension changes only verified Call operands, not the function
         // or proof layout. Keep that layout version explicit inside the envelope.
-        if (extensions.Template) writer.Write(TemplateVersion);
+        bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
+        if (taggedReference) writer.Write(TaggedReferenceVersion);
+        else if (extensions.Template) writer.Write(TemplateVersion);
         if (extensions.StringBox) writer.Write(StringBoxVersion);
         writer.Write(writeSlots ? Uint8SlotOriginVersion : writeLength ? Uint8LengthOriginVersion : writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
             extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
@@ -85,6 +88,7 @@ public static class BytecodeSerializer
         }
         else if (module.Uint8LengthOrigins is { } length)
             WriteUint8LengthSection(writer, length);
+        if (taggedReference) WriteTaggedReferenceSection(writer, module.TaggedReferences);
     }
 
     public static BytecodeModule Deserialize(Stream source)
@@ -94,7 +98,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
-        bool template = version == TemplateVersion;
+        bool taggedReference = version == TaggedReferenceVersion;
+        bool template = taggedReference || version == TemplateVersion;
         if (template) version = reader.ReadInt32();
         bool stringBox = version == StringBoxVersion;
         if (stringBox) version = reader.ReadInt32();
@@ -105,7 +110,7 @@ public static class BytecodeSerializer
         int functionCount = ReadCount(reader, "function");
         var functions = new BytecodeFunction[functionCount];
         for (int i = 0; i < functions.Length; i++)
-            functions[i] = ReadFunction(reader, template);
+            functions[i] = ReadFunction(reader, template, taggedReference);
 
         // Consume one frame without probing the next, including both sections for v6.
         MathHookSite[] sites = version >= NominalMathVersion ? ReadMathHookSites(reader, version >= NumberOriginVersion) : [];
@@ -125,7 +130,10 @@ public static class BytecodeSerializer
                 length.Groups, length.Declarations, length.Sites);
         }
         else module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
+        if (taggedReference) module.TaggedReferences = ReadTaggedReferenceSection(reader);
         BytecodeVerifier.Verify(module);
+        if (taggedReference != BytecodeVerifier.HasTaggedReferenceExtension(module))
+            throw new BytecodeVerificationException("Tagged reference instructions require bytecode version 12");
         var extensions = BytecodeVerifier.GetExtensions(module);
         if (template != extensions.Template)
             throw new BytecodeVerificationException("Tagged template instructions require bytecode version 11");
@@ -136,6 +144,102 @@ public static class BytecodeSerializer
         if (version < GeneratorVersion && extensions.Generator)
             throw new BytecodeVerificationException("Generator extension requires bytecode version 3");
         return module;
+    }
+
+    private static void WriteTaggedReferenceSection(BinaryWriter writer, TaggedReferenceProofs? proofs)
+    {
+        writer.Write(proofs?.Groups.Count ?? 0);
+        writer.Write(proofs?.Selections.Count ?? 0);
+        writer.Write(proofs?.Loads.Count ?? 0);
+        if (proofs == null) return;
+        foreach (var group in proofs.Groups)
+        {
+            writer.Write(group.Start);
+            writer.Write(group.Count);
+            WriteText(group.LinkPrefix, allowEmpty: true);
+        }
+        foreach (var row in proofs.Selections)
+        {
+            WriteLocation(row.Site);
+            WriteLocation(row.Allocation);
+            writer.Write(row.Members.Count);
+            foreach (var member in row.Members)
+            {
+                WriteText(member.Key, allowEmpty: false);
+                writer.Write(member.Function);
+                writer.Write(member.Getter ? (byte)1 : (byte)0);
+            }
+        }
+        foreach (var row in proofs.Loads)
+        {
+            WriteLocation(row.Site);
+            writer.Write(row.Target);
+        }
+        void WriteLocation(TaggedLocation location) { writer.Write(location.Function); writer.Write(location.Offset); }
+        void WriteText(string text, bool allowEmpty)
+        {
+            byte[] bytes = BytecodeVerifier.MathHookUtf8.GetBytes(text);
+            if (bytes.Length < (allowEmpty ? 0 : 1) || bytes.Length > TaggedReferenceProofs.MaxKeyBytes)
+                throw new BytecodeVerificationException("Invalid tagged member text width");
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+        }
+    }
+
+    private static TaggedReferenceProofs? ReadTaggedReferenceSection(BinaryReader reader)
+    {
+        int groupCount = ReadCount();
+        int selections = ReadCount();
+        int loads = ReadCount();
+        if (groupCount == 0 && selections == 0 && loads == 0) return null;
+        if (groupCount == 0 || selections == 0 && loads == 0)
+            throw new BytecodeVerificationException("Missing tagged origin group or site");
+        var groups = new TaggedGroup[groupCount];
+        for (int i = 0; i < groups.Length; i++)
+            groups[i] = new(reader.ReadInt32(), reader.ReadInt32(), ReadText(allowEmpty: true));
+        int totalMembers = 0;
+        var selected = new TaggedSelection[selections];
+        for (int i = 0; i < selected.Length; i++)
+        {
+            var site = ReadLocation();
+            var allocation = ReadLocation();
+            int size = ReadCount();
+            if (size == 0 || size > TaggedReferenceProofs.MaxRows - totalMembers)
+                throw new BytecodeVerificationException("Invalid tagged members total");
+            totalMembers += size;
+            var members = new TaggedMember[size];
+            for (int j = 0; j < size; j++)
+            {
+                string key = ReadText(allowEmpty: false);
+                int body = reader.ReadInt32();
+                byte mode = reader.ReadByte();
+                if (mode > 1) throw new BytecodeVerificationException("Invalid tagged member kind");
+                members[j] = new(key, body, mode == 1);
+            }
+            selected[i] = new(site, allocation, members);
+        }
+        var loaded = new TaggedLoad[loads];
+        for (int i = 0; i < loaded.Length; i++) loaded[i] = new(ReadLocation(), reader.ReadInt32());
+        return new(groups, selected, loaded);
+
+        string ReadText(bool allowEmpty)
+        {
+            int width = reader.ReadInt32();
+            if (width < (allowEmpty ? 0 : 1) || width > TaggedReferenceProofs.MaxKeyBytes)
+                throw new BytecodeVerificationException("Invalid tagged member text width");
+            var bytes = reader.ReadBytes(width);
+            if (bytes.Length != width) throw new BytecodeVerificationException("Truncated tagged member text");
+            try { return BytecodeVerifier.MathHookUtf8.GetString(bytes); }
+            catch (System.Text.DecoderFallbackException) { throw new BytecodeVerificationException("Invalid tagged member text encoding"); }
+        }
+        int ReadCount()
+        {
+            int count = reader.ReadInt32();
+            if ((uint)count > TaggedReferenceProofs.MaxRows)
+                throw new BytecodeVerificationException("Invalid tagged origins count");
+            return count;
+        }
+        TaggedLocation ReadLocation() => new(reader.ReadInt32(), reader.ReadInt32());
     }
 
     private static int Uint8ProofFrameSize(Uint8LengthOrigins? length, Uint8SlotTables slots)
@@ -450,7 +554,7 @@ public static class BytecodeSerializer
         }
     }
 
-    private static BytecodeFunction ReadFunction(BinaryReader reader, bool template)
+    private static BytecodeFunction ReadFunction(BinaryReader reader, bool template, bool taggedReference)
     {
         var name = reader.ReadString();
         int parameterCount = reader.ReadInt32();
@@ -459,7 +563,7 @@ public static class BytecodeSerializer
         bool isGenerator = reader.ReadBoolean();
         int restParameterIndex = reader.ReadInt32();
         var instructions = ReadArray(reader, "instruction", reader.ReadByte);
-        var strings = ReadFunctionStrings(reader, instructions, template);
+        var strings = ReadFunctionStrings(reader, instructions, template, taggedReference);
         var integers = ReadArray(reader, "integer", reader.ReadInt64);
         var doubles = ReadArray(reader, "double", reader.ReadDouble);
         int decimalCount = ReadCount(reader, "decimal");
@@ -471,7 +575,7 @@ public static class BytecodeSerializer
             strings, integers, doubles, decimals, operandStackCapacity: 0, isGenerator, restParameterIndex);
     }
 
-    private static string[] ReadFunctionStrings(BinaryReader reader, byte[] instructions, bool template)
+    private static string[] ReadFunctionStrings(BinaryReader reader, byte[] instructions, bool template, bool taggedReference)
     {
         int count = ReadCount(reader, "string");
         HashSet<int>? descriptors = null;
@@ -483,6 +587,8 @@ public static class BytecodeSerializer
                 if (!template) break; // retain legacy verifier diagnostics and layout
                 throw new BytecodeVerificationException("Invalid stream instruction boundary");
             }
+            if (!taggedReference && BytecodeVerifier.IsTaggedReferenceOpcode(opcode))
+                throw new BytecodeVerificationException("Tagged reference instructions require bytecode version 12");
             if (opcode is >= Opcodes.LoadTemplateObject and <= Opcodes.CallTemplateMethod && !template)
                 throw new BytecodeVerificationException("Template instructions require bytecode version 11");
             if (opcode is Opcodes.LoadTemplateObject or Opcodes.LoadTemplateText)

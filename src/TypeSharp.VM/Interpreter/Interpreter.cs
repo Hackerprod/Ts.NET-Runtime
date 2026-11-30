@@ -135,6 +135,9 @@ internal sealed class TsGeneratorYieldException : Exception
 public sealed partial class Interpreter
 {
     private readonly TsHeap _heap;
+    // A Hosting invocation has a fresh budget/cancellation context but the
+    // installed image and module globals remain live in this interpreter.
+    private readonly object _taggedRealm = new();
     private readonly VMRuntimeLimits _limits;
     private readonly Dictionary<string, HostFunctionDelegate> _hostFunctions = new();
     private readonly ExecutionProfile _profile = new();
@@ -351,6 +354,88 @@ public sealed partial class Interpreter
                 {
                     int descriptor = ReadInt32(bytecode, ref frame.InstructionPointer);
                     frame.Push(GetTemplateObject(module, frame.Function, instructionOffset, strings[descriptor], ctx));
+                    break;
+                }
+
+                case Opcodes.ResolveTemplateReference:
+                {
+                    bool computed = ReadInt32(bytecode, ref frame.InstructionPointer) != 0;
+                    var rawKey = frame.Pop();
+                    var receiver = frame.Peek();
+                    if (receiver is TsNull or TsVoid)
+                        throw Builtins.ArrayScriptError("TypeError", "Cannot read a tag from a nullish receiver");
+
+                    TsValue selected;
+                    if (receiver is TsObjectValue { Value: { NativeStringBacking: null, NativeDateTimestamp: null } obj })
+                    {
+                        var key = ToPropertyKey(rawKey);
+                        if (!obj.Fields.TryGetValue(key, out selected!))
+                        {
+                            var lookup = module.TaggedReferences?.AtLookup(frame.Function, instructionOffset);
+                            if ((!computed || rawKey is TsStringValue) && !ctx.IsDisposed && lookup != null &&
+                                ReferenceEquals(obj.TaggedRealm, _taggedRealm) &&
+                                ReferenceEquals(obj.TaggedAllocation, lookup.Origin.Seal) &&
+                                lookup.Members.TryGetValue(key, out var member))
+                            {
+                                if (member.Getter)
+                                    selected = InvokeResolvedTaggedMethod(member.Body, receiver, [], null, module, ctx, frame, getter: true);
+                                else
+                                {
+                                    ctx.Heap.AccountStringMetadata(2 * IntPtr.Size);
+                                    selected = new TsFunctionValue(member.Body.Name)
+                                    {
+                                        TaggedTarget = member.Body.TaggedCallableIdentity,
+                                        TaggedRealm = _taggedRealm
+                                    };
+                                }
+                            }
+                            else selected = TsValue.Null;
+                        }
+                    }
+                    else if (!computed)
+                    {
+                        string key = ToPropertyKey(rawKey);
+                        selected = receiver is TsStringValue text ? NativeString.Read(text, key) : ReadFieldValue(receiver, key);
+                    }
+                    else
+                    {
+                        selected = receiver switch
+                        {
+                            TsRegexValue regex => NativeRegex.ReadProperty(regex, NativeRegex.PropertyKey(rawKey, RegexOwnCall(module, ctx, frame))),
+                            TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, rawKey, Uint8ArrayConversion(module, ctx, frame)),
+                            _ => ReadElementValue(receiver, rawKey)
+                        };
+                    }
+                    frame.Push(selected);
+                    break;
+                }
+
+                case Opcodes.CallTemplateReference:
+                {
+                    int count = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    var arguments = new TsValue[count];
+                    for (int at = count - 1; at >= 0; at--) arguments[at] = frame.Pop();
+                    if (frame.Pop() is not TsFunctionValue callee || callee.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal))
+                        throw Builtins.ArrayScriptError("TypeError", "Template tag is not callable");
+                    var receiver = frame.Pop();
+                    if (!ctx.IsDisposed && ReferenceEquals(callee.TaggedRealm, _taggedRealm) &&
+                        module.TaggedReferences?.LiveTarget(callee.TaggedTarget) is { } target)
+                    {
+                        frame.Push(InvokeResolvedTaggedMethod(target, receiver, arguments, callee.Captured, module, ctx, frame));
+                    }
+                    else
+                    {
+                        // Existing native receiver-sensitive dispatch retains its
+                        // previous channel. This receiver applies only to an
+                        // ordinary managed callable selected on a plain object.
+                        var invocation = receiver is TsObjectValue { Value: { NativeStringBacking: null, NativeDateTimestamp: null } } &&
+                            !NativeString.IsIntrinsicReference(callee) && !NativeString.IsBackingReference(callee) &&
+                            !NativeString.IsMethod(callee.FunctionName) && !NativeSet.IsMethod(callee.FunctionName) &&
+                            !NativeMap.IsMethod(callee.FunctionName) && !NativeRegex.IsIntrinsicReference(callee) &&
+                            NativeDate.GetIntrinsicMethod(callee) == null && !TryGeneratorReference(callee, out _)
+                            ? receiver : null;
+                        frame.Push(InvokeCallableCore(callee, arguments, module, ctx, frame, invocation, false, ordinaryDynamic: true));
+                    }
                     break;
                 }
 
@@ -1619,11 +1704,31 @@ public sealed partial class Interpreter
                 {
                     int nameIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var name = strings[nameIdx];
+                    var provedTarget = ctx.IsDisposed ? null : module.TaggedReferences?.AtLoad(frame.Function, instructionOffset);
+                    if (frame.IsTaggedGetterLookup && provedTarget != null)
+                    {
+                        // Only this proof-backed getter frame may override a
+                        // colliding native display name. Ordinary member loads
+                        // remain on their original dispatch.
+                        ctx.Heap.AccountStringMetadata(2 * IntPtr.Size);
+                        frame.Push(new TsFunctionValue(provedTarget.Name)
+                        {
+                            TaggedTarget = provedTarget.TaggedCallableIdentity,
+                            TaggedRealm = _taggedRealm
+                        });
+                        break;
+                    }
                     var reference = name == BytecodeModule.NativeStringValueOperand
                         ? NativeString.Root : NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
                     if (reference == null)
                     {
                         reference = NewStringTrackableCallable(name, null, module, ctx, closure: false);
+                        if (provedTarget is { } target)
+                        {
+                            ctx.Heap.AccountStringMetadata(2 * IntPtr.Size);
+                            reference.TaggedTarget = target.TaggedCallableIdentity;
+                            reference.TaggedRealm = _taggedRealm;
+                        }
                         if (module.GetNumberCallKind(frame.Function, instructionOffset) == NumberSiteKind.LoadNumber &&
                             name == "Number" && Builtins.TryGet(name, out _))
                             ctx.RememberNumberReference(reference, module.NumberIdentity);
@@ -1934,6 +2039,12 @@ public sealed partial class Interpreter
                         break;
                     }
 
+                    if (!ctx.IsDisposed && module.TaggedReferences?.AtAllocation(frame.Function, instructionOffset) is { } allocation)
+                    {
+                        ctx.Heap.AccountStringMetadata(2 * IntPtr.Size);
+                        obj.TaggedAllocation = allocation.Seal;
+                        obj.TaggedRealm = _taggedRealm;
+                    }
                     obj.Uint8LengthOrigin = module.Uint8LengthOrigins?.GetOrigin(frame.Function, instructionOffset);
                     if (!ctx.IsDisposed)
                     {
@@ -4357,6 +4468,18 @@ public sealed partial class Interpreter
         using var conversion = NewStringConversion(module, context, caller);
         result = NativeString.InvokeFactory(callable, args, conversion);
         return true;
+    }
+
+    private TsValue InvokeResolvedTaggedMethod(BytecodeFunction body, TsValue receiver, TsValue[] args, TsValue[]? captured,
+        BytecodeModule module, ExecutionContext ctx, CallFrame caller, bool getter = false)
+    {
+        _profile.RecordCall(module.Name, body.Name);
+        var positional = new TsValue[args.Length + 1];
+        positional[0] = receiver;
+        Array.Copy(args, 0, positional, 1, args.Length);
+        var frame = CreateCallFrame(body, caller, positional, ctx, captured, receiver);
+        frame.IsTaggedGetterLookup = getter;
+        return body.IsGenerator ? new TsGeneratorValue(module, frame) : ExecuteManagedFrame(body, frame, module, ctx);
     }
 
     private TsValue InvokeCallableCore(TsValue calleeValue, TsValue[] args, BytecodeModule module,

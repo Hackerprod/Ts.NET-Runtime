@@ -165,8 +165,21 @@ internal sealed record Uint8LengthClassIR(string Owner, Uint8LengthClassIR? Base
 
 internal sealed record MathHookTargets(string Owner, FunctionIR? ValueOf, FunctionIR? Text);
 
+// Dedicated private IR IDs. The existing public enum remains a complete
+// compatibility contract; the private IDs cannot renumber a public member.
+internal static class TaggedIROpcodes
+{
+    internal const Opcode ResolveTemplateReference = (Opcode)((int)Opcode.CallTemplateMethod + 1);
+    internal const Opcode CallTemplateReference = (Opcode)((int)Opcode.CallTemplateMethod + 2);
+}
+
+internal readonly record struct TaggedMemberIR(string Key, FunctionIR Function, bool Getter);
+internal sealed record TaggedReferenceIR(Instruction Allocation, IReadOnlyList<TaggedMemberIR> Members);
+
 public sealed class Instruction
 {
+    internal TaggedReferenceIR? TaggedReference { get; set; }
+    internal FunctionIR? TaggedCallableTarget { get; set; }
     internal Uint8LengthClassIR? Uint8LengthClass { get; set; }
     internal Uint8SlotClassIR? Uint8SlotClass { get; set; }
     internal MathHookTargets? MathHooks { get; set; }
@@ -189,6 +202,8 @@ public sealed class Instruction
 
     public override string ToString()
     {
+        if (Opcode == TaggedIROpcodes.ResolveTemplateReference) return $"ResolveTemplateReference kind={Operand0}";
+        if (Opcode == TaggedIROpcodes.CallTemplateReference) return $"CallTemplateReference args={Operand0}";
         var operands = Opcode switch
         {
             Opcode.LoadConst_String => $"\"{OperandObject}\"",
