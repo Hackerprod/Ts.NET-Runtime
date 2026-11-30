@@ -613,6 +613,7 @@ public sealed class Binder
                     {
                         IsStatic = method.IsStatic,
                         IsAbstract = method.IsAbstract,
+                        HasManagedBody = method.Body != null,
                         IsPrivateName = method.IsPrivateName,
                         RuntimeName = GetRuntimeMemberName(className, method.Name, method.IsPrivateName)
                     };
@@ -794,6 +795,15 @@ public sealed class Binder
         _functionDepth--;
         _symbolTable.PopScope();
         PopTypeParameters();
+
+        // For a statically bound factory with no return annotation, keep the
+        // actual class allocation as evidence for a later tagged dot reference.
+        // Do not change its ordinary call type or infer through arbitrary flow.
+        if (func.ReturnType == null && !sym.IsAsync && !sym.IsGenerator &&
+            body is BoundBlockStatement factory && factory.Statements.Count > 0 &&
+            factory.Statements[^1] is BoundReturnStatement { Value: BoundNewExpression returned } &&
+            factory.Statements.Take(factory.Statements.Count - 1).All(statement => statement is BoundExpressionStatement))
+            sym.TaggedReceiverType = returned.Type;
 
         var declaration = new BoundFunctionDeclaration(sym, body!) { Receiver = ownedReceiver };
         declaration.CapturedVariables.AddRange(collector);
@@ -1471,6 +1481,7 @@ public sealed class Binder
                     IsAsync = method.IsAsync,
                     IsStatic = method.IsStatic,
                     IsAbstract = method.IsAbstract,
+                    HasManagedBody = method.Body != null,
                     IsPrivateName = method.IsPrivateName,
                     RuntimeName = methodSym.RuntimeName
                 };
@@ -3368,6 +3379,7 @@ public sealed class Binder
             DeleteExpressionSyntax deleteExpr => BindDelete(deleteExpr),
             SpreadExpressionSyntax spread => BindSpread(spread),
             RegexLiteralExpressionSyntax regex => BindRegexLiteral(regex),
+            TemplateObjectSyntax templateObject => new BoundTemplateObject(templateObject.Segments),
             TemplatePartSyntax templatePart => BindTemplatePart(templatePart),
             NonNullAssertionSyntax nonNull => BindNonNullAssertion(nonNull),
             _ => throw new InvalidOperationException($"Unexpected expression type: {expr.NodeType}")
@@ -3475,7 +3487,7 @@ public sealed class Binder
                 break;
         }
 
-        return new BoundLiteralExpression(value, type);
+        return new BoundLiteralExpression(value, type) { IsTemplateText = lit.Token.IsTemplateText };
     }
 
     private BoundNode BindIdentifier(IdentifierExpressionSyntax id)
@@ -3690,22 +3702,23 @@ public sealed class Binder
 
     private BoundNode BindCall(CallExpressionSyntax call)
     {
+        bool tagged = call is TaggedTemplateSyntax;
         int firstCallDiagnostic = _diagnostics.All.Count;
         var callee = call.Callee is MemberAccessExpressionSyntax member
             ? BindMemberAccess(member,
-                allowBuiltinNumberStaticCall: !call.IsNullConditional && !member.IsNullConditional
+                allowBuiltinNumberStaticCall: !tagged && !call.IsNullConditional && !member.IsNullConditional
                     && call.TypeArguments.Count == 0
                     && member.MemberName is ("parseInt" or "parseFloat" or "isFinite" or "isNaN" or "isSafeInteger" or "isInteger")
                     && call.Arguments.All(arg => arg is not SpreadExpressionSyntax),
-                constantUse: NumberConstantUse.Call)
+                constantUse: NumberConstantUse.Call, taggedReceiver: tagged)
             : BindExpression(call.Callee);
 
-        TsType returnType = TsType.Void;
+        TsType returnType = tagged && callee.Type is TsAnyType ? TsType.Any : TsType.Void;
         List<CallParameter>? expectedParams = null;
         IReadOnlyList<TsTypeParameter> genericParameters = Array.Empty<TsTypeParameter>();
         IReadOnlyList<TsFunctionType> overloads = Array.Empty<TsFunctionType>();
 
-        if (callee is BoundVariableExpression { Symbol: ClassSymbol { Name: "Array" } arrayClass })
+        if (!tagged && callee is BoundVariableExpression { Symbol: ClassSymbol { Name: "Array" } arrayClass })
         {
             var args = BindCallArguments(call.Arguments, null);
             return new BoundArrayConstructionExpression(args, new TsArrayType(TsType.Any))
@@ -3757,7 +3770,7 @@ public sealed class Binder
             // tipo queda para alias, locales y campos/propiedades.
             returnType = methodSym.Type;
             genericParameters = methodSym.TypeParameters;
-            expectedParams = methodSym.Parameters.Count > 0
+            expectedParams = methodSym.Parameters.Count > 0 || tagged && methodSym.HasManagedBody
                 ? methodSym.Parameters.Select(ToCallParameter).ToList()
                 : null;
         }
@@ -3812,7 +3825,7 @@ public sealed class Binder
             var substitutedParams = expectedParams
                 .Select(p => p with { Type = TsType.Substitute(p.Type, genericArguments) })
                 .ToList();
-            ValidateCallArguments(boundArgs, substitutedParams, call.Range.Start);
+            ValidateCallArguments(boundArgs, substitutedParams, call.Range.Start, allowIgnoredTrailing: tagged);
         }
 
         var boundReturnType = TsType.Substitute(returnType, genericArguments);
@@ -3820,7 +3833,8 @@ public sealed class Binder
             boundReturnType = new TsNullableType(boundReturnType);
         return new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
         {
-            IsDirectNativeString = !call.IsNullConditional && call.TypeArguments.Count == 0 &&
+            IsTagged = tagged,
+            IsDirectNativeString = !tagged && !call.IsNullConditional && call.TypeArguments.Count == 0 &&
                 call.Callee is IdentifierExpressionSyntax &&
                 callee is BoundVariableExpression { Symbol: FunctionSymbol symbol } &&
                 ReferenceEquals(symbol, _builtinStringConversion) &&
@@ -4104,7 +4118,7 @@ public sealed class Binder
     private void ValidateCallArguments(
         IReadOnlyList<BoundNode> args,
         IReadOnlyList<CallParameter> expectedParams,
-        SourceLocation location)
+        SourceLocation location, bool allowIgnoredTrailing = false)
     {
         int restIndex = expectedParams.ToList().FindIndex(p => p.IsRest);
         int fixedCount = restIndex >= 0 ? restIndex : expectedParams.Count;
@@ -4112,7 +4126,7 @@ public sealed class Binder
         while (requiredCount > 0 && expectedParams[requiredCount - 1].IsOptional)
             requiredCount--;
 
-        if (args.Count < requiredCount || restIndex < 0 && args.Count > expectedParams.Count)
+        if (args.Count < requiredCount || !allowIgnoredTrailing && restIndex < 0 && args.Count > expectedParams.Count)
         {
             _diagnostics.Error(
                 restIndex >= 0
@@ -4124,7 +4138,7 @@ public sealed class Binder
             return;
         }
 
-        for (int i = 0; i < args.Count; i++)
+        for (int i = 0; i < args.Count && (i < expectedParams.Count || restIndex >= 0); i++)
         {
             var argType = args[i].Type;
             var param = i < expectedParams.Count
@@ -4163,7 +4177,7 @@ public sealed class Binder
         TsType.String);
 
     private BoundNode BindMemberAccess(MemberAccessExpressionSyntax member, bool allowBuiltinNumberStaticCall = false,
-        NumberConstantUse constantUse = NumberConstantUse.Read)
+        NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false)
     {
         var obj = BindExpression(member.Object);
         bool raw = member.MemberName == "raw" && IsProvenNativeStringRawRoot(obj);
@@ -4223,7 +4237,12 @@ public sealed class Binder
 
         Symbol? memberSym = null;
 
-        var objType = obj.Type;
+        var objType = taggedReceiver && !member.IsNullConditional &&
+            obj is BoundCallExpression
+            {
+                IsNullConditional: false,
+                Callee: BoundVariableExpression { Symbol: FunctionSymbol { TaggedReceiverType: { } resultClass } }
+            } ? resultClass : obj.Type;
         if (objType is TsNullableType nullable)
             objType = nullable.ElementType;
         else if (member.IsNullConditional && TryRemoveNullish(objType, out var nonNullReceiverType))
@@ -4546,6 +4565,7 @@ public sealed class Binder
         var sym = new MethodSymbol(method.Name, TsType.Substitute(method.ReturnType, genericMap), range)
         {
             DeclaringClassName = declaringClass,
+            HasManagedBody = method.HasManagedBody,
             IsAsync = method.IsAsync,
             IsStatic = method.IsStatic,
             IsAbstract = method.IsAbstract,
@@ -5682,9 +5702,10 @@ public sealed class Binder
             TokenKind.FloatLiteral => new TsLiteralType(token.Value ?? 0.0, token.Value is decimal ? TsType.Decimal : TsType.Number),
             TokenKind.TrueLiteral => new TsLiteralType(true, TsType.Bool),
             TokenKind.FalseLiteral => new TsLiteralType(false, TsType.Bool),
-            TokenKind.TemplateLiteral => (token.Value?.ToString() ?? token.Text).Contains("${", StringComparison.Ordinal)
+            TokenKind.TemplateLiteral => token.Template is { Substitutions.Length: > 0 }
                 ? TsType.String
-                : new TsLiteralType(token.Value?.ToString() ?? token.Text, TsType.String),
+                : new TsLiteralType(token.Template is { } template ? template.Segments[0].Cooked ?? token.Text : token.Text,
+                    TsType.String),
             TokenKind.NullLiteral => TsType.Null,
             _ => TsType.Any
         };

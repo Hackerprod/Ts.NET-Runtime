@@ -221,7 +221,7 @@ public sealed class UnaryExpressionSyntax : ExpressionSyntax
     public override IEnumerable<SyntaxNode> GetChildren() => new[] { Operand };
 }
 
-public sealed class CallExpressionSyntax : ExpressionSyntax
+public class CallExpressionSyntax : ExpressionSyntax
 {
     public ExpressionSyntax Callee { get; }
     public List<TypeSyntax> TypeArguments { get; }
@@ -1760,4 +1760,18 @@ public sealed class NamedImportSyntax : SyntaxNode
     }
 
     public override IEnumerable<SyntaxNode> GetChildren() => Enumerable.Empty<SyntaxNode>();
+}
+
+internal sealed class TaggedTemplateSyntax : CallExpressionSyntax
+{
+    internal TaggedTemplateSyntax(ExpressionSyntax tag, List<ExpressionSyntax> arguments, SourceRange range)
+        : base(tag, new List<TypeSyntax>(), arguments, range) { }
+}
+
+internal sealed class TemplateObjectSyntax : ExpressionSyntax
+{
+    internal System.Collections.Immutable.ImmutableArray<TemplateSegment> Segments { get; }
+    internal TemplateObjectSyntax(System.Collections.Immutable.ImmutableArray<TemplateSegment> segments, SourceRange range)
+        : base(SyntaxNodeType.LiteralExpression, range) => Segments = segments;
+    public override IEnumerable<SyntaxNode> GetChildren() => Array.Empty<SyntaxNode>();
 }

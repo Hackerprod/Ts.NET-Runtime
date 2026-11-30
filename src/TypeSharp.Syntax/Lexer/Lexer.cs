@@ -586,59 +586,216 @@ public sealed class Lexer
 
     // Backtick template: cooked text and escaped-dollar offsets travel in
     // one token so the parser can find only genuine interpolations.
+    private int _templateDepth;
+
     private Token ReadTemplateLiteral(SourceLocation start)
     {
-        _position++;
-        _column++;
-        var sb = new System.Text.StringBuilder();
-        List<int>? escapedDollarOffsets = null;
-
-        while (_position < _source.Length && Peek() != '`')
+        // Nested templates share this scanner. Cap recursion independently of text length.
+        if (_templateDepth >= 128)
         {
-            if (Peek() == '\\')
-            {
-                _position++;
-                _column++;
-                if (Peek() == '$')
-                    (escapedDollarOffsets ??= new List<int>()).Add(sb.Length);
-
-                sb.Append(Peek() switch
-                {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '\\' => '\\',
-                    '`' => '`',
-                    '$' => '$',
-                    _ => Peek()
-                });
-                _position++;
-                _column++;
-                continue;
-            }
-
-            if (Peek() == '\n')
-            {
-                _line++;
-                _column = 1;
-            }
-            else
-            {
-                _column++;
-            }
-            sb.Append(Peek());
-            _position++;
+            TakeChar();
+            return new Token(TokenKind.Error, "Template nesting limit exceeded", start);
         }
-
-        if (_position < _source.Length)
-        {
-            _position++;
-            _column++;
-        }
-
-        var cooked = sb.ToString();
-        return new Token(TokenKind.TemplateLiteral, cooked, start, cooked, escapedDollarOffsets?.ToArray());
+        _templateDepth++;
+        try { return ScanTemplate(start); }
+        finally { _templateDepth--; }
     }
+
+    private Token ScanTemplate(SourceLocation start)
+    {
+        TakeChar();
+        var segments = System.Collections.Immutable.ImmutableArray.CreateBuilder<TemplateSegment>();
+        var substitutions = System.Collections.Immutable.ImmutableArray.CreateBuilder<System.Collections.Immutable.ImmutableArray<Token>>();
+        while (_position < _source.Length)
+        {
+            var segmentStart = CurrentLocation();
+            var cooked = new System.Text.StringBuilder();
+            bool valid = true;
+            while (_position < _source.Length && Peek() != '`' && !(Peek() == '$' && Peek(1) == '{'))
+            {
+                char c = Peek();
+                if (IsLineTerminator(c))
+                {
+                    ConsumeLineTerminator();
+                    cooked.Append(c == '\r' ? '\n' : c);
+                    continue;
+                }
+                TakeChar();
+                if (c != '\\')
+                {
+                    cooked.Append(c);
+                    continue;
+                }
+                if (_position >= _source.Length)
+                    break;
+                c = Peek();
+                if (IsLineTerminator(c))
+                {
+                    ConsumeLineTerminator();
+                    continue;
+                }
+                TakeChar();
+                if (c is 'x' or 'u')
+                {
+                    bool braced = c == 'u' && Peek() == '{';
+                    if (braced) TakeChar();
+                    int count = 0, code = 0;
+                    while ((braced || count < (c == 'x' ? 2 : 4)) && HexDigit(Peek()) is int digit && digit >= 0)
+                    {
+                        TakeChar();
+                        count++;
+                        if (code <= 0x10ffff) code = code * 16 + digit;
+                    }
+                    bool closed = !braced || Peek() == '}';
+                    if (braced && closed) TakeChar();
+                    if (!closed || count == 0 || (braced ? code > 0x10ffff : count != (c == 'x' ? 2 : 4)))
+                        valid = false;
+                    else if (code <= 0xffff)
+                        cooked.Append((char)code);
+                    else
+                        cooked.Append(char.ConvertFromUtf32(code));
+                }
+                else if (char.IsAsciiDigit(c))
+                {
+                    if (c == '0' && !char.IsAsciiDigit(Peek()))
+                        cooked.Append('\0');
+                    else
+                        valid = false;
+                }
+                else
+                    cooked.Append(c switch
+                    {
+                        'n' => '\n', 'r' => '\r', 't' => '\t', 'b' => '\b', 'f' => '\f', 'v' => '\v', _ => c
+                    });
+            }
+
+            var end = CurrentLocation();
+            var raw = _source[segmentStart.Offset..end.Offset].Replace("\r\n", "\n").Replace('\r', '\n');
+            segments.Add(new TemplateSegment(raw, valid ? cooked.ToString() : null, new SourceRange(segmentStart, end)));
+            if (_position >= _source.Length) break;
+            if (Peek() == '`')
+            {
+                TakeChar();
+                var parts = new TemplateToken(segments.ToImmutable(), substitutions.ToImmutable(), end);
+                // Public Text and Value keep the historical flat lexer view.
+                // Only Template controls parsing, cooking, and substitution spans.
+                string legacy = LegacyTemplateText(_source.AsSpan(start.Offset + 1, end.Offset - start.Offset - 1));
+                return new Token(TokenKind.TemplateLiteral, legacy, start, legacy) { Template = parts };
+            }
+
+            TakeChar(); TakeChar();
+            if (!TryScanTemplateSubstitution(out var tokens)) break;
+            substitutions.Add(tokens);
+        }
+
+        return new Token(TokenKind.Error, "Unterminated template literal", start);
+    }
+
+    private static string LegacyTemplateText(ReadOnlySpan<char> inner)
+    {
+        if (inner.IndexOf('\\') < 0)
+            return inner.ToString();
+
+        var text = new System.Text.StringBuilder(inner.Length);
+        for (int i = 0; i < inner.Length; i++)
+        {
+            char c = inner[i];
+            if (c == '\\' && i + 1 < inner.Length)
+                c = inner[++i] switch { 'n' => '\n', 'r' => '\r', 't' => '\t', var other => other };
+            text.Append(c);
+        }
+        return text.ToString();
+    }
+
+    private bool TryScanTemplateSubstitution(out System.Collections.Immutable.ImmutableArray<Token> result)
+    {
+        var tokens = System.Collections.Immutable.ImmutableArray.CreateBuilder<Token>();
+        int braces = 0;
+        bool operand = true;
+        TokenKind? previous = null;
+        int previousEndLine = _line, previousEndOffset = _position;
+        while (_position < _source.Length)
+        {
+            var start = CurrentLocation();
+            if (Peek() == '}' && braces == 0)
+            {
+                tokens.Add(new Token(TokenKind.EOF, "", start));
+                TakeChar();
+                result = tokens.ToImmutable();
+                return true;
+            }
+
+            var token = operand && Peek() == '/' && Peek(1) is not ('/' or '*') &&
+                TryReadTemplateRegex(start, out var regex) ? regex : ReadNextToken();
+            if (token.Kind is TokenKind.Whitespace or TokenKind.Comment or TokenKind.NewLine)
+                continue;
+            if (token.Kind == TokenKind.OpenBrace) braces++;
+            else if (token.Kind == TokenKind.CloseBrace) braces--;
+            if (token.Kind == TokenKind.Bang) token.HasPrecedingLineTerminator = start.Line != previousEndLine;
+            int gap = start.Offset - previousEndOffset;
+            if (gap > 0 && _source.AsSpan(previousEndOffset, gap).IndexOfAnyExcept(' ') < 0)
+                token.LeadingPlainSpaces = gap;
+            tokens.Add(token);
+            previousEndOffset = _position;
+            previousEndLine = _line;
+            // Dot member names can be keyword tokens (e.g. o.return / 2).
+            operand = token.Kind is TokenKind.OpenParen or TokenKind.OpenBracket ||
+                previous is not (TokenKind.Dot or TokenKind.QuestionDot) && token.Kind switch
+            {
+                TokenKind.Identifier or TokenKind.TypeIdentifier or TokenKind.StringLiteral or TokenKind.IntegerLiteral
+                    or TokenKind.FloatLiteral or TokenKind.BytesLiteral or TokenKind.TrueLiteral or TokenKind.FalseLiteral
+                    or TokenKind.NullLiteral or TokenKind.TemplateLiteral or TokenKind.TemplateRegex
+                    or TokenKind.CloseParen or TokenKind.CloseBracket or TokenKind.CloseBrace or TokenKind.ThisKeyword
+                    or TokenKind.SuperKeyword or TokenKind.PlusPlus or TokenKind.MinusMinus => false,
+                TokenKind.Bang => operand || token.HasPrecedingLineTerminator,
+                _ => true
+            };
+            previous = token.Kind;
+        }
+        result = default;
+        return false;
+    }
+
+    // Only used inside a substitution at an operand boundary. Keep regex text opaque
+    // to the brace scanner, including brackets and escaped delimiters.
+    private bool TryReadTemplateRegex(SourceLocation start, out Token token)
+    {
+        token = null!;
+        bool inClass = false, escaped = false;
+        for (int i = _position + 1; i < _source.Length && !IsLineTerminator(_source[i]); i++)
+        {
+            char c = _source[i];
+            if (escaped) { escaped = false; continue; }
+            if (c == '\\') { escaped = true; continue; }
+            if (c == '[') inClass = true;
+            else if (c == ']') inClass = false;
+            else if (c == '/' && !inClass)
+            {
+                int end = i + 1;
+                while (end < _source.Length && char.IsAsciiLetter(_source[end])) end++;
+                var data = new TemplateRegex(_source[(_position + 1)..i], _source[(i + 1)..end]);
+                _column += end - _position;
+                _position = end;
+                token = new Token(TokenKind.TemplateRegex, _source[start.Offset..end], start, data);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private char TakeChar()
+    {
+        _column++;
+        return _source[_position++];
+    }
+
+    private static int HexDigit(char c) => c switch
+    {
+        >= '0' and <= '9' => c - '0',
+        >= 'A' and <= 'F' => c - 'A' + 10,
+        >= 'a' and <= 'f' => c - 'a' + 10,
+        _ => -1
+    };
 
     private Token ReadIdentifier(SourceLocation start)
     {

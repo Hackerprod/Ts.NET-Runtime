@@ -153,6 +153,7 @@ public enum Opcode
     LoadInvocationReceiver,
     GStart, GBlock, GEnter, GTransfer, GReturn, GEndFinally, GCallMember,
     NormalizeObjectRestKey, LoadObjectRestKey, ObjectRestComputed,
+    LoadTemplateObject, LoadTemplateText, CheckTemplateReceiver, CallTemplateValue, CallTemplateMethod,
 }
 
 // Side-data holds exact emitted function identities; it is not an instruction operand.

@@ -457,6 +457,28 @@ public sealed class TsArray
     private bool[]? _presence;
     private int _count;
 
+    internal bool IsTemplateFrozen { get; }
+    internal TsArrayValue? TemplateRaw { get; }
+
+    private TsArray(TsValue[] dense, TsArrayValue? raw)
+    {
+        _elements = dense;
+        _count = dense.Length;
+        TemplateRaw = raw;
+        IsTemplateFrozen = true;
+    }
+
+    // Ownership transfers: these exact-capacity stores never leave the builder.
+    internal static TsArrayValue CreateFrozenTemplate(TsValue[] dense, TsArrayValue? raw = null) =>
+        new(new TsArray(dense, raw));
+
+    internal void CheckTemplateWrite()
+    {
+        if (IsTemplateFrozen)
+            throw Interpreter.Builtins.ArrayScriptError("TypeError", "Cannot modify a frozen template array");
+    }
+
+
     public int Count => _count;
     public int Capacity => _elements.Length;
 
@@ -477,6 +499,7 @@ public sealed class TsArray
 
     public void Set(int index, TsValue value)
     {
+        CheckTemplateWrite();
         if (index < 0) return;
         EnsureCapacity(index + 1);
         if (index >= _count)
@@ -497,6 +520,7 @@ public sealed class TsArray
 
     public void Add(TsValue value)
     {
+        CheckTemplateWrite();
         EnsureCapacity(_count + 1);
         if (_presence != null) _presence[_count] = true;
         _elements[_count++] = value;
@@ -504,11 +528,13 @@ public sealed class TsArray
 
     public void RemoveLast()
     {
+        CheckTemplateWrite();
         if (_count > 0) _count--;
     }
 
     public void RemoveAt(int index)
     {
+        CheckTemplateWrite();
         if (index < 0 || index >= _count) return;
         Array.Copy(_elements, index + 1, _elements, index, _count - index - 1);
         if (_presence != null)
@@ -521,6 +547,7 @@ public sealed class TsArray
 
     public void Insert(int index, TsValue value)
     {
+        CheckTemplateWrite();
         if (index < 0) index = 0;
         if (index > _count) index = _count;
         EnsureCapacity(_count + 1);
@@ -536,6 +563,7 @@ public sealed class TsArray
 
     public void DeleteAt(int index)
     {
+        CheckTemplateWrite();
         if (index < 0 || index >= _count) return;
         var presence = EnsurePresence();
         _elements[index] = TsValue.Void;
@@ -548,6 +576,7 @@ public sealed class TsArray
     // undefined.
     public void SetHole(int index)
     {
+        CheckTemplateWrite();
         if (index < 0) return;
         EnsureCapacity(index + 1);
         var presence = EnsurePresence();
@@ -570,6 +599,7 @@ public sealed class TsArray
 
     public void Reverse()
     {
+        if (_count > 1) CheckTemplateWrite();
         Array.Reverse(_elements, 0, _count);
         if (_presence != null) Array.Reverse(_presence, 0, _count);
     }
@@ -1131,12 +1161,17 @@ public sealed class CallFrame
 public sealed class TsHeap
 {
     private long _logicalBytes;
+    // Template arrays can escape in host return values. Conservative permanent
+    // charges survive context resets even after the executing image is collected.
+    private long _templateBytes;
     private readonly long _maxBytes;
     private long _objectsCreated;
     private long _arraysCreated;
     private long _mapsCreated;
 
-    public long LogicalBytes => Interlocked.Read(ref _logicalBytes);
+    public long LogicalBytes => Interlocked.Read(ref _logicalBytes) + TemplateBytes;
+    internal long TemplateBytes => Interlocked.Read(ref _templateBytes);
+    internal void AccountTemplateBytes(long delta) => Interlocked.Add(ref _templateBytes, delta);
     public long ObjectsCreated => Interlocked.Read(ref _objectsCreated);
     public long ArraysCreated => Interlocked.Read(ref _arraysCreated);
     public long MapsCreated => Interlocked.Read(ref _mapsCreated);
@@ -1203,7 +1238,7 @@ public sealed class TsHeap
         return new TsSet(useInterpretedMembership);
     }
 
-    public bool IsOverLimit() => Interlocked.Read(ref _logicalBytes) > _maxBytes;
+    public bool IsOverLimit() => LogicalBytes > _maxBytes;
 
     public void Reset()
     {

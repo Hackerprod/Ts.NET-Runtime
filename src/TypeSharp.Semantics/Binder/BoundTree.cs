@@ -90,6 +90,7 @@ public enum BoundNodeKind
 // Bound expressions
 public sealed class BoundLiteralExpression : BoundNode
 {
+    internal bool IsTemplateText { get; init; }
     public object? Value { get; }
     public BoundLiteralExpression(object? value, TsType type) : base(BoundNodeKind.LiteralExpression, type)
     {
@@ -145,6 +146,7 @@ public sealed class BoundUnaryExpression : BoundNode
 public sealed class BoundCallExpression : BoundNode
 {
     internal bool IsDirectNativeString { get; init; }
+    internal bool IsTagged { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public bool PacksArrayFromSpread { get; internal init; }
     public BoundNode Callee { get; }
@@ -946,4 +948,14 @@ public sealed class BoundSourceFile : BoundNode
         FileName = fileName;
         Members = members;
     }
+}
+
+internal sealed class BoundTemplateObject : BoundNode
+{
+    // The synthetic input alone is any: existing array/readonly structural
+    // assignability has no shape for a dense array with a private raw sibling.
+    internal IReadOnlyList<(string Raw, string? Cooked)> Segments { get; }
+    internal BoundTemplateObject(System.Collections.Immutable.ImmutableArray<TemplateSegment> segments)
+        : base(BoundNodeKind.LiteralExpression, TsType.Any) =>
+        Segments = segments.Select(segment => (segment.Raw, segment.Cooked)).ToArray();
 }

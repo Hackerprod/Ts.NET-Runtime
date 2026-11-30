@@ -372,6 +372,7 @@ public static class Builtins
             ["Array::push"] = args =>
             {
                 var arr = Arr(args[0]);
+                arr.CheckTemplateWrite();
                 for (int i = 1; i < args.Length; i++) arr.Add(args[i]);
                 return TsValue.FromInt32(arr.Count);
             },
@@ -394,6 +395,7 @@ public static class Builtins
             ["Array::unshift"] = args =>
             {
                 var arr = Arr(args[0]);
+                arr.CheckTemplateWrite();
                 for (int i = args.Length - 1; i >= 1; i--) arr.Insert(0, args[i]);
                 return TsValue.FromInt32(arr.Count);
             },
@@ -416,6 +418,7 @@ public static class Builtins
                         : Math.Clamp(I(args[2]), 0, remaining);
                 }
 
+                arr.CheckTemplateWrite();
                 var removed = new TsArray(deleteCount);
                 for (int i = 0; i < deleteCount; i++)
                 {

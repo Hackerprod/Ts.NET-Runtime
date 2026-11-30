@@ -824,6 +824,7 @@ public sealed class TsProperty
 
 public sealed class TsMethod
 {
+    internal bool HasManagedBody { get; set; }
     public string Name { get; }
     public TsType ReturnType { get; }
     public List<TsTypeParameter> TypeParameters { get; } = new();

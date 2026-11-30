@@ -67,7 +67,7 @@ public sealed class TemplateSubstitutionTests
             var template = Assert.IsType<TemplatePartSyntax>(expression);
             var token = Assert.Single(tokens, t => t.Kind == TokenKind.TemplateLiteral);
             Assert.Equal(token.Location.Offset, template.Range.Start.Offset);
-            Assert.Equal(token.Location.Offset, template.Range.End.Offset);
+            Assert.Equal(row.Source.IndexOf('`', token.Location.Offset + 1), template.Range.End.Offset);
             Assert.Same(template.Expression, Assert.Single(template.GetChildren()));
             if (row.Id.StartsWith("cooked-member", StringComparison.Ordinal))
             {

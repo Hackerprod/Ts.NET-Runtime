@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using TemplateDescriptor = TypeSharp.IR.TemplateDescriptor;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Memory;
 
@@ -131,7 +132,7 @@ internal sealed class TsGeneratorYieldException : Exception
     }
 }
 
-public sealed class Interpreter
+public sealed partial class Interpreter
 {
     private readonly TsHeap _heap;
     private readonly VMRuntimeLimits _limits;
@@ -337,6 +338,50 @@ public sealed class Interpreter
                     frame.Push(TsValue.FromFloat64(ReadDouble(bytecode, ref frame.InstructionPointer)));
                     break;
 
+                case Opcodes.LoadTemplateText:
+                {
+                    int descriptor = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    int offset = 17; // validated single part, empty raw, present cooked
+                    frame.Push(TsValue.FromString(TemplateDescriptor.DecodeText(strings[descriptor], ref offset,
+                        () => { ctx.IncrementInstruction(); ctx.CheckCancellation(); })));
+                    break;
+                }
+
+                case Opcodes.LoadTemplateObject:
+                {
+                    int descriptor = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    frame.Push(GetTemplateObject(module, frame.Function, instructionOffset, strings[descriptor], ctx));
+                    break;
+                }
+
+                case Opcodes.CheckTemplateReceiver:
+                {
+                    int selector = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    if (frame.Peek() is TsNull or TsVoid)
+                        throw Builtins.ArrayScriptError("TypeError", "Cannot read a tag from a nullish receiver");
+                    if (selector >= 0 && !module.FunctionIndex.ContainsKey(strings[selector]))
+                        throw new InvalidOperationException("Declared template method has no managed target");
+                    break;
+                }
+
+                case Opcodes.CallTemplateMethod:
+                {
+                    int selector = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    int count = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    if (!module.FunctionIndex.TryGetValue(strings[selector], out int index))
+                        throw new InvalidOperationException("Declared template method has no managed target");
+                    var method = module.Functions[index];
+                    _profile.RecordCall(module.Name, method.Name);
+                    var positional = new TsValue[count];
+                    for (int i = count - 1; i >= 0; i--) positional[i] = frame.Pop();
+                    var methodFrame = CreateCallFrame(method, frame, positional, ctx);
+                    if (method.IsGenerator)
+                        frame.Push(new TsGeneratorValue(module, methodFrame));
+                    else
+                        frame.Push(ExecuteManagedFrame(method, methodFrame, module, ctx));
+                    break;
+                }
+
                 case Opcodes.LoadConstString: // LOAD_CONST_STRING
                 {
                     int idx = ReadInt32(bytecode, ref frame.InstructionPointer);
@@ -442,7 +487,9 @@ public sealed class Interpreter
                                 ? NativeRegex.HasProperty(fieldName)
                             : receiver is TsMapValue map
                                 ? NativeMap.HasProperty(map, fieldName)
-                                : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
+                                : receiver is TsArrayValue { Value.IsTemplateFrozen: true } array
+                                    ? HasTemplateProperty(array.Value, fieldName)
+                                    : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
                     frame.Push(new TsBoolValue(hasField));
                     break;
                 }
@@ -453,7 +500,9 @@ public sealed class Interpreter
                     var fieldName = strings[fieldIdx];
                     var value = frame.Pop();
                     var obj = frame.Pop();
-                    if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
+                    if (obj is TsArrayValue { Value.IsTemplateFrozen: true } template)
+                        template.Value.CheckTemplateWrite();
+                    else if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
                         NativeString.WriteBox(box.Value, fieldName, value);
                     else if (obj is TsObjectValue objVal)
                         objVal.Value.SetField(fieldName, value);
@@ -1276,6 +1325,11 @@ public sealed class Interpreter
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var fieldName = strings[fieldIdx];
                     var obj = frame.Pop();
+                    if (obj is TsArrayValue { Value.IsTemplateFrozen: true } template)
+                    {
+                        frame.Push(DeleteTemplateProperty(template.Value, fieldName));
+                        break;
+                    }
                     if (obj is TsRegexValue && fieldName == "lastIndex")
                         throw NativeRegex.RejectCursorDeletion();
                     bool deleted = obj is TsSetValue && fieldName == "size";
@@ -1298,6 +1352,11 @@ public sealed class Interpreter
                 {
                     var indexVal = frame.Pop();
                     var obj = frame.Pop();
+                    if (obj is TsArrayValue { Value.IsTemplateFrozen: true } template)
+                    {
+                        frame.Push(DeleteTemplateProperty(template.Value, TemplatePropertyKey(indexVal)));
+                        break;
+                    }
                     if (obj is TsRegexValue && NativeRegex.IsCursorKey(indexVal))
                         throw NativeRegex.RejectCursorDeletion();
                     bool deleted = false;
@@ -1584,6 +1643,7 @@ public sealed class Interpreter
                     break;
                 }
 
+                case Opcodes.CallTemplateValue:
                 case Opcodes.CallDynamic: // CALL_DYNAMIC
                 {
                     int argCount = ReadInt32(bytecode, ref frame.InstructionPointer);
@@ -1591,6 +1651,10 @@ public sealed class Interpreter
                     for (int i = argCount - 1; i >= 0; i--)
                         dynArgs[i] = frame.Pop();
                     var calleeValue = frame.Pop();
+
+                    if (op == Opcodes.CallTemplateValue &&
+                        (calleeValue is not TsFunctionValue tagged || tagged.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal)))
+                        throw Builtins.ArrayScriptError("TypeError", "Template tag is not callable");
 
                     frame.Push(InvokeCallableCore(calleeValue, dynArgs, module, ctx, frame, null, false, ordinaryDynamic: true));
                     break;
@@ -2841,6 +2905,10 @@ public sealed class Interpreter
             }
             case "Array::sort":
             {
+                if (arr.IsTemplateFrozen && callback is not (null or TsVoid or TsFunctionValue))
+                    throw Builtins.ArrayScriptError("TypeError", "Array sort comparator is not callable");
+                if (arr.IsTemplateFrozen && arr.Count < 2)
+                    return receiver;
                 if (callback is null or TsVoid)
                 {
                     var hasHole = false;
@@ -2921,16 +2989,23 @@ public sealed class Interpreter
                 }
                 if (callback != null && callback is not TsVoid)
                 {
-                    Array.Sort(items, (a, b) =>
+                    try
                     {
-                        if (skipUndefinedComparison)
+                        Array.Sort(items, (a, b) =>
                         {
-                            if (a is TsVoid) return b is TsVoid ? 0 : 1;
-                            if (b is TsVoid) return -1;
-                        }
-                        var result = AsFloat64(Invoke(callback, a, b));
-                        return double.IsNaN(result) ? 0 : Math.Sign(result);
-                    });
+                            if (skipUndefinedComparison)
+                            {
+                                if (a is TsVoid) return b is TsVoid ? 0 : 1;
+                                if (b is TsVoid) return -1;
+                            }
+                            var result = AsFloat64(Invoke(callback, a, b));
+                            return double.IsNaN(result) ? 0 : Math.Sign(result);
+                        });
+                    }
+                    catch (InvalidOperationException ex) when (arr.IsTemplateFrozen && ex.InnerException is TsThrownException thrown)
+                    {
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(thrown).Throw();
+                    }
                 }
                 else if (Array.TrueForAll(items, IsDefaultIntegerSortKey))
                     Array.Sort(items, static (a, b) =>
@@ -3106,6 +3181,7 @@ public sealed class Interpreter
 
     private static TsValue ReadElementValue(TsValue target, TsValue index) => target switch
     {
+        TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, TemplatePropertyKey(index)),
         TsArrayValue array => array.Value.Get(AsInt32(index)),
         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index),
         TsStringValue text => NativeString.Read(text, index),
@@ -3126,6 +3202,7 @@ public sealed class Interpreter
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, fieldName),
         TsObjectValue { Value.NativeDateTimestamp: not null } date => NativeDate.ReadProperty(date, fieldName),
         TsObjectValue objVal => objVal.Value.GetField(fieldName),
+        TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, fieldName),
         TsArrayValue arrVal when fieldName == "length" => TsValue.FromInt32(arrVal.Value.Count),
         TsMapValue mapVal => NativeMap.ReadProperty(mapVal, fieldName),
         TsSetValue setVal => NativeSet.ReadProperty(setVal, fieldName),

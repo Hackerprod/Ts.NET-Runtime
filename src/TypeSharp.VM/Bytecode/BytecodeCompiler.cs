@@ -443,7 +443,7 @@ public static class BytecodeCompiler
         // Pushes
         Opcode.LoadConst_I32 or Opcode.LoadConst_I64 or Opcode.LoadConst_U64 or
         Opcode.LoadConst_BigInt or Opcode.LoadConst_F32 or Opcode.LoadConst_F64 or
-        Opcode.LoadConst_Decimal or Opcode.LoadConst_String or Opcode.LoadConst_Regex or Opcode.LoadConst_Bool or
+        Opcode.LoadConst_Decimal or Opcode.LoadTemplateText or Opcode.LoadTemplateObject or Opcode.LoadConst_String or Opcode.LoadConst_Regex or Opcode.LoadConst_Bool or
         Opcode.LoadConst_Null or Opcode.LoadConst_Void or
         Opcode.LoadLocal or Opcode.LoadArg or Opcode.LoadThis or Opcode.LoadInvocationReceiver or
         Opcode.LoadField or Opcode.LoadGlobal or
@@ -497,8 +497,9 @@ public static class BytecodeCompiler
         Opcode.Dup => 1,
 
         // Call: -(argCount + 1) + 1 = -argCount
-        Opcode.Call or Opcode.CallVirt => -(instr.Operand1),
-        Opcode.CallDynamic => -(instr.Operand1),
+        Opcode.Call or Opcode.CallTemplateMethod or Opcode.CallVirt => -(instr.Operand1),
+        Opcode.CheckTemplateReceiver => 0,
+        Opcode.CallTemplateValue or Opcode.CallDynamic => -(instr.Operand1),
         Opcode.GCallMember => -2,
         Opcode.GReturn => -1,
         Opcode.CallDynamicArray => -1, // pop callee + args array, push result
@@ -564,6 +565,24 @@ public static class BytecodeCompiler
             case Opcode.LoadConst_F64:
                 writer.Write(Opcodes.LoadConstF64);
                 writer.WriteDouble(Convert.ToDouble(instr.OperandObject ?? 0.0));
+                break;
+            case Opcode.LoadTemplateText:
+            case Opcode.LoadTemplateObject:
+                writer.Write(instr.Opcode == Opcode.LoadTemplateObject ? Opcodes.LoadTemplateObject : Opcodes.LoadTemplateText);
+                writer.WriteInt32(instr.Operand0);
+                break;
+            case Opcode.CheckTemplateReceiver:
+                writer.Write(Opcodes.CheckTemplateReceiver);
+                writer.WriteInt32(instr.OperandObject == null ? -1 : instr.Operand0);
+                break;
+            case Opcode.CallTemplateMethod:
+                writer.Write(Opcodes.CallTemplateMethod);
+                writer.WriteInt32(instr.Operand0);
+                writer.WriteInt32(instr.Operand1);
+                break;
+            case Opcode.CallTemplateValue:
+                writer.Write(Opcodes.CallTemplateValue);
+                writer.WriteInt32(instr.Operand0);
                 break;
             case Opcode.LoadConst_String:
                 writer.Write(Opcodes.LoadConstString);
@@ -914,10 +933,12 @@ public static class BytecodeCompiler
                             throw new InvalidOperationException("Invalid ordinary object literal IR");
                         s = BytecodeModule.StringObjectLiteralOperand;
                     }
-                    if (instr.Opcode is Opcode.LoadConst_String or
+                    if (instr.Opcode is Opcode.LoadConst_String or Opcode.LoadTemplateObject or Opcode.LoadTemplateText or
                         Opcode.LoadConst_Regex or
                         Opcode.LoadConst_BigInt or
                         Opcode.Call or
+                        Opcode.CallTemplateMethod or
+                        Opcode.CheckTemplateReceiver or
                         Opcode.CallVirt or
                         Opcode.NewObject or
                         Opcode.LoadField or

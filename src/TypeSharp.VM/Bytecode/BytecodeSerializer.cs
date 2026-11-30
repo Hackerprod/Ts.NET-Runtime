@@ -1,3 +1,6 @@
+using System.Buffers.Binary;
+using TypeSharp.IR;
+
 namespace TypeSharp.VM.Bytecode;
 
 public static class BytecodeSerializer
@@ -12,6 +15,7 @@ public static class BytecodeSerializer
     private const int Uint8LengthOriginVersion = 8;
     private const int Uint8SlotOriginVersion = 9;
     private const int StringBoxVersion = 10;
+    private const int TemplateVersion = 11;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -30,6 +34,7 @@ public static class BytecodeSerializer
         bool writeStringSites = module.StringCallSites.Count != 0;
         // The extension changes only verified Call operands, not the function
         // or proof layout. Keep that layout version explicit inside the envelope.
+        if (extensions.Template) writer.Write(TemplateVersion);
         if (extensions.StringBox) writer.Write(StringBoxVersion);
         writer.Write(writeSlots ? Uint8SlotOriginVersion : writeLength ? Uint8LengthOriginVersion : writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
             extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
@@ -89,6 +94,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool template = version == TemplateVersion;
+        if (template) version = reader.ReadInt32();
         bool stringBox = version == StringBoxVersion;
         if (stringBox) version = reader.ReadInt32();
         if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion or Uint8LengthOriginVersion or Uint8SlotOriginVersion))
@@ -98,7 +105,7 @@ public static class BytecodeSerializer
         int functionCount = ReadCount(reader, "function");
         var functions = new BytecodeFunction[functionCount];
         for (int i = 0; i < functions.Length; i++)
-            functions[i] = ReadFunction(reader);
+            functions[i] = ReadFunction(reader, template);
 
         // Consume one frame without probing the next, including both sections for v6.
         MathHookSite[] sites = version >= NominalMathVersion ? ReadMathHookSites(reader, version >= NumberOriginVersion) : [];
@@ -120,6 +127,8 @@ public static class BytecodeSerializer
         else module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
         BytecodeVerifier.Verify(module);
         var extensions = BytecodeVerifier.GetExtensions(module);
+        if (template != extensions.Template)
+            throw new BytecodeVerificationException("Tagged template instructions require bytecode version 11");
         if (stringBox != extensions.StringBox)
             throw new BytecodeVerificationException("String box Call operands require bytecode version 10");
         if (version < ComputedRestVersion && extensions.ComputedRest)
@@ -441,7 +450,7 @@ public static class BytecodeSerializer
         }
     }
 
-    private static BytecodeFunction ReadFunction(BinaryReader reader)
+    private static BytecodeFunction ReadFunction(BinaryReader reader, bool template)
     {
         var name = reader.ReadString();
         int parameterCount = reader.ReadInt32();
@@ -450,7 +459,7 @@ public static class BytecodeSerializer
         bool isGenerator = reader.ReadBoolean();
         int restParameterIndex = reader.ReadInt32();
         var instructions = ReadArray(reader, "instruction", reader.ReadByte);
-        var strings = ReadArray(reader, "string", reader.ReadString);
+        var strings = ReadFunctionStrings(reader, instructions, template);
         var integers = ReadArray(reader, "integer", reader.ReadInt64);
         var doubles = ReadArray(reader, "double", reader.ReadDouble);
         int decimalCount = ReadCount(reader, "decimal");
@@ -460,6 +469,57 @@ public static class BytecodeSerializer
 
         return new BytecodeFunction(name, instructions, parameterCount, localCount, isAsync,
             strings, integers, doubles, decimals, operandStackCapacity: 0, isGenerator, restParameterIndex);
+    }
+
+    private static string[] ReadFunctionStrings(BinaryReader reader, byte[] instructions, bool template)
+    {
+        int count = ReadCount(reader, "string");
+        HashSet<int>? descriptors = null;
+        for (int at = 0; at < instructions.Length;)
+        {
+            byte opcode = instructions[at];
+            if (!OpcodeFormats.TryGet(opcode, out var format) || format.OperandBytes > instructions.Length - at - 1)
+            {
+                if (!template) break; // retain legacy verifier diagnostics and layout
+                throw new BytecodeVerificationException("Invalid stream instruction boundary");
+            }
+            if (opcode is >= Opcodes.LoadTemplateObject and <= Opcodes.CallTemplateMethod && !template)
+                throw new BytecodeVerificationException("Template instructions require bytecode version 11");
+            if (opcode is Opcodes.LoadTemplateObject or Opcodes.LoadTemplateText)
+            {
+                int index = BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(at + 1, 4));
+                if ((uint)index >= (uint)count) throw new BytecodeVerificationException("Invalid template descriptor index");
+                (descriptors ??= new()).Add(index);
+            }
+            at += format.OperandBytes + 1;
+        }
+
+        var strings = new string[count];
+        for (int i = 0; i < count; i++)
+        {
+            if (descriptors?.Contains(i) != true)
+            {
+                strings[i] = reader.ReadString();
+                continue;
+            }
+            int length = reader.Read7BitEncodedInt();
+            if (length is < 17 or > TemplateDescriptor.MaxEncodedLength)
+                throw new BytecodeVerificationException("Invalid encoded template descriptor length");
+            // BinaryWriter's string prefix counts bytes. This descriptor's
+            // verified alphabet is ASCII, so enforce the cap before allocating
+            // the string and consume exactly this frame without a UTF-8 copy.
+            strings[i] = string.Create(length, reader, static (span, stream) =>
+            {
+                for (int at = 0; at < span.Length; at++)
+                {
+                    byte c = stream.ReadByte();
+                    if (c is not (>= (byte)'0' and <= (byte)'9' or >= (byte)'a' and <= (byte)'f'))
+                        throw new BytecodeVerificationException("Invalid template descriptor ASCII");
+                    span[at] = (char)c;
+                }
+            });
+        }
+        return strings;
     }
 
     private static void WriteArray<T>(BinaryWriter writer, T[] values, Action<T> write)

@@ -224,8 +224,13 @@ internal static class NativeString
             throw Error("TypeError", "String.raw requires a non-nullish template");
         // Own data only. A class's typed getter dispatch does not implement
         // ordinary dynamic descriptor reads.
-        if (template is not TsObjectValue obj || !obj.Value.Fields.TryGetValue("raw", out var raw) ||
-            raw is TsNull or TsVoid)
+        TsValue? raw = template switch
+        {
+            TsArrayValue { Value.TemplateRaw: { } sibling } => sibling,
+            TsObjectValue obj when obj.Value.Fields.TryGetValue("raw", out var field) => field,
+            _ => null
+        };
+        if (raw is null or TsNull or TsVoid)
             throw Error("TypeError", "String.raw requires a non-nullish raw value");
 
         conversion.Charge(1);

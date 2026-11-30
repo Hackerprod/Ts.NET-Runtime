@@ -935,6 +935,7 @@ public sealed class Parser
             Check(TokenKind.TemplateLiteral))
         {
             var literal = Advance();
+            if (literal.Template is { } templateType) ValidatePlainTemplate(templateType);
             return new LiteralTypeSyntax(literal, new SourceRange(literal.Location, literal.Location));
         }
 
@@ -1847,6 +1848,7 @@ public sealed class Parser
 
     private ExpressionSyntax ParsePostfixContinuation(ExpressionSyntax expr)
     {
+        bool optionalChain = false;
         while (true)
         {
             var typeArguments = TryParseCallTypeArguments();
@@ -1875,6 +1877,7 @@ public sealed class Parser
             }
             else if (Check(TokenKind.QuestionDot))
             {
+                optionalChain = true;
                 Advance();
                 if (Check(TokenKind.OpenParen))
                 {
@@ -1898,6 +1901,18 @@ public sealed class Parser
                     expr = new MemberAccessExpressionSyntax(expr, member, true,
                         new SourceRange(expr.Range.Start, Peek(-1).Location));
                 }
+            }
+            else if (Check(TokenKind.TemplateLiteral))
+            {
+                var token = Advance();
+                var template = GetTemplate(token);
+                if (optionalChain)
+                    Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                        "Tagged template cannot follow an ungrouped optional chain", token.Location));
+                var range = new SourceRange(token.Location, template.End);
+                var args = new List<ExpressionSyntax> { new TemplateObjectSyntax(template.Segments, range) };
+                foreach (var tokens in template.Substitutions) args.Add(ParseTemplateSubstitution(tokens, tagged: true));
+                expr = new TaggedTemplateSyntax(expr, args, new SourceRange(expr.Range.Start, template.End));
             }
             else if (Check(TokenKind.OpenBracket))
             {
@@ -2000,6 +2015,14 @@ public sealed class Parser
         if (Check(TokenKind.TemplateLiteral))
         {
             return ParseTemplateLiteral(Advance());
+        }
+
+        if (Check(TokenKind.TemplateRegex))
+        {
+            var token = Advance();
+            var opaque = (TemplateRegex)token.Value!;
+            return new RegexLiteralExpressionSyntax(opaque.Pattern, opaque.Flags,
+                new SourceRange(token.Location, token.Location));
         }
 
         if (Check(TokenKind.Slash))
@@ -2357,71 +2380,56 @@ public sealed class Parser
     // Splits a template literal into text/`${expr}` segments and lowers it to
     // a string concatenation chain. Placeholder expressions are lexed and
     // parsed with the real pipeline, so any expression form works inside.
-    private ExpressionSyntax ParseTemplateLiteral(Token template)
+    private void ValidatePlainTemplate(TemplateToken template)
     {
-        string raw = template.Value as string ?? template.Text;
-        var range = new SourceRange(template.Location, template.Location);
+        foreach (var segment in template.Segments)
+            if (segment.Cooked is null)
+                Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                    "Invalid escape in untagged template literal", segment.Range.Start));
+    }
 
+    private static TemplateToken GetTemplate(Token token) => token.Template ??
+        new TemplateToken([new TemplateSegment(token.Text, token.Value as string ?? token.Text,
+            new SourceRange(token.Location, token.Location))], [], token.Location);
+
+    private ExpressionSyntax ParseTemplateSubstitution(System.Collections.Immutable.ImmutableArray<Token> tokens, bool tagged)
+    {
+        // The older ordinary interpolation path never diagnosed literal
+        // separator recovery. Preserve that contract while using real locations.
+        var parser = new Parser(tokens.ToList(), diagnoseLiteralSeparators: tagged,
+            enforcePostfixBangLineBoundary: true);
+        var expression = parser.ParseExpression();
+        if (!parser.IsAtEnd())
+            parser.Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                "Unexpected tokens in template substitution", parser.Peek().Location));
+        Diagnostics.AddRange(parser.Diagnostics);
+        return expression;
+    }
+
+    private ExpressionSyntax ParseTemplateLiteral(Token token)
+    {
+        var template = GetTemplate(token);
+        ValidatePlainTemplate(template);
+        var range = new SourceRange(token.Location, template.End);
         ExpressionSyntax? result = null;
-        void Append(ExpressionSyntax part)
+        void Append(ExpressionSyntax part) => result = result is null ? part :
+            new BinaryExpressionSyntax(result, new Token(TokenKind.Plus, "+", token.Location), part, range);
+
+        for (int i = 0; i < template.Segments.Length; i++)
         {
-            result = result == null
-                ? part
-                : new BinaryExpressionSyntax(result,
-                    new Token(TokenKind.Plus, "+", template.Location), part, range);
-        }
-
-        int position = 0;
-        while (position < raw.Length)
-        {
-            int search = position;
-            int placeholder = raw.IndexOf("${", search, StringComparison.Ordinal);
-            while (placeholder >= 0 && template.IsEscapedTemplateDollar(placeholder))
-            {
-                // Advance only the search, not the start of the cooked text segment.
-                search = placeholder + 1;
-                placeholder = raw.IndexOf("${", search, StringComparison.Ordinal);
-            }
-
-            if (placeholder < 0)
-            {
-                Append(TextPart(raw[position..]));
-                break;
-            }
-
-            if (placeholder > position)
-                Append(TextPart(raw[position..placeholder]));
-
-            int depth = 1;
-            int scan = placeholder + 2;
-            while (scan < raw.Length && depth > 0)
-            {
-                if (raw[scan] == '{') depth++;
-                else if (raw[scan] == '}') depth--;
-                if (depth > 0) scan++;
-            }
-
-            string inner = raw[(placeholder + 2)..scan];
-            var innerTokens = new Lexer(inner, template.Location.Source).Tokenize();
-            // The interpolation substring lexer does not retain original source offsets.
-            // Cooked escapes can create line breaks that are absent from the original source.
-            var innerParser = new Parser(innerTokens, diagnoseLiteralSeparators: false,
-                enforcePostfixBangLineBoundary: false);
-            var innerExpr = innerParser.ParseExpression();
-            Diagnostics.AddRange(innerParser.Diagnostics);
-            Append(new TemplatePartSyntax(innerExpr, range));
-
-            position = scan + 1;
+            var segment = template.Segments[i];
+            if (segment.Cooked is { Length: > 0 } text)
+                Append(TextPart(text, segment.Range));
+            if (i < template.Substitutions.Length)
+                Append(new TemplatePartSyntax(ParseTemplateSubstitution(template.Substitutions[i], tagged: false), range));
         }
 
         if (result is TemplatePartSyntax standalone)
             standalone.IsStandalone = true;
+        return result ?? TextPart("", range);
 
-        return result ?? TextPart("");
-
-        ExpressionSyntax TextPart(string text) =>
-            new LiteralExpressionSyntax(
-                new Token(TokenKind.StringLiteral, text, template.Location, text), range);
+        static ExpressionSyntax TextPart(string text, SourceRange range) =>
+            new LiteralExpressionSyntax(new Token(TokenKind.StringLiteral, text, range.Start, text) { IsTemplateText = true }, range);
     }
 
     private ExpressionSyntax? TryParseGenericArrowFunction()

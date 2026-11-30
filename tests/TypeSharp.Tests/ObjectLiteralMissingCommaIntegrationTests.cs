@@ -63,7 +63,7 @@ public sealed class ObjectLiteralMissingCommaIntegrationTests(ITestOutputHelper 
         new("deep-assignment-target", "({ outer: [{ x: a y: b }] } = { outer: [{ x: 1, y: 2 }] })",
             Expression(EQ(64, Obj(P("outer", 39, ArrayOf(Pair(49, 52, 54, 57, "a", "b")))), Obj(P("outer", 68, ArrayOf(Pair(78, 81, 84, 87, "1", "2")))))), 103, null, false),
         new("interpolation", "let values = `${({ x: 1 y: 2 })}`",
-            Local(Template(49, Pair(3, 6, 8, 11, "1", "2"))), 78, null, false),
+            Local(Template(49, Pair(55, 58, 60, 63, "1", "2"))), 78, null, false),
     ];
 
     [Fact]
@@ -233,9 +233,16 @@ public sealed class ObjectLiteralMissingCommaIntegrationTests(ITestOutputHelper 
         Assert.Single(lex.Tokens.Where(t => t.Kind == TokenKind.TemplateLiteral));
         var part = Assert.IsType<TemplatePartSyntax>(node);
         Assert.Equal(Coordinates(token), Snapshot(part.Range.Start));
-        var innerTokens = new Lexer(inner, lex.Path).Tokenize();
+        // The replacement template scanner preserves physical source locations.
+        // Mask the prefix except line breaks, then independently lex the exact
+        // interpolation substring at its original byte/line/column anchor.
+        int innerStart = offset + 3;
+        Assert.Equal(inner, lex.ExpectedSource.Substring(innerStart, inner.Length));
+        var aligned = new string(lex.ExpectedSource.Take(innerStart)
+            .Select(c => c == '\n' ? '\n' : ' ').ToArray()) + inner;
+        var innerTokens = new Lexer(aligned, lex.Path).Tokenize();
         Assert.DoesNotContain(innerTokens, t => t.Kind == TokenKind.Error);
-        expression(part.Expression, new Lexed(lex.Path, inner, innerTokens));
+        expression(part.Expression, new Lexed(lex.Path, lex.ExpectedSource, innerTokens));
     };
 
     private static Check I(int offset, string name) => (node, lex) =>

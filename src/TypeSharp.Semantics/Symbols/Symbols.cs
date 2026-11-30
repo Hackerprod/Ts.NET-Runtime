@@ -117,6 +117,7 @@ public sealed class PropertySymbol : Symbol
 
 public sealed class MethodSymbol : Symbol
 {
+    internal bool HasManagedBody { get; set; }
     public override SymbolKind Kind => SymbolKind.Method;
     public List<TypeSystem.TsTypeParameter> TypeParameters { get; } = new();
     public List<ParameterSymbol> Parameters { get; } = new();
@@ -138,6 +139,7 @@ public sealed class MethodSymbol : Symbol
 
 public sealed class FunctionSymbol : Symbol
 {
+    internal TypeSystem.TsType? TaggedReceiverType { get; set; }
     public override SymbolKind Kind => SymbolKind.Function;
     public List<TypeSystem.TsTypeParameter> TypeParameters { get; } = new();
     public List<ParameterSymbol> Parameters { get; } = new();

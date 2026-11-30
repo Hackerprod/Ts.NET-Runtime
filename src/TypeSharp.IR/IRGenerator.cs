@@ -1494,6 +1494,10 @@ public sealed partial class IRGenerator
     {
         switch (expr)
         {
+            case BoundTemplateObject template:
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadTemplateObject, 0, 0,
+                    TemplateDescriptor.Encode(template.Segments)));
+                break;
             case BoundLiteralExpression lit:
                 GenerateLiteral(lit);
                 break;
@@ -1801,7 +1805,12 @@ public sealed partial class IRGenerator
                 }
                 break;
             case TsPrimitiveType { Name: "string" }:
-                _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, lit.Value?.ToString() ?? ""));
+                string text = lit.Value?.ToString() ?? "";
+                if (lit.IsTemplateText && TemplateDescriptor.HasUnpairedSurrogate(text))
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadTemplateText, 0, 0,
+                        TemplateDescriptor.Encode([("", text)])));
+                else
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, text));
                 break;
             case TsPrimitiveType { Name: "bool" }:
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_Bool, Convert.ToBoolean(lit.Value) ? 1 : 0));
@@ -2280,8 +2289,64 @@ public sealed partial class IRGenerator
             _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_I32, 1));
     }
 
+    private void GenerateTaggedCall(BoundCallExpression call)
+    {
+        if (call.Callee is BoundMemberAccessExpression
+            {
+                IsNullConditional: false,
+                Member: MethodSymbol { IsStatic: false, HasManagedBody: true, DeclaringClassName: { } owner } method
+            } access)
+        {
+            string target = $"{owner}::{method.RuntimeName ?? method.Name}";
+            GenerateExpression(access.Object);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.CheckTemplateReceiver, 0, 0, target));
+            foreach (var argument in call.Arguments) GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.CallTemplateMethod, 0, call.Arguments.Count + 1, target));
+            return;
+        }
+
+        switch (call.Callee)
+        {
+            case BoundMemberAccessExpression
+            {
+                IsNullConditional: false,
+                Member: FieldSymbol { IsStatic: false } or PropertySymbol { IsStatic: false }
+            } member:
+            {
+                int slot = _tempCounter++;
+                GenerateExpression(member.Object);
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.CheckTemplateReceiver));
+                EmitStoreLocal(slot);
+                GenerateMemberAccess(member, slot);
+                break;
+            }
+            case BoundIndexExpression { IsNullConditional: false } index:
+            {
+                // Computing the key expression is part of resolving the tag
+                // reference, before either the nullish failure or substitutions.
+                int receiver = _tempCounter++, key = _tempCounter++;
+                GenerateExpression(index.Object); EmitStoreLocal(receiver);
+                GenerateExpression(index.Index); EmitStoreLocal(key);
+                EmitLoadLocal(receiver);
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.CheckTemplateReceiver));
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.Pop));
+                GenerateIndex(index, receiver, key);
+                break;
+            }
+            default: GenerateExpression(call.Callee); break;
+        }
+        foreach (var argument in call.Arguments) GenerateExpression(argument);
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.CallTemplateValue, call.Arguments.Count));
+    }
+
     private void GenerateCall(BoundCallExpression call)
     {
+        if (call.IsTagged)
+        {
+            GenerateTaggedCall(call);
+            return;
+        }
+
         if (call.Callee is BoundMemberAccessExpression member &&
             (IsNativeMapMember(member) || (IsErasedMapReceiver(member.Object.Type) &&
                 IsMapSelector(member.Member.Name))))

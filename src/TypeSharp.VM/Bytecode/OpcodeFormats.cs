@@ -172,6 +172,11 @@ public static class Opcodes
     public const byte NormalizeObjectRestKey  = 0xC7;
     public const byte LoadObjectRestKey       = 0xC8;
     public const byte ObjectRestComputed      = 0xC9;
+    public const byte LoadTemplateObject      = 0xCA;
+    public const byte CheckTemplateReceiver   = 0xCB;
+    public const byte CallTemplateValue       = 0xCC;
+    public const byte LoadTemplateText        = 0xCD;
+    public const byte CallTemplateMethod      = 0xCE;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -410,6 +415,11 @@ public static class OpcodeFormats
         Reg(Opcodes.NormalizeObjectRestKey);
         Reg(Opcodes.LoadObjectRestKey);
         Reg(Opcodes.ObjectRestComputed, OperandKind.Int32);
+        Reg(Opcodes.LoadTemplateObject, OperandKind.Int32);
+        Reg(Opcodes.CheckTemplateReceiver, OperandKind.Int32);
+        Reg(Opcodes.CallTemplateValue, OperandKind.Int32);
+        Reg(Opcodes.LoadTemplateText, OperandKind.Int32);
+        Reg(Opcodes.CallTemplateMethod, OperandKind.Int32x2);
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD
         Reg(0xAF);                       // CALL_DYNAMIC_ARRAY

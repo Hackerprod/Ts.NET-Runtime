@@ -269,13 +269,13 @@ public static partial class BytecodeVerifier
             Opcodes.LoadConstF32 or Opcodes.LoadConstF64 or Opcodes.LoadConstI32 or Opcodes.LoadConstI64 or
             Opcodes.LoadConstNull or Opcodes.LoadConstRegex or Opcodes.LoadConstString or Opcodes.LoadConstU64 or
             Opcodes.LoadConstVoid or Opcodes.LoadFunc or Opcodes.LoadGlobal or Opcodes.LoadInvocationReceiver or
-            Opcodes.LoadLocal or Opcodes.LoadThis or Opcodes.NewMap => (0, 1),
+            Opcodes.LoadLocal or Opcodes.LoadThis or Opcodes.NewMap or Opcodes.LoadTemplateText or Opcodes.LoadTemplateObject => (0, 1),
             Opcodes.ArraySliceFrom or Opcodes.Await or Opcodes.ConvF32F64 or Opcodes.ConvF32I32 or
             Opcodes.ConvF64F32 or Opcodes.ConvF64I32 or Opcodes.ConvF64U64 or Opcodes.ConvI32F32 or
             Opcodes.ConvI32F64 or Opcodes.ConvI32I64 or Opcodes.ConvI32U64 or Opcodes.ConvI64I32 or
             Opcodes.ConvI64U64 or Opcodes.ConvU64F64 or Opcodes.ConvU64I32 or Opcodes.ConvU64I64 or
             Opcodes.DeleteField or Opcodes.EnumerateKeys or Opcodes.HasFieldLiteral or Opcodes.IterableValues or
-            Opcodes.LoadField or Opcodes.NegDecimal or Opcodes.NegF32 or Opcodes.NegF64 or
+            Opcodes.LoadField or Opcodes.CheckTemplateReceiver or Opcodes.NegDecimal or Opcodes.NegF32 or Opcodes.NegF64 or
             Opcodes.NegI32 or Opcodes.NegI64 or Opcodes.NewGenerator or Opcodes.NotBool or
             Opcodes.NotI32 or Opcodes.NotI64 or Opcodes.NotU64 or Opcodes.TypeOf => (1, 0),
             Opcodes.AddDecimal or Opcodes.AddF32 or Opcodes.AddF64 or Opcodes.AddI32 or
@@ -309,10 +309,10 @@ public static partial class BytecodeVerifier
             Opcodes.StoreElement => (3, -3),
             Opcodes.GCallMember or Opcodes.LoadObjectRestKey => (3, -2),
             Opcodes.NormalizeObjectRestKey => (2, -1),
-            Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.MakeClosure or
+            Opcodes.Call or Opcodes.CallTemplateMethod or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.MakeClosure or
             Opcodes.NewObject => (ins.B, 1 - ins.B),
             Opcodes.NewArray => (ins.A, 1 - ins.A),
-            Opcodes.CallDynamic or Opcodes.ObjectRest or Opcodes.ObjectRestComputed => (SaturatingPlusOne(ins.A), -ins.A),
+            Opcodes.CallTemplateValue or Opcodes.CallDynamic or Opcodes.ObjectRest or Opcodes.ObjectRestComputed => (SaturatingPlusOne(ins.A), -ins.A),
             Opcodes.Branch or Opcodes.EnterTry or Opcodes.LeaveTry or Opcodes.Nop or
             Opcodes.ReturnVoid => (0, 0),
             _ => throw new BytecodeVerificationException(

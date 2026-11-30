@@ -216,7 +216,7 @@ public static partial class BytecodeVerifier
                 Fail(function, "GStart requires a synchronous generator at offset zero");
             if (opcode is >= Opcodes.GBlock and <= Opcodes.GEndFinally && !structured)
                 Fail(function, "generator region instruction without GStart");
-            needsScopedStackCheck |= opcode == Opcodes.GCallMember || IsComputedRestOpcode(opcode);
+            needsScopedStackCheck |= opcode == Opcodes.GCallMember || IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode);
             ValidateOperands(function, opcode, code, ip, branches);
             ip += format.OperandBytes;
             boundaries.Add(ip);
@@ -235,11 +235,12 @@ public static partial class BytecodeVerifier
 
     // Called only after full verification; step by actual instruction width,
     // never look for magic bytes inside an operand.
-    internal static (bool Generator, bool ComputedRest, bool StringBox) GetExtensions(BytecodeModule module)
+    internal static (bool Generator, bool ComputedRest, bool StringBox, bool Template) GetExtensions(BytecodeModule module)
     {
         bool generator = false;
         bool computedRest = false;
         bool stringBox = false;
+        bool template = false;
         foreach (var function in module.Functions)
         {
             var code = function.Instructions;
@@ -248,12 +249,16 @@ public static partial class BytecodeVerifier
                 byte op = code[offset];
                 generator |= op is >= Opcodes.GStart and <= Opcodes.GCallMember;
                 computedRest |= IsComputedRestOpcode(op);
+                template |= IsTemplateOpcode(op);
                 if (!stringBox && op == Opcodes.Call)
                     stringBox = IsStringBoxOperand(function.StringConstants[ReadInt32(code, offset + 1)]);
             }
         }
-        return (generator, computedRest, stringBox);
+        return (generator, computedRest, stringBox, template);
     }
+
+    private static bool IsTemplateOpcode(byte opcode) =>
+        opcode is >= Opcodes.LoadTemplateObject and <= Opcodes.CallTemplateMethod;
 
     private static bool IsStringBoxOperand(string s) => s is StringValueOperand.IsBox or StringValueOperand.ConstructBox;
 
@@ -278,6 +283,35 @@ public static partial class BytecodeVerifier
                 if (first < 0 || first >= function.ParameterCount) Fail(function, $"argument index {first} is out of range");
                 break;
             }
+            case Opcodes.LoadTemplateText:
+            case Opcodes.LoadTemplateObject:
+            {
+                int index = ReadInt32(code, offset);
+                if ((uint)index >= (uint)function.StringConstants.Length ||
+                    !TemplateDescriptor.TryInspect(function.StringConstants[index], out var shape) ||
+                    opcode == Opcodes.LoadTemplateText && (shape.Slots != 1 ||
+                        !function.StringConstants[index].AsSpan(8, 9).SequenceEqual("000000001")))
+                    Fail(function, "invalid template object descriptor");
+                break;
+            }
+            case Opcodes.CallTemplateMethod:
+            case Opcodes.CheckTemplateReceiver:
+            {
+                int selector = ReadInt32(code, offset);
+                if (opcode == Opcodes.CheckTemplateReceiver && selector == -1) break;
+                if ((uint)selector >= (uint)function.StringConstants.Length ||
+                    !function.StringConstants[selector].Contains("::", StringComparison.Ordinal) ||
+                    function.StringConstants[selector].EndsWith("::.ctor", StringComparison.Ordinal))
+                    Fail(function, "invalid declared template method target");
+                if (opcode == Opcodes.CallTemplateMethod &&
+                    ReadInt32(code, offset + 4) is < 2 or > (TemplateDescriptor.MaxSlots + 1))
+                    Fail(function, "invalid declared template method argument count");
+                break;
+            }
+            case Opcodes.CallTemplateValue:
+                if (ReadInt32(code, offset) is < 1 or > TemplateDescriptor.MaxSlots)
+                    Fail(function, "invalid tagged argument count");
+                break;
             case Opcodes.LoadConstString:
             case Opcodes.LoadConstBigInt:
             case Opcodes.LoadField:

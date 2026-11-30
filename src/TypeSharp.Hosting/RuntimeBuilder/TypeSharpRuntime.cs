@@ -312,7 +312,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             if (mod.Bytecode.FunctionIndex.ContainsKey(functionName))
             {
                 var linkedName = ResolveLinkedEntryPoint(generation, mod, functionName);
-                var linkedModule = CreateLinkedModule(generation, _callReservedNames, _valueReservedNames);
+                var linkedModule = GetInstalledLinkedModule(generation);
                 var context = _interpreter.CreateContext(generation.ModuleGlobals);
                 try
                 {
@@ -342,7 +342,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         }
 
         var linkedName = ResolveLinkedEntryPoint(lease.Generation, module, functionName);
-        var linkedModule = CreateLinkedModule(lease.Generation, _callReservedNames, _valueReservedNames);
+        var linkedModule = GetInstalledLinkedModule(lease.Generation);
         var context = _interpreter.CreateContext(lease.Generation.ModuleGlobals);
         try
         {
@@ -394,6 +394,19 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
     private static readonly ConditionalWeakTable<RuntimeGeneration, Uint8LengthGenerationIdentity>
         Uint8SlotGenerationIdentities = new();
+
+    // Tagged generations install one immutable execution image. Explicit links
+    // still make new images, and non-tagged generations retain legacy behavior.
+    private readonly ConditionalWeakTable<RuntimeGeneration, BytecodeModule> _linkedTemplateImages = new();
+
+    internal BytecodeModule GetInstalledLinkedModule(RuntimeGeneration generation)
+    {
+        if (_linkedTemplateImages.TryGetValue(generation, out var installed)) return installed;
+        var linked = CreateLinkedModule(generation, _callReservedNames, _valueReservedNames);
+        return BytecodeVerifier.GetExtensions(linked).Template
+            ? _linkedTemplateImages.GetValue(generation, _ => linked)
+            : linked;
+    }
 
     internal static BytecodeModule CreateLinkedModule(
         RuntimeGeneration generation,
@@ -701,18 +714,24 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     $"Unknown opcode 0x{opcode:X2} at offset {ip} while linking function '{functionName}'");
             }
 
-            if (opcode is Opcodes.Call or Opcodes.LoadFunc or Opcodes.MakeClosure)
+            if (opcode is Opcodes.Call or Opcodes.LoadFunc or Opcodes.MakeClosure or Opcodes.CheckTemplateReceiver or Opcodes.CallTemplateMethod)
             {
                 // El índice de cadena es el PRIMER Int32 del operando;
                 // el segundo Int32 (nº de args / nº de capturas) no se toca.
                 var index = BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(ip + 1));
+                if (opcode == Opcodes.CheckTemplateReceiver && index == -1)
+                {
+                    ip += OpcodeFormats.InstructionSize(opcode);
+                    continue;
+                }
                 var name = stringConstants[index];
                 var reserved = opcode == Opcodes.Call ? callReservedNames : valueReservedNames;
                 bool reservedStringLoad = opcode == Opcodes.LoadFunc && name == BytecodeModule.NativeStringValueOperand;
                 // Do not launder a misplaced allocation operand into an executable
                 // target through private-name rewriting; the verifier rejects it.
                 if (name != BytecodeModule.StringObjectLiteralOperand &&
-                    renameMap.TryGetValue(name, out var renamed) && !reserved.Contains(name) && !reservedStringLoad)
+                    renameMap.TryGetValue(name, out var renamed) &&
+                    (opcode is Opcodes.CallTemplateMethod or Opcodes.CheckTemplateReceiver || !reserved.Contains(name)) && !reservedStringLoad)
                 {
                     patches.Add((ip + 1, index, renamed));
                 }

@@ -148,7 +148,7 @@ public enum TokenKind
     PipePipeEquals,
     QuestionQuestionEquals,
 
-    // `template ${…} literal` — Value holds the cooked inner text.
+    // Public Value remains the legacy flat cooked projection.
     TemplateLiteral,
 
     // Special
@@ -158,6 +158,9 @@ public enum TokenKind
     Comment,
     Whitespace,
     Nop,
+
+    // Append new members to preserve public TokenKind values.
+    TemplateRegex,
 }
 
 public sealed class Token
@@ -171,27 +174,16 @@ public sealed class Token
     internal bool HasPrecedingLineTerminator { get; set; }
     // Exact source trivia for the literal parser only. Manual tokens default to none.
     internal int LeadingPlainSpaces { get; set; }
-
-    // Sorted UTF-16 offsets in the cooked text, present only for lexer-escaped dollars.
-    private readonly int[]? _escapedTemplateDollarOffsets;
+    internal bool IsTemplateText { get; init; }
+    internal TemplateToken? Template { get; init; }
 
     public Token(TokenKind kind, string text, SourceLocation location, object? value = null)
-        : this(kind, text, location, value, null)
-    {
-    }
-
-    internal Token(TokenKind kind, string text, SourceLocation location, object? value,
-        int[]? escapedTemplateDollarOffsets)
     {
         Kind = kind;
         Text = text;
         Location = location;
         Value = value;
-        _escapedTemplateDollarOffsets = escapedTemplateDollarOffsets;
     }
-
-    internal bool IsEscapedTemplateDollar(int offset) =>
-        _escapedTemplateDollarOffsets is { } offsets && Array.BinarySearch(offsets, offset) >= 0;
 
     public override string ToString() => $"{Kind}: {Text}";
 }

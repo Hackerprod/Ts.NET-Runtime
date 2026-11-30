@@ -364,8 +364,30 @@ MIT
 
 Use an ordinary call, e.g. `String.raw({ raw: ["A", "B"] }, "X")` returns
 `"AXB"`. The same canonical function can be saved and called without a
-receiver. Tagged-template syntax such as ``String.raw`...``` is not supported;
-it does not call the function. This does not affect ordinary template strings.
+receiver. It also accepts the frozen cooked array received by a managed tag
+in a later ordinary call.
+
+### Tagged templates
+
+``String.raw`A${value}B```, an alias of the authentic raw function, a managed
+function/closure, and a declared instance dot method are supported. Substitutions
+are passed unchanged. For a declared instance method, capture the receiver
+before evaluating the substitutions. Grouping a member does not detach it;
+an ungrouped optional chain cannot be a tag.
+
+Cooked and raw are separate, frozen dense arrays; invalid escapes are present
+`undefined` only in cooked. Site identity is local to the runtime and the
+installed bytecode image. Identical source text is not a shared identity.
+The tagged bytecode descriptor preserves UTF-16 code units across TSBC and
+is limited to 65,536 segments and 1,048,576 combined raw/cooked units. Frozen
+arrays can escape the image, so the runtime conservatively retains their
+logical memory charge across context resets and generation changes.
+
+Computed class-prototype selectors, accessor-valued tag receivers, generic
+dynamic `this`, general property descriptors and introspection, and generic
+object string coercion are not added by tagged-template support.
+
+### Native raw data model
 
 The intrinsic reads represented array-like data, not an iterator. It supports
 own data fields, arrays (including holes), Uint8Array elements, and UTF-16
