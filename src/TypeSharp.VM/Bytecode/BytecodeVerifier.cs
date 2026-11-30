@@ -327,6 +327,8 @@ public static partial class BytecodeVerifier
 
     private static bool IsStringBoxOperand(string s) => s is StringValueOperand.IsBox or StringValueOperand.ConstructBox;
 
+    private static bool IsPrivateDateOperand(string s) => s == DateMemberOperand.Construct || DateMemberOperand.Arity(s) != 0;
+
     private static bool IsComputedRestOpcode(byte op) =>
         op is >= Opcodes.NormalizeObjectRestKey and <= Opcodes.ObjectRestComputed;
 
@@ -366,7 +368,8 @@ public static partial class BytecodeVerifier
                 if (opcode == Opcodes.CheckTemplateReceiver && selector == -1) break;
                 if ((uint)selector >= (uint)function.StringConstants.Length ||
                     !function.StringConstants[selector].Contains("::", StringComparison.Ordinal) ||
-                    function.StringConstants[selector].EndsWith("::.ctor", StringComparison.Ordinal))
+                    function.StringConstants[selector].EndsWith("::.ctor", StringComparison.Ordinal) ||
+                    IsPrivateDateOperand(function.StringConstants[selector]))
                     Fail(function, "invalid declared template method target");
                 if (opcode == Opcodes.CallTemplateMethod &&
                     ReadInt32(code, offset + 4) is < 2 or > (TemplateDescriptor.MaxSlots + 1))
@@ -405,6 +408,14 @@ public static partial class BytecodeVerifier
                     (opcode != Opcodes.Call ||
                         ReadInt32(code, offset + 4) != (function.StringConstants[first] == StringValueOperand.IsBox ? 1 : 2)))
                     Fail(function, "native String box operand requires a fixed-arity CALL");
+                if (function.StringConstants[first] == DateMemberOperand.Construct &&
+                    opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.LoadFunc or Opcodes.MakeClosure))
+                    Fail(function, "native Date allocation operand requires NEW_OBJECT");
+                int dateArity = DateMemberOperand.Arity(function.StringConstants[first]);
+                if (dateArity != 0 &&
+                    opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&
+                    (opcode != Opcodes.Call || ReadInt32(code, offset + 4) != dateArity))
+                    Fail(function, "native Date member operand requires a fixed-arity CALL");
                 if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)
                     && function.StringConstants[first] == BytecodeModule.NativeStringValueOperand)
                     Fail(function, "native String value operand requires LOAD_FUNC");

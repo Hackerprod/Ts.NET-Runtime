@@ -16,6 +16,22 @@ internal static class StringValueOperand
     internal const string ObjectLiteral = "<ordinary object literal>";
 }
 
+// Date-only operands for the existing NEW_OBJECT and CALL opcodes.
+// These spellings are outside the source class/member identifier grammar.
+internal static class DateMemberOperand
+{
+    internal const string Construct = "Date::<construct-proven-builtin>";
+    internal const string Select = "Date::<is-mutator-member>";
+    internal const string Invoke = "Date::<invoke-mutator-member-reference>";
+
+    internal static int Arity(string name) => name switch
+    {
+        Select => 2,
+        Invoke => 3,
+        _ => 0,
+    };
+}
+
 public enum Opcode
 {
     // Arithmetic

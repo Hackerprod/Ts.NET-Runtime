@@ -17,15 +17,15 @@ public sealed class JsonStringifyNativeDateTests(ITestOutputHelper output)
     {
         Row[] rows =
         [
-            new("epoch-root", "new Date(0)", [("Date", 1)],
+            new("epoch-root", "new Date(0)", [("Date::<construct-proven-builtin>", 1)],
                 "{\"__timestampMs\":0}", "\"1970-01-01T00:00:00.000Z\""),
-            new("fractional-second-nested", "{ at: new Date(1234) }", [("Object", 0), ("Date", 1)],
+            new("fractional-second-nested", "{ at: new Date(1234) }", [("Object", 0), ("Date::<construct-proven-builtin>", 1)],
                 "{\"at\":{\"__timestampMs\":1234}}", "{\"at\":\"1970-01-01T00:00:01.234Z\"}"),
             new("impostor", "{ __timestampMs: 0 }", [("Object", 0)],
                 "{\"__timestampMs\":0}", "{\"__timestampMs\":0}"),
-            new("c316-invalid-leak", "new Date(\"not-a-date\")", [("Date", 1)],
+            new("c316-invalid-leak", "new Date(\"not-a-date\")", [("Date::<construct-proven-builtin>", 1)],
                 "{\"__timestampMs\":null}", "null"),
-            new("c316-expanded-year-leak", "new Date(253402300800000)", [("Date", 1)],
+            new("c316-expanded-year-leak", "new Date(253402300800000)", [("Date::<construct-proven-builtin>", 1)],
                 "{\"__timestampMs\":253402300800000}", "\"+010000-01-01T00:00:00.000Z\""),
         ];
 

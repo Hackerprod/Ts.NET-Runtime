@@ -19,23 +19,23 @@ public sealed class DateConstructorArrayDateLeafTests
             new("d-native-leaf-scope-probe",
                 """function main(): any { const original: Date=new Date(1234); const wrapped: Date=new Date([original]); return [wrapped.getTime(),new Date([[original]]).valueOf()]; }""",
                 [1000d, 1000d],
-                ["Date/1", "Date/1", "Date::getTime/1", "Date/1", "Date::valueOf/1"]),
+                ["Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::valueOf/1"]),
             new("leaf-negative-floor-and-direct-copies",
                 """function main(): any { const a: Date = new Date(-1); const b: Date = new Date(-1001); return [new Date([a]).getTime(),new Date([[b]]).valueOf(),new Date(a).getTime(),new Date(b).valueOf()]; }""",
                 [-1000d, -2000d, -1d, -1001d],
-                ["Date/1", "Date/1", "Date/1", "Date::getTime/1", "Date/1", "Date::valueOf/1", "Date/1", "Date::getTime/1", "Date/1", "Date::valueOf/1"]),
+                ["Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::valueOf/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::valueOf/1"]),
             new("leaf-whole-seconds-and-positive-zero",
                 """function main(): any { return [new Date([new Date(-1000)]).getTime(),new Date([[new Date(999)]]).valueOf(),new Date([new Date(2000)]).getTime()]; }""",
                 [-1000d, 0d, 2000d],
-                ["Date/1", "Date/1", "Date::getTime/1", "Date/1", "Date/1", "Date::valueOf/1", "Date/1", "Date/1", "Date::getTime/1"]),
+                ["Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::valueOf/1", "Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1"]),
             new("leaf-invalid-and-impostor-controls",
                 """function main(): any { const bad: Date = new Date("not a date"); const fake = {__timestampMs:1234.5}; return [new Date([bad]).getTime(),new Date([[bad]]).valueOf(),new Date(bad).getTime(),new Date([fake]).getTime(),new Date(fake).getTime()]; }""",
                 [double.NaN, double.NaN, double.NaN, double.NaN, double.NaN],
-                ["Date/1", "Date/1", "Date::getTime/1", "Date/1", "Date::valueOf/1", "Date/1", "Date::getTime/1", "Date/1", "Date::getTime/1", "Date/1", "Date::getTime/1"]),
+                ["Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::valueOf/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1"]),
             new("leaf-component-and-nested-numeric-year-controls",
                 """function main(): any { const d: Date = new Date(2); return [new Date(1970,0,d).getTime(),new Date(1970,0,[d]).getTime(),new Date([[2024]]).getTime()]; }""",
                 [86400000d, double.NaN, 1704067200000d],
-                ["Date/1", "Date/3", "Date::getTime/1", "Date/3", "Date::getTime/1", "Date/1", "Date::getTime/1"]),
+                ["Date::<construct-proven-builtin>/1", "Date::<construct-proven-builtin>/3", "Date::getTime/1", "Date::<construct-proven-builtin>/3", "Date::getTime/1", "Date::<construct-proven-builtin>/1", "Date::getTime/1"]),
         ];
 
         foreach (var row in rows)
@@ -51,7 +51,7 @@ public sealed class DateConstructorArrayDateLeafTests
             var ir = new IRGenerator().Generate(bound);
             var entry = Assert.Single(ir.Functions, f => f.Name == "main" && f.Parameters.Count == 0);
             var dateRoutes = entry.Blocks.SelectMany(block => block.Instructions)
-                .Where(i => i.Opcode == Opcode.NewObject && i.OperandObject is "Date" ||
+                .Where(i => i.Opcode == Opcode.NewObject && i.OperandObject is "Date::<construct-proven-builtin>" ||
                     i.Opcode == Opcode.Call && i.OperandObject is string target && target.StartsWith("Date::", StringComparison.Ordinal))
                 .Select(i => $"{i.OperandObject}/{i.Operand1}").ToArray();
             Assert.Equal(row.DateRoutes, dateRoutes);

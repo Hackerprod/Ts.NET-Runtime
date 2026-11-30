@@ -29,7 +29,7 @@ public sealed class DateConstructorTwoDigitYearTests(ITestOutputHelper output)
         var main = Assert.Single(ir.Functions, function => function.Name == "main");
         var instructions = main.Blocks.SelectMany(block => block.Instructions).ToArray();
         var constructor = Assert.Single(instructions, instruction => instruction.Opcode == Opcode.NewObject);
-        Assert.Equal("Date", Assert.IsType<string>(constructor.OperandObject));
+        Assert.Equal("Date::<construct-proven-builtin>", Assert.IsType<string>(constructor.OperandObject));
         Assert.Equal(constructorArity, constructor.Operand1);
         var call = Assert.Single(instructions, instruction => instruction.Opcode == Opcode.Call);
         Assert.Equal("Date::getTime", Assert.IsType<string>(call.OperandObject));
@@ -44,7 +44,7 @@ public sealed class DateConstructorTwoDigitYearTests(ITestOutputHelper output)
 
         var actualText = actual.ToString("R", CultureInfo.InvariantCulture);
         var expectedText = expected.ToString("R", CultureInfo.InvariantCulture);
-        output.WriteLine($"C120 row={row}; arguments={arguments}; parser/binder=0/0; NewObject Date count=1 argc={constructorArity}; Call Date::getTime count=1 argc=1; dynamic/virtual=0; tag=TsFloat64Value; finite=true; actual={actualText}; expected={expectedText}");
+        output.WriteLine($"C120 row={row}; arguments={arguments}; parser/binder=0/0; NewObject proved Date count=1 argc={constructorArity}; Call Date::getTime count=1 argc=1; dynamic/virtual=0; tag=TsFloat64Value; finite=true; actual={actualText}; expected={expectedText}");
         Assert.True(expected == actual, $"C120_DATE_COMPONENT_YEAR_MISMATCH row={row}; actual={actualText}; expected={expectedText}");
     }
 }

@@ -224,6 +224,14 @@ interface Date {
     getUTCMinutes(): number;
     getUTCSeconds(): number;
     getUTCMilliseconds(): number;
+    setTime(time: number): number;
+    setUTCFullYear(year: number, month?: number, date?: number): number;
+    setUTCMonth(month: number, date?: number): number;
+    setUTCDate(date: number): number;
+    setUTCHours(hour: number, min?: number, sec?: number, ms?: number): number;
+    setUTCMinutes(min: number, sec?: number, ms?: number): number;
+    setUTCSeconds(sec: number, ms?: number): number;
+    setUTCMilliseconds(ms: number): number;
 }
 interface DateConstructor {
     new (): Date;

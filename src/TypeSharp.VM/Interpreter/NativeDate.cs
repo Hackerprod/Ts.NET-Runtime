@@ -19,12 +19,37 @@ internal static class NativeDate
     // The same descriptors back the existing qualified builtin entries, native
     // property reads and callable-value dispatch. Reference identity, not a
     // TypeName or a function spelling, identifies a read intrinsic.
-    internal sealed class Method(string selector, Func<TsValue, TsValue> implementation)
+    internal enum Mutation { Time = -1, Year, Month, Date, Hours, Minutes, Seconds, Milliseconds }
+
+    internal sealed class Method
     {
-        internal string Selector { get; } = selector;
-        internal TsFunctionValue Reference { get; } = new("Date::" + selector);
+        private readonly Func<TsValue, TsValue>? _read;
+        private readonly Mutation _mutation;
+        private readonly int _arity;
+
+        internal Method(string selector, Func<TsValue, TsValue> implementation)
+            : this(selector, "Date::" + selector) => _read = implementation;
+
+        internal Method(string selector, Mutation mutation, int arity)
+            : this(selector, $"Date::<mutator:{selector}>")
+        {
+            _mutation = mutation;
+            _arity = arity;
+        }
+
+        private Method(string selector, string qualifiedName)
+        {
+            Selector = selector;
+            Reference = new(qualifiedName);
+        }
+
+        internal string Selector { get; }
+        internal TsFunctionValue Reference { get; }
         internal string QualifiedName => Reference.FunctionName;
-        internal TsValue Invoke(TsValue receiver) => implementation(receiver);
+        internal bool IsMutator => _arity != 0;
+        internal TsValue Invoke(TsValue receiver) => _read!(receiver);
+        internal TsValue Invoke(ExecutionContext context, TsValue receiver, ReadOnlySpan<TsValue> args, InvokeOwnMethod invoke) =>
+            IsMutator ? Mutate(context, receiver, args, invoke, _mutation, _arity) : Invoke(receiver);
     }
 
     internal static readonly Method GetTimeMethod = new("getTime", Timestamp);
@@ -44,6 +69,14 @@ internal static class NativeDate
         GetTimeMethod, ValueOfMethod, ToIsoStringMethod, GetUtcYearMethod, GetUtcMonthMethod,
         GetUtcDateMethod, GetUtcDayMethod, GetUtcHoursMethod, GetUtcMinutesMethod,
         GetUtcSecondsMethod, GetUtcMillisecondsMethod,
+        new("setTime", Mutation.Time, 1),
+        new("setUTCFullYear", Mutation.Year, 3),
+        new("setUTCMonth", Mutation.Month, 2),
+        new("setUTCDate", Mutation.Date, 1),
+        new("setUTCHours", Mutation.Hours, 4),
+        new("setUTCMinutes", Mutation.Minutes, 3),
+        new("setUTCSeconds", Mutation.Seconds, 2),
+        new("setUTCMilliseconds", Mutation.Milliseconds, 1),
     ];
 
     private static readonly Dictionary<string, Method> ByQualifiedName =
@@ -53,13 +86,25 @@ internal static class NativeDate
 
     internal static TsValue ReadProperty(TsObjectValue date, string selector) =>
         date.Value.Fields.TryGetValue(selector, out var slot) ? slot
-        : BySelector.TryGetValue(selector, out var method) ? method.Reference
+        : BySelector.TryGetValue(selector, out var method) &&
+            (!method.IsMutator || date.Value.NativeDateMutationEligible) ? method.Reference
         : TsValue.Void;
+
+    internal static bool IsMutatorMember(TsValue receiver, TsValue key) =>
+        receiver is TsObjectValue { Value: { NativeDateTimestamp: not null, NativeDateMutationEligible: true } } date &&
+        key is TsStringValue text &&
+        (BySelector.TryGetValue(text.Value, out var method) && method.IsMutator ||
+            date.Value.Fields.TryGetValue(text.Value, out var own) &&
+            GetIntrinsicMethod(own) is { IsMutator: true });
+
+    internal static TsObject RequireMutatorReceiver(TsValue receiver) =>
+        receiver is TsObjectValue { Value: { NativeDateTimestamp: not null, NativeDateMutationEligible: true } target }
+            ? target : throw ScriptError("TypeError", "Receiver is not an eligible Date");
 
     internal static bool TryGetOwnMethod(TsValue receiver, string qualifiedName, out TsValue slot)
     {
         if (receiver is TsObjectValue { Value.NativeDateTimestamp: not null } date &&
-            ByQualifiedName.TryGetValue(qualifiedName, out var method) &&
+            ByQualifiedName.TryGetValue(qualifiedName, out var method) && !method.IsMutator &&
             date.Value.Fields.TryGetValue(method.Selector, out var own))
         {
             slot = own;
@@ -77,7 +122,8 @@ internal static class NativeDate
     internal static TsFunctionValue RequireOwnCallable(TsValue slot) =>
         slot as TsFunctionValue ?? throw ScriptError("TypeError", "Date member is not callable");
 
-    internal static TsObjectValue Construct(ExecutionContext context, ReadOnlySpan<TsValue> args, InvokeOwnMethod invoke)
+    internal static TsObjectValue Construct(ExecutionContext context, ReadOnlySpan<TsValue> args, InvokeOwnMethod invoke,
+        bool mutationEligible)
     {
         double timestamp = args.Length switch
         {
@@ -85,7 +131,7 @@ internal static class NativeDate
             1 => FromSingle(context, args[0], invoke),
             _ => FromComponents(context, args, invoke),
         };
-        return new TsObjectValue(context.Heap.AllocateNativeDate(TimeClip(timestamp)));
+        return new TsObjectValue(context.Heap.AllocateNativeDate(TimeClip(timestamp), mutationEligible));
     }
 
     internal static bool TryGetTimestamp(TsValue value, out double timestamp)
@@ -147,6 +193,109 @@ internal static class NativeDate
             return double.NaN;
         var clipped = Math.Truncate(value);
         return clipped == 0d ? 0d : clipped;
+    }
+
+    private static TsValue Mutate(ExecutionContext context, TsValue receiver, ReadOnlySpan<TsValue> args,
+        InvokeOwnMethod invoke, Mutation mutation, int arity)
+    {
+        // Sample the branded slot once. Argument expressions have already run;
+        // recursive writes from coercion hooks must not become the outer seed.
+        TsObject target = RequireMutatorReceiver(receiver);
+        double seed = target.NativeDateTimestamp!.Value;
+        if (mutation == Mutation.Time)
+        {
+            double input = ConvertArgument(context, args.IsEmpty ? TsValue.Void : args[0], component: true, invoke);
+            double clipped = TimeClip(input);
+            target.WriteNativeDateTimestamp(clipped);
+            return TsValue.FromFloat64(clipped);
+        }
+
+        Span<double> supplied = stackalloc double[4];
+        int count = Math.Min(arity, args.Length);
+        for (int i = 0; i < Math.Max(count, 1); ++i)
+            supplied[i] = Math.Truncate(ConvertArgument(context,
+                i < count ? args[i] : TsValue.Void, component: true, invoke));
+
+        if (double.IsNaN(seed))
+        {
+            // No outer write: an earlier hook may have repaired the live slot.
+            if (mutation != Mutation.Year) return TsValue.FromFloat64(double.NaN);
+            seed = 0;
+        }
+
+        long whole = (long)seed;
+        long day = Math.DivRem(whole, DayMilliseconds, out long timeWithinDay);
+        if (timeWithinDay < 0)
+        {
+            day--;
+            timeWithinDay += DayMilliseconds;
+        }
+        var utc = Decompose(whole);
+        Span<double> parts =
+        [
+            utc.Year, utc.Month - 1, utc.Date, utc.Hours, utc.Minutes, utc.Seconds, utc.Milliseconds,
+        ];
+        supplied[..Math.Max(count, 1)].CopyTo(parts[(int)mutation..]);
+
+        double result = mutation <= Mutation.Date
+            ? MakeDate(MakeSetterDay(parts[0], parts[1], parts[2]), timeWithinDay)
+            : MakeDate(day, MakeSetterTime(parts[3], parts[4], parts[5], parts[6]));
+        double stamp = TimeClip(result);
+        target.WriteNativeDateTimestamp(stamp);
+        return TsValue.FromFloat64(stamp);
+    }
+
+    // Keep each operation in binary64, in specified order, without fused or
+    // exact-integer accumulation. Constructors retain their own civil pipeline.
+    private static double MakeSetterTime(double hour, double minute, double second, double ms)
+    {
+        double h = hour * 3_600_000d;
+        double m = minute * 60_000d;
+        double s = second * 1_000d;
+        double hm = h + m;
+        return (hm + s) + ms;
+    }
+
+    private static double MakeDate(double day, double time)
+    {
+        double atMidnight = day * DayMilliseconds;
+        return atMidnight + time;
+    }
+
+    private static double MakeSetterDay(double year, double month, double date)
+    {
+        if (!double.IsFinite(year) || !double.IsFinite(month) || !double.IsFinite(date))
+            return double.NaN;
+
+        var quotient = FloorDiv(new BigInteger(month), 12, out int monthIndex);
+        double balancedYear = year + RoundIntegerToEven(quotient);
+        if (balancedYear is < -271821 or > 275760)
+            return double.NaN;
+
+        var first = DaysFromCivil(new BigInteger(balancedYear), monthIndex + 1);
+        const int DayClip = (int)(ClipLimit / DayMilliseconds);
+        // April -271821 is the single month whose first day is below the
+        // limit but which contains valid times. Admit its civil seed only.
+        if ((first < -DayClip || first > DayClip) && first != -100_000_019)
+            return double.NaN;
+        double withDate = (int)first + date;
+        return withDate - 1d;
+    }
+
+    private static double RoundIntegerToEven(BigInteger integer)
+    {
+        var magnitude = BigInteger.Abs(integer);
+        int shift = (int)magnitude.GetBitLength() - 53;
+        if (shift <= 0) return (double)(long)integer;
+
+        var kept = magnitude >> shift;
+        var remainder = magnitude - (kept << shift);
+        var midpoint = BigInteger.One << (shift - 1);
+        if (remainder > midpoint || (remainder == midpoint && !kept.IsEven))
+            kept++;
+        // Kept is at most 2^53 and is exactly representable, even on a carry.
+        double result = Math.ScaleB((double)(long)kept, shift);
+        return integer.Sign < 0 ? -result : result;
     }
 
     private static double FromSingle(ExecutionContext context, TsValue value, InvokeOwnMethod invoke)

@@ -431,7 +431,17 @@ public sealed class TsObject
     }
     // Native Date brand and timestamp, independent of script-visible Fields.
     // Null means unbranded; a present NaN is a branded invalid Date.
-    internal double? NativeDateTimestamp { get; }
+    internal double? NativeDateTimestamp { get; private set; }
+    // Legacy "Date" allocations are ambiguous (including a user class with
+    // that name). Only proven builtin construction admits the new setters.
+    internal bool NativeDateMutationEligible { get; }
+
+    internal void WriteNativeDateTimestamp(double timestamp)
+    {
+        if (!NativeDateMutationEligible || !NativeDateTimestamp.HasValue)
+            throw new InvalidOperationException("Only a genuine Date has a timestamp slot");
+        NativeDateTimestamp = timestamp;
+    }
     // Only the native allocation path sets this retained backing and context.
     internal TsStringValue? NativeStringBacking { get; }
     internal object? NativeStringContext { get; }
@@ -441,7 +451,11 @@ public sealed class TsObject
         NativeStringContext = context;
     }
 
-    internal TsObject(double timestamp) : this("Date") => NativeDateTimestamp = timestamp;
+    internal TsObject(double timestamp, bool mutationEligible) : this("Date")
+    {
+        NativeDateTimestamp = timestamp;
+        NativeDateMutationEligible = mutationEligible;
+    }
 
     public TsObject(string typeName, int generationId = 0)
     {
@@ -1206,11 +1220,11 @@ public sealed class TsHeap
         return new TsObject(backing, context);
     }
 
-    internal TsObject AllocateNativeDate(double timestamp)
+    internal TsObject AllocateNativeDate(double timestamp, bool mutationEligible)
     {
         Interlocked.Add(ref _logicalBytes, 128);
         Interlocked.Increment(ref _objectsCreated);
-        return new TsObject(timestamp);
+        return new TsObject(timestamp, mutationEligible);
     }
 
     public TsObject AllocateObject(string typeName, int id)

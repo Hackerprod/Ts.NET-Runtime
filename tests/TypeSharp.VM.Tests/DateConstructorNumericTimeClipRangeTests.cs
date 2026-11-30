@@ -112,7 +112,7 @@ public sealed class DateConstructorNumericTimeClipRangeTests
         var instructions = ir.Functions.Single(f => f.Name == "main").Blocks.SelectMany(b => b.Instructions).ToArray();
         var constructors = instructions.Where(i => i.Opcode == Opcode.NewObject).ToArray();
         var call = instructions.Single(i => i.Opcode is Opcode.Call or Opcode.CallVirt or Opcode.CallDynamic or Opcode.CallDynamicArray);
-        if (constructors.Length != row.ConstructorCount || constructors.Any(i => i.OperandObject is not "Date" || i.Operand1 != row.Arity)
+        if (constructors.Length != row.ConstructorCount || constructors.Any(i => i.OperandObject is not "Date::<construct-proven-builtin>" || i.Operand1 != row.Arity)
             || call.Opcode != Opcode.Call || call.OperandObject is not string target || target != row.Target || call.Operand1 != 1)
             throw new InvalidOperationException($"{row.Id} unexpected constructor/native call");
         var bytecode = BytecodeCompiler.Compile(ir);
@@ -145,7 +145,7 @@ public sealed class DateConstructorNumericTimeClipRangeTests
         var ir = new IRGenerator().Generate(bound);
         var instructions = ir.Functions.Single(f => f.Name == "main").Blocks.SelectMany(b => b.Instructions).ToArray();
         var ctor = Assert.Single(instructions, i => i.Opcode == Opcode.NewObject);
-        Assert.Equal("Date", Assert.IsType<string>(ctor.OperandObject));
+        Assert.Equal("Date::<construct-proven-builtin>", Assert.IsType<string>(ctor.OperandObject));
         Assert.Equal(1, ctor.Operand1);
         var call = Assert.Single(instructions, i => i.Opcode == Opcode.Call);
         Assert.Equal("Date::getTime", Assert.IsType<string>(call.OperandObject));

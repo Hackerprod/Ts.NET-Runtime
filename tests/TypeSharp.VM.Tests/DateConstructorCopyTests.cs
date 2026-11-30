@@ -59,7 +59,7 @@ public sealed class DateConstructorCopyTests(ITestOutputHelper output)
         Assert.Equal(count, calls.Length);
         Assert.All(constructors, i =>
         {
-            Assert.Equal("Date", Assert.IsType<string>(i.OperandObject));
+            Assert.Equal("Date::<construct-proven-builtin>", Assert.IsType<string>(i.OperandObject));
             Assert.Equal(constructorArity, i.Operand1);
         });
         Assert.All(calls, i =>
@@ -67,7 +67,7 @@ public sealed class DateConstructorCopyTests(ITestOutputHelper output)
             Assert.Equal("Date::getTime", Assert.IsType<string>(i.OperandObject));
             Assert.Equal(1, i.Operand1);
         });
-        output.WriteLine($"row={row}; parser/binder=0/0; NewObject Date count={constructors.Length} argc={constructorArity}; Call Date::getTime count={calls.Length} argc=1");
+        output.WriteLine($"row={row}; parser/binder=0/0; NewObject proved Date count={constructors.Length} argc={constructorArity}; Call Date::getTime count={calls.Length} argc=1");
 
         var bytecode = BytecodeCompiler.Compile(ir);
         return new TypeSharp.VM.Interpreter.Interpreter().Execute(bytecode, "main", []);

@@ -209,6 +209,7 @@ public sealed class BoundMemberAccessExpression : BoundNode
     internal object? ManagedMethodDefinition { get; init; }
     internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     internal bool IsNativeStringFactory { get; init; }
+    internal bool IsNativeDateMutator { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }
     public Symbol Member { get; }
@@ -429,6 +430,7 @@ public sealed class BoundConditionalExpression : BoundNode
 public sealed class BoundNewExpression : BoundNode
 {
     internal bool IsNativeStringBox { get; init; }
+    internal bool IsProvenBuiltinDate { get; init; }
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
     internal ClassSymbol? TaggedDeclaredAllocation { get; init; }
     internal BoundClassDeclaration? Uint8LengthDeclaration { get; set; }

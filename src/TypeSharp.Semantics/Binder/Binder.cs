@@ -19,6 +19,8 @@ public sealed class Binder
     private ClassSymbol? _builtinArrayNamespace;
     private FunctionSymbol? _builtinNumberConversion;
     private FunctionSymbol? _builtinStringConversion;
+    private ClassSymbol? _builtinDateClass;
+    private readonly HashSet<TsMethod> _builtinDateMutators = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, TsClassType> _classTypes = new();
     // Classes for which a circular-inheritance diagnostic was already reported,
     // by object IDENTITY (TsType.Equals is by name: a default-comparer HashSet
@@ -288,8 +290,31 @@ public sealed class Binder
         dateGlobal.Methods["getUTCMinutes"] = new TsMethod("getUTCMinutes", TsType.Number, new List<TsParameter>());
         dateGlobal.Methods["getUTCSeconds"] = new TsMethod("getUTCSeconds", TsType.Number, new List<TsParameter>());
         dateGlobal.Methods["getUTCMilliseconds"] = new TsMethod("getUTCMilliseconds", TsType.Number, new List<TsParameter>());
+        dateGlobal.Methods["setTime"] = new TsMethod("setTime", TsType.Number,
+            [RequiredNumber("time")]);
+        dateGlobal.Methods["setUTCFullYear"] = new TsMethod("setUTCFullYear", TsType.Number,
+            [RequiredNumber("year"), OptionalPosition("month"), OptionalPosition("date")]);
+        dateGlobal.Methods["setUTCMonth"] = new TsMethod("setUTCMonth", TsType.Number,
+            [RequiredNumber("month"), OptionalPosition("date")]);
+        dateGlobal.Methods["setUTCDate"] = new TsMethod("setUTCDate", TsType.Number,
+            [RequiredNumber("date")]);
+        dateGlobal.Methods["setUTCHours"] = new TsMethod("setUTCHours", TsType.Number,
+            [RequiredNumber("hour"), OptionalPosition("min"), OptionalPosition("sec"), OptionalPosition("ms")]);
+        dateGlobal.Methods["setUTCMinutes"] = new TsMethod("setUTCMinutes", TsType.Number,
+            [RequiredNumber("min"), OptionalPosition("sec"), OptionalPosition("ms")]);
+        dateGlobal.Methods["setUTCSeconds"] = new TsMethod("setUTCSeconds", TsType.Number,
+            [RequiredNumber("sec"), OptionalPosition("ms")]);
+        dateGlobal.Methods["setUTCMilliseconds"] = new TsMethod("setUTCMilliseconds", TsType.Number,
+            [RequiredNumber("ms")]);
+        // These declarations, not a possibly shared same-name type shell,
+        // identify a bound native mutator.
+        foreach (string name in new[] { "setTime", "setUTCFullYear", "setUTCMonth", "setUTCDate",
+            "setUTCHours", "setUTCMinutes", "setUTCSeconds", "setUTCMilliseconds" })
+            _builtinDateMutators.Add(dateGlobal.Methods[name]);
         _classTypes["Date"] = dateGlobal;
-        _symbolTable.Define(new ClassSymbol("Date", dateGlobal, default));
+        var dateConstructor = new ClassSymbol("Date", dateGlobal, default);
+        _builtinDateClass = dateConstructor;
+        _symbolTable.Define(dateConstructor);
 
         var jsonGlobal = new TsClassType("JSON");
         jsonGlobal.Methods["stringify"] = new TsMethod("stringify", TsType.String, new List<TsParameter>());
@@ -4408,6 +4433,7 @@ public sealed class Binder
         Symbol? memberSym = null;
         object? managedMethod = null;
         TypedDotDeclaration? typedDot = null;
+        bool nativeDateMutator = false;
 
         var objType = taggedReceiver && !member.IsNullConditional &&
             obj is BoundCallExpression
@@ -4456,11 +4482,13 @@ public sealed class Binder
                     };
                 }
                 else if (current.Methods.TryGetValue(member.MemberName, out var method) &&
-                         (method.IsStatic == isStaticAccess || isStaticAccess && IsBuiltinStaticNamespace(current.Name)))
+                         (method.IsStatic == isStaticAccess || isStaticAccess && IsBuiltinStaticNamespace(current.Name)
+                             && !_builtinDateMutators.Contains(method)))
                 {
                     if (method.IsPrivateName && _currentClassType?.Name != current.Name)
                         _diagnostics.Error($"Private method '{member.MemberName}' is not accessible here", member.Range.Start);
                     memberSym = CreateMethodSymbol(method, current.Name, member.Range, genericMap);
+                    nativeDateMutator = !isStaticAccess && _builtinDateMutators.Contains(method);
                     if (!isStaticAccess && !member.IsNullConditional && !method.IsStatic && !method.IsPrivateName &&
                         method.HasManagedBody && method.TypeParameters.Count == 0 && current.TypeParameters.Count == 0 &&
                         genericMap.Count == 0 && ReferenceEquals(current, objType))
@@ -4605,6 +4633,7 @@ public sealed class Binder
         return new BoundMemberAccessExpression(obj, memberSym, member.IsNullConditional, resultType)
         {
             NativeNumberOrigin = numberOrigin,
+            IsNativeDateMutator = nativeDateMutator,
             ManagedMethodDefinition = managedMethod,
             TypedDotDeclaration = typedDot
         };
@@ -5177,7 +5206,10 @@ public sealed class Binder
         {
             MathDeclaredAllocation = mathAllocation,
             TaggedDeclaredAllocation = mathAllocation,
-            IsNativeStringBox = nativeString
+            IsNativeStringBox = nativeString,
+            IsProvenBuiltinDate = type is TsClassType { Name: "Date" } &&
+                newExpr.Type is NamedTypeSyntax { Name: "Date", TypeArguments.Count: 0 } &&
+                _builtinDateClass != null && ReferenceEquals(_symbolTable.Lookup("Date"), _builtinDateClass)
         };
         if (ordinaryClassBranch && type is TsClassType localType && newExpr.Type is NamedTypeSyntax nominal &&
             IsUint8LengthLocalClass(nominal, localType))

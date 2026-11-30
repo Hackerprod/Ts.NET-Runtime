@@ -2640,7 +2640,7 @@ public sealed partial class IRGenerator
     }
 
     private void GenerateCallCore(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null,
-        bool testedBox = false)
+        bool testedBox = false, bool testedDate = false)
     {
         if (!testedBox && GetStringBoxCallReceiver(call.Callee) is { } boxed)
         {
@@ -2648,6 +2648,12 @@ public sealed partial class IRGenerator
                 GenerateStringBoxCall(call, boxed, receiverSlot, keySlot);
             else
                 GenerateErasedStringBoxCall(call, boxed, receiverSlot, keySlot);
+            return;
+        }
+
+        if (!testedDate && GetDateMutatorReceiver(call.Callee) is { } date)
+        {
+            GenerateDateMutatorCall(call, date, receiverSlot, keySlot);
             return;
         }
 
@@ -2719,6 +2725,18 @@ public sealed partial class IRGenerator
         }
         if (call.Callee is BoundMemberAccessExpression memberAccess)
         {
+            if (memberAccess.IsNativeDateMutator)
+            {
+                // A nongenuine receiver reaching a statically typed native
+                // site still takes ordinary member resolution, never an
+                // intrinsic or a receiver-first Date::setX name by spelling.
+                GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
+                foreach (var argument in call.Arguments)
+                    GenerateExpression(argument);
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1, memberAccess.Member.Name));
+                return;
+            }
+
             if (memberAccess.Member is MethodSymbol { DeclaringClassName: null } structuralMethod)
             {
                 GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
@@ -2993,6 +3011,124 @@ public sealed partial class IRGenerator
             (type is TsUnionType union &&
                 union.Types.Any(t => t is TsPrimitiveType { Name: "string" }) &&
                 union.Types.All(t => t is TsNullType or TsUndefinedType or TsPrimitiveType { Name: "string" }));
+    }
+
+    private static bool IsNativeDateReceiver(TsType type)
+    {
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        return type is TsClassType { Name: "Date" } ||
+            (type is TsUnionType union &&
+                union.Types.Count(t => t is not (TsNullType or TsUndefinedType)) == 1 &&
+                union.Types.Any(t => t is TsClassType { Name: "Date" }));
+    }
+
+    private static bool IsErasedDateReceiver(TsType type) => IsErasedMapReceiver(type) || type is TsTypeParameter;
+
+    private static BoundNode? GetDateMutatorReceiver(BoundNode callee) => callee switch
+    {
+        BoundMemberAccessExpression member
+            when member.IsNativeDateMutator || IsErasedDateReceiver(member.Object.Type) => member.Object,
+        BoundIndexExpression { IsMapStorage: false } index
+            when IsNativeDateReceiver(index.Object.Type) || IsErasedDateReceiver(index.Object.Type) => index.Object,
+        _ => null,
+    };
+
+    private void GenerateDateMutatorCall(BoundCallExpression call, BoundNode receiver, int? receiverSlot, int? keySlot)
+    {
+        int capture = receiverSlot ?? _tempCounter++;
+        if (receiverSlot is null)
+        {
+            GenerateExpression(receiver);
+            EmitStoreLocal(capture);
+        }
+
+        var function = _currentFunction!;
+        var end = function.CreateBlock();
+        bool optionalReceiver = call.Callee is BoundMemberAccessExpression { IsNullConditional: true } or
+            BoundIndexExpression { IsNullConditional: true };
+        if (optionalReceiver && call.Callee is BoundMemberAccessExpression { IsNativeDateMutator: true })
+        {
+            var skip = function.CreateBlock();
+            var live = function.CreateBlock();
+            EmitLoadLocal(capture);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.NullCheck));
+            EmitBranchTrue(skip.Id);
+            EmitBranch(live.Id);
+            _currentBlock = skip;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+            EmitBranch(end.Id);
+            _currentBlock = live;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+        }
+
+        string? field = null;
+        if (call.Callee is BoundIndexExpression index)
+        {
+            if (keySlot is null)
+            {
+                keySlot = _tempCounter++;
+                if (optionalReceiver)
+                {
+                    // Guard only key evaluation here. The ordinary fallback
+                    // retains all of its previous optional-call behavior.
+                    var skipKey = function.CreateBlock();
+                    var evalKey = function.CreateBlock();
+                    var keyReady = function.CreateBlock();
+                    EmitLoadLocal(capture);
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.NullCheck));
+                    EmitBranchTrue(skipKey.Id);
+                    EmitBranch(evalKey.Id);
+                    _currentBlock = skipKey;
+                    _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+                    _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+                    EmitStoreLocal(keySlot.Value);
+                    EmitBranch(keyReady.Id);
+                    _currentBlock = evalKey;
+                    _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+                    GenerateExpression(index.Index);
+                    EmitStoreLocal(keySlot.Value);
+                    EmitBranch(keyReady.Id);
+                    _currentBlock = keyReady;
+                }
+                else
+                {
+                    GenerateExpression(index.Index);
+                    EmitStoreLocal(keySlot.Value);
+                }
+            }
+        }
+        else
+            field = GetRuntimeFieldName(((BoundMemberAccessExpression)call.Callee).Member);
+
+        // An unrelated key only qualifies if it holds a canonical mutator
+        // value now. The legacy path does not consult this selected value.
+        EmitLoadLocal(capture);
+        if (keySlot is int key) EmitLoadLocal(key);
+        else _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, field!));
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 2, DateMemberOperand.Select));
+        var selected = function.CreateBlock();
+        var ordinary = function.CreateBlock();
+        EmitBranchTrue(selected.Id);
+        EmitBranch(ordinary.Id);
+
+        _currentBlock = selected;
+        EmitLoadLocal(capture);
+        EmitLoadLocal(capture);
+        if (keySlot is int selectedKey)
+        {
+            EmitLoadLocal(selectedKey);
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadElement));
+        }
+        else
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, field!));
+        GenerateSelectedMemberInvocation(call, DateMemberOperand.Invoke);
+        EmitBranch(end.Id);
+
+        _currentBlock = ordinary;
+        GenerateCallCore(call, capture, keySlot, testedBox: true, testedDate: true);
+        EmitBranch(end.Id);
+        _currentBlock = end;
     }
 
     private static bool IsStringBoxReceiver(TsType type)
@@ -3446,7 +3582,8 @@ public sealed partial class IRGenerator
         for (int i = 0; i < newExpr.Arguments.Count; i++)
             GenerateExpression(newExpr.Arguments[i]);
 
-        var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count, className);
+        var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count,
+            newExpr.IsProvenBuiltinDate ? DateMemberOperand.Construct : className);
         _currentBlock!.Instructions.Add(op);
         if (newExpr.TaggedDeclaredAllocation != null && !_taggedAllocations.TryAdd(newExpr, op))
             _taggedAllocations[newExpr] = null; // ambiguous producer
@@ -3699,10 +3836,11 @@ public sealed partial class IRGenerator
         // del método; arreglar ese caso es otro ciclo.
         bool nativeMapMember = IsNativeMapMember(member);
         bool nativeSetMember = IsNativeSetMember(member);
+        bool nativeDateMutator = member.IsNativeDateMutator;
         bool nativeStringMember = member.Member is MethodSymbol { DeclaringClassName: "String" } &&
             (IsStringReceiver(member.Object.Type) || IsStringBoxReceiver(member.Object.Type));
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
-            && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember)
+            && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMutator)
         {
             var load = new Instruction(Opcode.LoadFunc, 0, 0,
                 $"{methodSym.DeclaringClassName}::{methodSym.RuntimeName ?? methodSym.Name}");
@@ -3749,7 +3887,7 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember && !nativeMapMember)
+        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMutator)
             return;
 
         if (member.IsNullConditional)

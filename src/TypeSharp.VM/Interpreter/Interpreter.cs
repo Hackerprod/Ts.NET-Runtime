@@ -1,3 +1,4 @@
+using DateMemberOperand = TypeSharp.IR.DateMemberOperand;
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Numerics;
@@ -1699,6 +1700,22 @@ public sealed partial class Interpreter
                     {
                         frame.Push(ExecuteMapMemberOperation(calleeName, argCount, module, ctx, frame));
                     }
+                    else if (calleeName == DateMemberOperand.Select)
+                    {
+                        var key = frame.Pop();
+                        frame.Push(new TsBoolValue(NativeDate.IsMutatorMember(frame.Pop(), key)));
+                    }
+                    else if (calleeName == DateMemberOperand.Invoke)
+                    {
+                        var positional = ToArgumentArray(frame.Pop());
+                        var selected = frame.Pop();
+                        var receiver = frame.Pop();
+                        // This adapter never re-reads the property. A managed
+                        // own callable receives the actual invocation receiver,
+                        // not a prepended argument or a detached legacy frame.
+                        NativeDate.RequireMutatorReceiver(receiver);
+                        frame.Push(InvokeCallable(NativeDate.RequireOwnCallable(selected), positional, module, ctx, frame, receiver));
+                    }
                     else if (calleeName == NativeString.IsBox)
                     {
                         frame.Push(new TsBoolValue(IsLiveStringBox(frame.Pop(), ctx)));
@@ -1744,7 +1761,7 @@ public sealed partial class Interpreter
                             || (calleeName == NativeSet.InvokeMemberReference && receiver is TsGeneratorValue g
                                 && g.Frame?.Function.IsAsync != true && TryGeneratorReference(callable, out _))
                             || (calleeName == NativeSet.InvokeMemberReference &&
-                                NativeDate.GetIntrinsicMethod(callable) is not null)
+                                NativeDate.GetIntrinsicMethod(callable) is { IsMutator: false })
                             ? receiver : null;
                         frame.Push(InvokeCallable(callable, positional, module, ctx, frame, invocationReceiver,
                             generatorMemberReference: calleeName == NativeSet.InvokeMemberReference));
@@ -2113,7 +2130,7 @@ public sealed partial class Interpreter
                         break;
                     }
 
-                    if (typeName == "Date")
+                    if (typeName is "Date" or DateMemberOperand.Construct)
                     {
                         // Argument expressions have already run. Date consumes
                         // at most seven inputs; discard the rest from the stack.
@@ -2123,7 +2140,8 @@ public sealed partial class Interpreter
                         var args = new TsValue[used];
                         for (int i = used - 1; i >= 0; --i)
                             args[i] = frame.Pop();
-                        frame.Push(NativeDate.Construct(ctx, args, DateOwnCall(module, ctx, frame)));
+                        frame.Push(NativeDate.Construct(ctx, args, DateOwnCall(module, ctx, frame),
+                            mutationEligible: typeName == DateMemberOperand.Construct));
                         break;
                     }
 
@@ -4707,7 +4725,9 @@ public sealed partial class Interpreter
             return NativeRegex.TestWithReceiver(invocationReceiver, args, RegexOwnCall(module, ctx, caller));
 
         if (NativeDate.GetIntrinsicMethod(fnValue) is { } dateMethod)
-            return dateMethod.Invoke(invocationReceiver ?? TsValue.Void);
+            return dateMethod.IsMutator
+                ? dateMethod.Invoke(ctx, invocationReceiver ?? TsValue.Void, args, DateOwnCall(module, ctx, caller))
+                : dateMethod.Invoke(invocationReceiver ?? TsValue.Void);
 
         if (NativeString.IsBackingReference(fnValue))
             return NativeString.BackingWithReceiver(invocationReceiver);
