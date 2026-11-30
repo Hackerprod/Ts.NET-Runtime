@@ -327,7 +327,7 @@ public static partial class BytecodeVerifier
 
     private static bool IsStringBoxOperand(string s) => s is StringValueOperand.IsBox or StringValueOperand.ConstructBox;
 
-    private static bool IsPrivateDateOperand(string s) => s == DateMemberOperand.Construct || DateMemberOperand.Arity(s) != 0;
+    private static bool IsPrivateDateOperand(string s) => s == DateMemberOperand.Construct || DateMemberOperand.Arity(s) != 0 || DateMemberOperand.LateSelector(s) != null;
 
     private static bool IsComputedRestOpcode(byte op) =>
         op is >= Opcodes.NormalizeObjectRestKey and <= Opcodes.ObjectRestComputed;
@@ -411,6 +411,10 @@ public static partial class BytecodeVerifier
                 if (function.StringConstants[first] == DateMemberOperand.Construct &&
                     opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.LoadFunc or Opcodes.MakeClosure))
                     Fail(function, "native Date allocation operand requires NEW_OBJECT");
+                if (DateMemberOperand.LateSelector(function.StringConstants[first]) != null &&
+                    opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&
+                    (opcode != Opcodes.CallVirt || ReadInt32(code, offset + 4) < 1))
+                    Fail(function, "native Date late reader operand requires receiver-bearing CALL_VIRT");
                 int dateArity = DateMemberOperand.Arity(function.StringConstants[first]);
                 if (dateArity != 0 &&
                     opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&

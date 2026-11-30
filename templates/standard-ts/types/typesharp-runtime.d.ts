@@ -224,6 +224,15 @@ interface Date {
     getUTCMinutes(): number;
     getUTCSeconds(): number;
     getUTCMilliseconds(): number;
+    getFullYear(): number;
+    getMonth(): number;
+    getDate(): number;
+    getDay(): number;
+    getHours(): number;
+    getMinutes(): number;
+    getSeconds(): number;
+    getMilliseconds(): number;
+    getTimezoneOffset(): number;
     setTime(time: number): number;
     setUTCFullYear(year: number, month?: number, date?: number): number;
     setUTCMonth(month: number, date?: number): number;

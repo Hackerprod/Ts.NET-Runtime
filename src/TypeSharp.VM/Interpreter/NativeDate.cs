@@ -12,7 +12,7 @@ internal static partial class NativeDate
     private const long DayMilliseconds = 86_400_000;
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
 
-    internal enum UtcPart { Year, Month, Date, Day, Hours, Minutes, Seconds, Milliseconds }
+    internal enum UtcPart { Year, Month, Date, Day, Hours, Minutes, Seconds, Milliseconds, Offset }
 
     internal delegate TsValue InvokeOwnMethod(TsFunctionValue method, TsValue receiver);
 
@@ -29,6 +29,13 @@ internal static partial class NativeDate
 
         internal Method(string selector, Func<TsValue, TsValue> implementation)
             : this(selector, "Date::" + selector) => _read = implementation;
+
+        internal Method(string selector, UtcPart localPart)
+            : this(selector, "Date::<local-reader:" + selector + ">")
+        {
+            IsLocal = true;
+            _read = receiver => GetLocal(receiver, localPart);
+        }
 
         internal Method(string selector, Mutation mutation, int arity)
             : this(selector, $"Date::<mutator:{selector}>")
@@ -47,6 +54,7 @@ internal static partial class NativeDate
         internal TsFunctionValue Reference { get; }
         internal string QualifiedName => Reference.FunctionName;
         internal bool IsMutator => _arity != 0;
+        internal bool IsLocal { get; }
         internal TsValue Invoke(TsValue receiver) => _read!(receiver);
         internal TsValue Invoke(ExecutionContext context, TsValue receiver, ReadOnlySpan<TsValue> args, InvokeOwnMethod invoke) =>
             IsMutator ? Mutate(context, receiver, args, invoke, _mutation, _arity) : Invoke(receiver);
@@ -84,6 +92,20 @@ internal static partial class NativeDate
     private static readonly Dictionary<string, Method> BySelector =
         Methods.ToDictionary(method => method.Selector, StringComparer.Ordinal);
 
+    private static readonly Dictionary<string, Method> LocalReaders = new Method[]
+    {
+        new("getFullYear", UtcPart.Year), new("getMonth", UtcPart.Month),
+        new("getDate", UtcPart.Date), new("getDay", UtcPart.Day),
+        new("getHours", UtcPart.Hours), new("getMinutes", UtcPart.Minutes),
+        new("getSeconds", UtcPart.Seconds), new("getMilliseconds", UtcPart.Milliseconds),
+        new("getTimezoneOffset", UtcPart.Offset),
+    }.ToDictionary(method => method.Selector, StringComparer.Ordinal);
+
+    private static readonly Dictionary<string, Method> LocalReferences =
+        LocalReaders.Values.ToDictionary(method => method.QualifiedName, StringComparer.Ordinal);
+
+    internal static Method? LocalReader(string selector) => LocalReaders.GetValueOrDefault(selector);
+
     internal static TsValue ReadProperty(TsObjectValue date, string selector) =>
         date.Value.Fields.TryGetValue(selector, out var slot) ? slot
         : BySelector.TryGetValue(selector, out var method) &&
@@ -116,7 +138,8 @@ internal static partial class NativeDate
 
     internal static Method? GetIntrinsicMethod(TsValue? value) =>
         value is TsFunctionValue function && function.FunctionName.StartsWith("Date::", StringComparison.Ordinal) &&
-        ByQualifiedName.TryGetValue(function.FunctionName, out var method) &&
+        (ByQualifiedName.TryGetValue(function.FunctionName, out var method) ||
+            LocalReferences.TryGetValue(function.FunctionName, out method)) &&
         ReferenceEquals(function, method.Reference) ? method : null;
 
     internal static TsFunctionValue RequireOwnCallable(TsValue slot) =>
@@ -160,7 +183,31 @@ internal static partial class NativeDate
         double timestamp = RequireTimestamp(receiver);
         if (double.IsNaN(timestamp))
             return TsValue.FromFloat64(double.NaN);
-        var calendar = Decompose((long)timestamp);
+        return ReadPart((long)timestamp, part);
+    }
+
+    private static TsValue GetLocal(TsValue receiver, UtcPart part)
+    {
+        double timestamp = RequireTimestamp(receiver);
+        if (double.IsNaN(timestamp)) return TsValue.FromFloat64(double.NaN);
+        long utcMillis = (long)timestamp;
+        var zone = TimeZoneInfo.Local;
+        TimeSpan offset;
+        if (utcMillis is >= -62_135_596_800_000L and <= 253_402_300_799_999L)
+            offset = zone.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(utcMillis));
+        else if (zone.GetAdjustmentRules().Length == 0)
+            offset = zone.BaseUtcOffset;
+        else
+            return TsValue.FromFloat64(double.NaN);
+        if (part == UtcPart.Offset)
+            return TsValue.FromFloat64(offset == TimeSpan.Zero ? 0d : -offset.TotalMinutes);
+        // Projection is not a Date slot and is not clipped again.
+        return ReadPart(utcMillis + offset.Ticks / TimeSpan.TicksPerMillisecond, part);
+    }
+
+    private static TsValue ReadPart(long millis, UtcPart part)
+    {
+        var calendar = Decompose(millis);
         return TsValue.FromFloat64(part switch
         {
             UtcPart.Year => calendar.Year,

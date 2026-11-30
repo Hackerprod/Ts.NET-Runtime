@@ -2651,9 +2651,9 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (!testedDate && GetDateMutatorReceiver(call.Callee) is { } date)
+        if (!testedDate && GetDateIntrinsicReceiver(call.Callee) is { } date)
         {
-            GenerateDateMutatorCall(call, date, receiverSlot, keySlot);
+            GenerateDateIntrinsicCall(call, date, receiverSlot, keySlot);
             return;
         }
 
@@ -2726,7 +2726,7 @@ public sealed partial class IRGenerator
         }
         if (call.Callee is BoundMemberAccessExpression memberAccess)
         {
-            if (memberAccess.IsNativeDateMutator)
+            if (memberAccess.IsNativeDateMutator || memberAccess.IsNativeDateLocalReader)
             {
                 // A nongenuine receiver reaching a statically typed native
                 // site still takes ordinary member resolution, never an
@@ -2734,7 +2734,8 @@ public sealed partial class IRGenerator
                 GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
                 foreach (var argument in call.Arguments)
                     GenerateExpression(argument);
-                _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1, memberAccess.Member.Name));
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1,
+                    memberAccess.IsNativeDateLocalReader ? DateMemberOperand.LateRead(memberAccess.Member.Name) : memberAccess.Member.Name));
                 return;
             }
 
@@ -2768,7 +2769,10 @@ public sealed partial class IRGenerator
                 GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
                 for (int i = 0; i < call.Arguments.Count; i++)
                     GenerateExpression(call.Arguments[i]);
-                _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1, memberAccess.Member.Name));
+                string selector = memberAccess.Member.Name;
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.CallVirt, 0, call.Arguments.Count + 1,
+                    IsErasedDateReceiver(memberAccess.Object.Type) && DateMemberOperand.IsLocalSelector(selector)
+                        ? DateMemberOperand.LateRead(selector) : selector));
                 return;
             }
 
@@ -3025,16 +3029,16 @@ public sealed partial class IRGenerator
 
     private static bool IsErasedDateReceiver(TsType type) => IsErasedMapReceiver(type) || type is TsTypeParameter;
 
-    private static BoundNode? GetDateMutatorReceiver(BoundNode callee) => callee switch
+    private static BoundNode? GetDateIntrinsicReceiver(BoundNode callee) => callee switch
     {
         BoundMemberAccessExpression member
-            when member.IsNativeDateMutator || IsErasedDateReceiver(member.Object.Type) => member.Object,
+            when member.IsNativeDateMutator || member.IsNativeDateLocalReader || IsErasedDateReceiver(member.Object.Type) => member.Object,
         BoundIndexExpression { IsMapStorage: false } index
             when IsNativeDateReceiver(index.Object.Type) || IsErasedDateReceiver(index.Object.Type) => index.Object,
         _ => null,
     };
 
-    private void GenerateDateMutatorCall(BoundCallExpression call, BoundNode receiver, int? receiverSlot, int? keySlot)
+    private void GenerateDateIntrinsicCall(BoundCallExpression call, BoundNode receiver, int? receiverSlot, int? keySlot)
     {
         int capture = receiverSlot ?? _tempCounter++;
         if (receiverSlot is null)
@@ -3047,7 +3051,8 @@ public sealed partial class IRGenerator
         var end = function.CreateBlock();
         bool optionalReceiver = call.Callee is BoundMemberAccessExpression { IsNullConditional: true } or
             BoundIndexExpression { IsNullConditional: true };
-        if (optionalReceiver && call.Callee is BoundMemberAccessExpression { IsNativeDateMutator: true })
+        if (optionalReceiver && call.Callee is BoundMemberAccessExpression member &&
+            (member.IsNativeDateMutator || member.IsNativeDateLocalReader))
         {
             var skip = function.CreateBlock();
             var live = function.CreateBlock();
@@ -3102,14 +3107,18 @@ public sealed partial class IRGenerator
         else
             field = GetRuntimeFieldName(((BoundMemberAccessExpression)call.Callee).Member);
 
-        // An unrelated key only qualifies if it holds a canonical mutator
-        // value now. The legacy path does not consult this selected value.
+        // A bare call on an ambiguous historical allocation remains late.
+        // Only a historically value-selected shape may select a canonical
+        // local reference early on that receiver.
+        bool valueSelected = keySlot != null || call.IsNullConditional ||
+            call.Arguments.Any(arg => arg is BoundSpreadExpression);
         EmitLoadLocal(capture);
         if (keySlot is int key) EmitLoadLocal(key);
         else _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, field!));
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 2, DateMemberOperand.Select));
-        var selected = function.CreateBlock();
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 2,
+            valueSelected ? DateMemberOperand.SelectValue : DateMemberOperand.SelectBare));
         var ordinary = function.CreateBlock();
+        var selected = function.CreateBlock();
         EmitBranchTrue(selected.Id);
         EmitBranch(ordinary.Id);
 
@@ -3123,7 +3132,7 @@ public sealed partial class IRGenerator
         }
         else
             _currentBlock.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, field!));
-        GenerateSelectedMemberInvocation(call, DateMemberOperand.Invoke);
+        GenerateSelectedMemberInvocation(call, DateMemberOperand.InvokeSelected);
         EmitBranch(end.Id);
 
         _currentBlock = ordinary;
@@ -3850,11 +3859,11 @@ public sealed partial class IRGenerator
         // del método; arreglar ese caso es otro ciclo.
         bool nativeMapMember = IsNativeMapMember(member);
         bool nativeSetMember = IsNativeSetMember(member);
-        bool nativeDateMutator = member.IsNativeDateMutator;
+        bool nativeDateMember = member.IsNativeDateMutator || member.IsNativeDateLocalReader;
         bool nativeStringMember = member.Member is MethodSymbol { DeclaringClassName: "String" } &&
             (IsStringReceiver(member.Object.Type) || IsStringBoxReceiver(member.Object.Type));
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
-            && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMutator)
+            && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
         {
             var load = new Instruction(Opcode.LoadFunc, 0, 0,
                 $"{methodSym.DeclaringClassName}::{methodSym.RuntimeName ?? methodSym.Name}");
@@ -3901,7 +3910,7 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMutator)
+        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
             return;
 
         if (member.IsNullConditional)

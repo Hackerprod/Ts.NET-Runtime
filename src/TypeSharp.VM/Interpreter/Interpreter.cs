@@ -624,7 +624,13 @@ public sealed partial class Interpreter
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var fieldName = strings[fieldIdx];
                     var receiver = frame.Pop();
-                    frame.Push(receiver is TsStringValue text ? NativeString.Read(text, fieldName) : ReadFieldValue(receiver, fieldName));
+                    frame.Push(receiver switch
+                    {
+                        TsStringValue text => NativeString.Read(text, fieldName),
+                        TsObjectValue { Value.NativeDateTimestamp: not null } date =>
+                            ReadDateLocalProperty(date, fieldName, module),
+                        _ => ReadFieldValue(receiver, fieldName),
+                    });
                     break;
                 }
 
@@ -1705,6 +1711,25 @@ public sealed partial class Interpreter
                         var key = frame.Pop();
                         frame.Push(new TsBoolValue(NativeDate.IsMutatorMember(frame.Pop(), key)));
                     }
+                    else if (calleeName is DateMemberOperand.SelectBare or DateMemberOperand.SelectValue)
+                    {
+                        var key = frame.Pop();
+                        var receiver = frame.Pop();
+                        frame.Push(new TsBoolValue(NativeDate.IsMutatorMember(receiver, key) ||
+                            IsDateLocalCall(receiver, key, calleeName == DateMemberOperand.SelectValue, module)));
+                    }
+                    else if (calleeName == DateMemberOperand.InvokeSelected)
+                    {
+                        var positional = ToArgumentArray(frame.Pop());
+                        var selected = frame.Pop();
+                        var receiver = frame.Pop();
+                        // Existing mutators and strict own-callable dispatch
+                        // still require proven allocation. A legacy receiver
+                        // may reach here only with a selected canonical local read.
+                        if (NativeDate.GetIntrinsicMethod(selected) is not { IsLocal: true })
+                            NativeDate.RequireMutatorReceiver(receiver);
+                        frame.Push(InvokeCallable(NativeDate.RequireOwnCallable(selected), positional, module, ctx, frame, receiver));
+                    }
                     else if (calleeName == DateMemberOperand.Invoke)
                     {
                         var positional = ToArgumentArray(frame.Pop());
@@ -1761,7 +1786,7 @@ public sealed partial class Interpreter
                             || (calleeName == NativeSet.InvokeMemberReference && receiver is TsGeneratorValue g
                                 && g.Frame?.Function.IsAsync != true && TryGeneratorReference(callable, out _))
                             || (calleeName == NativeSet.InvokeMemberReference &&
-                                NativeDate.GetIntrinsicMethod(callable) is { IsMutator: false })
+                                NativeDate.GetIntrinsicMethod(callable) is { IsMutator: false, IsLocal: false })
                             ? receiver : null;
                         frame.Push(InvokeCallable(callable, positional, module, ctx, frame, invocationReceiver,
                             generatorMemberReference: calleeName == NativeSet.InvokeMemberReference));
@@ -2004,7 +2029,9 @@ public sealed partial class Interpreter
                 {
                     int funcIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     int argCount = ReadInt32(bytecode, ref frame.InstructionPointer);
-                    var calleeName = strings[funcIdx];
+                    var operand = strings[funcIdx];
+                    var lateDateSelector = DateMemberOperand.LateSelector(operand);
+                    var calleeName = lateDateSelector ?? operand;
                     var callArgs = new TsValue[argCount];
                     for (int i = argCount - 1; i >= 0; i--)
                         callArgs[i] = frame.Pop();
@@ -2093,6 +2120,12 @@ public sealed partial class Interpreter
                     {
                         var result = hostFunc(resolvedName, callArgs);
                         frame.Push(result ?? TsValue.Null);
+                    }
+                    else if (lateDateSelector != null && callArgs.Length > 0 &&
+                        callArgs[0] is TsObjectValue { Value.NativeDateTimestamp: not null } date &&
+                        !date.Value.Fields.ContainsKey(lateDateSelector))
+                    {
+                        frame.Push(NativeDate.LocalReader(lateDateSelector)!.Invoke(date));
                     }
                     else
                     {
@@ -2290,6 +2323,8 @@ public sealed partial class Interpreter
                     {
                         TsRegexValue regex => NativeRegex.ReadProperty(regex, NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame))),
                         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index, Uint8ArrayConversion(module, ctx, frame)),
+                        TsObjectValue { Value.NativeDateTimestamp: not null } date when index is TsStringValue keyText =>
+                            ReadDateLocalProperty(date, keyText.Value, module),
                         _ => ReadElementValue(target, index)
                     });
                     break;
@@ -3467,6 +3502,30 @@ public sealed partial class Interpreter
         _ => TsValue.Null,
     };
 
+    // An exact, current-image competitor can only suppress the legacy
+    // slot's new fallback. No property operation inspects or warms a site's
+    // virtual call cache, and no managed function is exposed reflectively.
+    private static TsValue ReadDateLocalProperty(TsObjectValue date, string key, BytecodeModule module)
+    {
+        if (NativeDate.LocalReader(key) is not { } local)
+            return NativeDate.ReadProperty(date, key);
+        if (date.Value.Fields.TryGetValue(key, out var own))
+            return own;
+        return date.Value.NativeDateMutationEligible || !module.FunctionIndex.ContainsKey(date.Value.TypeName + "::" + key)
+            ? local.Reference : TsValue.Void;
+    }
+
+    private static bool IsDateLocalCall(TsValue receiver, TsValue key, bool valueSelected, BytecodeModule module)
+    {
+        if (receiver is not TsObjectValue { Value.NativeDateTimestamp: not null } date || key is not TsStringValue text)
+            return false;
+        if (date.Value.NativeDateMutationEligible && NativeDate.LocalReader(text.Value) != null)
+            return true;
+        // Ordinary own values continue using their stock selected-value ABI.
+        return (date.Value.NativeDateMutationEligible || valueSelected) &&
+            NativeDate.GetIntrinsicMethod(ReadDateLocalProperty(date, text.Value, module)) is { IsLocal: true };
+    }
+
     private static TsValue ReadFieldValue(TsValue receiver, string fieldName) => receiver switch
     {
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, fieldName),
@@ -3518,7 +3577,8 @@ public sealed partial class Interpreter
         if (TryGeneratorReference(left, out _) || TryGeneratorReference(right, out _) ||
             NativeString.IsIntrinsicReference(left) || NativeString.IsIntrinsicReference(right) ||
             NativeString.IsFactoryReference(left) || NativeString.IsFactoryReference(right) ||
-            NativeDate.IsStaticReference(left) || NativeDate.IsStaticReference(right))
+            NativeDate.IsStaticReference(left) || NativeDate.IsStaticReference(right) ||
+            NativeDate.GetIntrinsicMethod(left) is { IsLocal: true } || NativeDate.GetIntrinsicMethod(right) is { IsLocal: true })
             return false; // intrinsic identity equality was handled above
         if (left is TsFunctionValue lf && right is TsFunctionValue rf)
             return lf.FunctionName == rf.FunctionName && ReferenceEquals(lf.Captured, rf.Captured);

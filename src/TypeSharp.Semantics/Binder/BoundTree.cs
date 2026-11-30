@@ -212,6 +212,7 @@ public sealed class BoundMemberAccessExpression : BoundNode
     internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     internal bool IsNativeStringFactory { get; init; }
     internal bool IsNativeDateMutator { get; init; }
+    internal bool IsNativeDateLocalReader { get; init; }
     internal DateStaticSelector NativeDateStatic { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }

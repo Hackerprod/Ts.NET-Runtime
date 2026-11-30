@@ -24,10 +24,28 @@ internal static class DateMemberOperand
     internal const string Select = "Date::<is-mutator-member>";
     internal const string Invoke = "Date::<invoke-mutator-member-reference>";
 
+    internal const string SelectBare = "Date::<is-native-bare-member>";
+    internal const string SelectValue = "Date::<is-native-value-member>";
+    internal const string InvokeSelected = "Date::<invoke-selected-member-reference>";
+    private const string LatePrefix = "Date::<late-local-reader>:";
+
+    internal static bool IsLocalSelector(string name) => name is
+        "getFullYear" or "getMonth" or "getDate" or "getDay" or "getHours" or
+        "getMinutes" or "getSeconds" or "getMilliseconds" or "getTimezoneOffset";
+
+    internal static string LateRead(string selector) => LatePrefix + selector;
+
+    internal static string? LateSelector(string operand)
+    {
+        if (!operand.StartsWith(LatePrefix, StringComparison.Ordinal)) return null;
+        string selector = operand[LatePrefix.Length..];
+        return IsLocalSelector(selector) ? selector : null;
+    }
+
     internal static int Arity(string name) => name switch
     {
-        Select => 2,
-        Invoke => 3,
+        Select or SelectBare or SelectValue => 2,
+        Invoke or InvokeSelected => 3,
         _ => 0,
     };
 }

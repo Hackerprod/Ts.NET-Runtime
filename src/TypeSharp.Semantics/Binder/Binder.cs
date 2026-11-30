@@ -20,6 +20,7 @@ public sealed class Binder
     private FunctionSymbol? _builtinNumberConversion;
     private FunctionSymbol? _builtinStringConversion;
     private ClassSymbol? _builtinDateClass;
+    private readonly HashSet<TsMethod> _builtinDateLocalReaders = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<TsMethod> _builtinDateMutators = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, TsClassType> _classTypes = new();
     // Classes for which a circular-inheritance diagnostic was already reported,
@@ -290,6 +291,9 @@ public sealed class Binder
         dateGlobal.Methods["getUTCMinutes"] = new TsMethod("getUTCMinutes", TsType.Number, new List<TsParameter>());
         dateGlobal.Methods["getUTCSeconds"] = new TsMethod("getUTCSeconds", TsType.Number, new List<TsParameter>());
         dateGlobal.Methods["getUTCMilliseconds"] = new TsMethod("getUTCMilliseconds", TsType.Number, new List<TsParameter>());
+        foreach (string name in new[] { "getFullYear", "getMonth", "getDate", "getDay", "getHours",
+            "getMinutes", "getSeconds", "getMilliseconds", "getTimezoneOffset" })
+            _builtinDateLocalReaders.Add(dateGlobal.Methods[name] = new TsMethod(name, TsType.Number, []));
         dateGlobal.Methods["setTime"] = new TsMethod("setTime", TsType.Number,
             [RequiredNumber("time")]);
         dateGlobal.Methods["setUTCFullYear"] = new TsMethod("setUTCFullYear", TsType.Number,
@@ -4449,7 +4453,7 @@ public sealed class Binder
         Symbol? memberSym = null;
         object? managedMethod = null;
         TypedDotDeclaration? typedDot = null;
-        bool nativeDateMutator = false;
+        bool nativeDateMutator = false, nativeDateLocalReader = false;
 
         var objType = taggedReceiver && !member.IsNullConditional &&
             obj is BoundCallExpression
@@ -4499,12 +4503,13 @@ public sealed class Binder
                 }
                 else if (current.Methods.TryGetValue(member.MemberName, out var method) &&
                          (method.IsStatic == isStaticAccess || isStaticAccess && IsBuiltinStaticNamespace(current.Name)
-                             && !_builtinDateMutators.Contains(method)))
+                             && !_builtinDateMutators.Contains(method) && !_builtinDateLocalReaders.Contains(method)))
                 {
                     if (method.IsPrivateName && _currentClassType?.Name != current.Name)
                         _diagnostics.Error($"Private method '{member.MemberName}' is not accessible here", member.Range.Start);
                     memberSym = CreateMethodSymbol(method, current.Name, member.Range, genericMap);
                     nativeDateMutator = !isStaticAccess && _builtinDateMutators.Contains(method);
+                    nativeDateLocalReader = !isStaticAccess && _builtinDateLocalReaders.Contains(method);
                     if (!isStaticAccess && !member.IsNullConditional && !method.IsStatic && !method.IsPrivateName &&
                         method.HasManagedBody && method.TypeParameters.Count == 0 && current.TypeParameters.Count == 0 &&
                         genericMap.Count == 0 && ReferenceEquals(current, objType))
@@ -4650,6 +4655,7 @@ public sealed class Binder
         {
             NativeNumberOrigin = numberOrigin,
             IsNativeDateMutator = nativeDateMutator,
+            IsNativeDateLocalReader = nativeDateLocalReader,
             ManagedMethodDefinition = managedMethod,
             TypedDotDeclaration = typedDot
         };
@@ -5530,6 +5536,11 @@ public sealed class Binder
     private BoundNode BindTypeof(TypeofExpressionSyntax typeofExpr)
     {
         var operand = BindExpression(typeofExpr.Operand);
+
+        // A positively bound local reader is a real property lookup even
+        // when its declared type is callable: an own field can shadow it.
+        if (operand is BoundMemberAccessExpression { IsNativeDateLocalReader: true })
+            return new BoundTypeofExpression(operand);
 
         // Preserve the existing callable shortcut.
         if (operand.Type is TsFunctionType)
