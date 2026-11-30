@@ -4352,9 +4352,9 @@ public sealed class Binder
         {
             memberSym = BindArrayMember(new TsArrayType(tupleType.UnifiedElementType()), member.MemberName, member.Range);
         }
-        else if (objType is TsPrimitiveType { Name: "string" })
+        else if (objType is TsStringBoxType or TsPrimitiveType { Name: "string" })
         {
-            memberSym = BindStringMember(member.MemberName, member.Range);
+            memberSym = BindStringMember(member.MemberName, member.Range, objType is TsStringBoxType);
         }
         else if (objType is TsAnyType or TsTypeParameter)
         {
@@ -4470,12 +4470,14 @@ public sealed class Binder
         }
     }
 
-    private Symbol? BindStringMember(string name, SourceRange range)
+    private Symbol? BindStringMember(string name, SourceRange range, bool box = false)
     {
         switch (name)
         {
             case "length":
-                return new PropertySymbol("length", TsType.Int32, range);
+                return new PropertySymbol("length", TsType.Int32, range) { IsReadonly = box };
+            case "valueOf" or "toString" when box:
+                return new MethodSymbol(name, TsType.String, range) { DeclaringClassName = "String" };
             case "charAt":
             case "toUpperCase":
             case "toLowerCase":
@@ -4896,9 +4898,13 @@ public sealed class Binder
     private BoundNode BindNew(NewExpressionSyntax newExpr)
     {
         bool intrinsicArray = false, ordinaryClassBranch = false;
-        var type = newExpr.Type is NamedTypeSyntax named
+        bool nativeString = newExpr.Type is NamedTypeSyntax { Name: "String", TypeArguments.Count: 0 } &&
+            _builtinStringConversion != null && ReferenceEquals(_symbolTable.Lookup("String"), _builtinStringConversion);
+        var type = nativeString ? TsStringBoxType.Instance : newExpr.Type is NamedTypeSyntax named
             ? ResolveNamedType(named, out intrinsicArray, out ordinaryClassBranch)
             : ResolveType(newExpr.Type);
+        if (!nativeString && type is TsStringBoxType && newExpr.Type is NamedTypeSyntax ordinary)
+            type = new TsClassType(ordinary.Name);
         ClassSymbol? mathAllocation = null;
         if (ordinaryClassBranch && newExpr.Type is NamedTypeSyntax allocation &&
             allocation.TypeArguments.Count == 0 && !allocation.Name.Contains('.') &&
@@ -4930,7 +4936,7 @@ public sealed class Binder
                 newExpr.Range.Start);
         }
 
-        var result = new BoundNewExpression(type, args) { MathDeclaredAllocation = mathAllocation };
+        var result = new BoundNewExpression(type, args) { MathDeclaredAllocation = mathAllocation, IsNativeStringBox = nativeString };
         if (ordinaryClassBranch && type is TsClassType localType && newExpr.Type is NamedTypeSyntax nominal &&
             IsUint8LengthLocalClass(nominal, localType))
             _uint8LengthAllocations.Add((result, localType));
@@ -5547,16 +5553,27 @@ public sealed class Binder
             TsTupleType tuple => tuple.UnifiedElementType(),
             TsMapType map => new TsNullableType(map.ValueType),
             TsPrimitiveType { Name: "string" } => TsType.String,
+            TsStringBoxType when indexType is TsPrimitiveType { IsNumericType: true } => new TsUnionType([TsType.String, TsType.Undefined]),
             _ => TsType.Any
         };
 
         // Keep the bound index for runtime evaluation, but a singleton key can
         // name the same primitive String method as a dotted access.
-        if ((objType == TsType.String || objType is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } }) &&
-            index.Type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" }, Value: string name } &&
-            BindStringMember(name, indexExpr.Index.Range) is MethodSymbol method)
+        if ((objType == TsType.String || objType is TsStringBoxType or TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } }) &&
+            index.Type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" }, Value: string name })
         {
-            resultType = FunctionTypeOf(method.Parameters, method.Type, method.HasDynamicSignature);
+            var member = BindStringMember(name, indexExpr.Index.Range, objType is TsStringBoxType);
+            if (member is MethodSymbol method)
+                resultType = FunctionTypeOf(method.Parameters, method.Type, method.HasDynamicSignature);
+            else if (objType is TsStringBoxType)
+            {
+                if (member is PropertySymbol property)
+                    resultType = property.Type;
+                else if (int.TryParse(name, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out var position) &&
+                    position >= 0 && name == position.ToString(System.Globalization.CultureInfo.InvariantCulture))
+                    resultType = new TsUnionType([TsType.String, TsType.Undefined]);
+            }
         }
 
         if ((objType is TsArrayType || objType is TsClassType { Name: "Uint8Array" }) &&
@@ -6403,6 +6420,9 @@ public sealed class Binder
 
         if (_enumTypes.TryGetValue(named.Name, out var enumType))
             return enumType;
+
+        if (named is { Name: "String", TypeArguments.Count: 0 })
+            return TsStringBoxType.Instance;
 
         if (named.Name == "Error")
             return new TsClassType("Error");

@@ -7,11 +7,15 @@ namespace TypeSharp.VM.Interpreter;
 internal static class NativeString
 {
     private const string Prefix = "String::";
+    internal const string ConstructBox = TypeSharp.IR.StringValueOperand.ConstructBox;
+    internal const string IsBox = TypeSharp.IR.StringValueOperand.IsBox;
+    private static readonly TsFunctionValue ValueOf = new("String::valueOf");
+    private static readonly TsFunctionValue ToStringMethod = new("String::toString");
     internal const string InvokeMemberReference = "String::<invoke-member-reference>";
 
     // The registered native targets are the sole source of trusted identities.
     private static readonly Lazy<Dictionary<string, TsFunctionValue>> References = new(() =>
-        Builtins.Names.Where(name => name.StartsWith(Prefix, StringComparison.Ordinal) && name != InvokeMemberReference)
+        Builtins.Names.Where(name => name.StartsWith(Prefix, StringComparison.Ordinal) && name != InvokeMemberReference && name != ConstructBox && name != IsBox)
             .ToDictionary(name => name, name => new TsFunctionValue(name), StringComparer.Ordinal));
 
     internal static TsFunctionValue? GetReference(string qualified) =>
@@ -23,6 +27,60 @@ internal static class NativeString
 
     internal static bool IsMethod(string qualified) =>
         GetReference(qualified) is not null;
+
+    internal static bool IsBackingReference(TsValue value) =>
+        ReferenceEquals(value, ValueOf) || ReferenceEquals(value, ToStringMethod);
+
+    internal static bool TryBoxIndex(string key, int length, out int index)
+    {
+        index = 0;
+        if (key.Length == 0 || (key.Length > 1 && key[0] == '0')) return false;
+        foreach (char c in key)
+        {
+            int digit = c - '0';
+            if ((uint)digit > 9 || index > (int.MaxValue - digit) / 10) return false;
+            index = index * 10 + digit;
+        }
+        return index < length;
+    }
+
+    internal static bool IsVirtualBoxProperty(TsObject receiver, string key) =>
+        key == "length" || TryBoxIndex(key, receiver.NativeStringBacking!.Value.Length, out _);
+
+    internal static TsValue ReadBox(TsObject receiver, string key)
+    {
+        string backing = receiver.NativeStringBacking!.Value;
+        if (key == "length") return TsValue.FromInt32(backing.Length);
+        if (TryBoxIndex(key, backing.Length, out int index))
+            return TsValue.FromString(backing[index].ToString());
+        if (receiver.Fields.TryGetValue(key, out var own)) return own;
+        return key switch
+        {
+            "valueOf" => ValueOf,
+            "toString" => ToStringMethod,
+            _ => (TsValue?)GetReference(Prefix + key) ?? TsValue.Void,
+        };
+    }
+
+    internal static void WriteBox(TsObject receiver, string key, TsValue value)
+    {
+        if (IsVirtualBoxProperty(receiver, key)) throw Error("TypeError", "Cannot assign to read only String property");
+        receiver.SetField(key, value);
+    }
+
+    internal static TsValue DeleteBox(TsObject receiver, string key)
+    {
+        if (IsVirtualBoxProperty(receiver, key)) throw Error("TypeError", "Cannot delete non-configurable String property");
+        receiver.Fields.Remove(key);
+        return new TsBoolValue(true);
+    }
+
+    internal static TsValue BackingWithReceiver(TsValue? receiver) => receiver switch
+    {
+        TsObjectValue { Value.NativeStringBacking: { } backing } => backing,
+        TsStringValue text => text,
+        _ => throw ReceiverError(),
+    };
 
     internal static TsValue Read(TsStringValue receiver, string key)
     {
@@ -58,7 +116,7 @@ internal static class NativeString
     internal static TsValue InvokeReference(TsFunctionValue target, TsValue? receiver, TsValue[] positional,
         Func<string, Func<TsValue[], TsValue>, TsValue[], TsValue>? invoke = null)
     {
-        if (receiver is not TsStringValue || !IsIntrinsicReference(target) ||
+        if (receiver is not (TsStringValue or TsObjectValue { Value.NativeStringBacking: not null }) || !IsIntrinsicReference(target) ||
             !Builtins.TryGet(target.FunctionName, out var function))
             throw ReceiverError();
 
@@ -221,7 +279,8 @@ internal static class NativeString
                 throw new InvalidOperationException("Memory limit exceeded while coercing String argument");
         }
 
-        internal static void CheckActiveSpace(ExecutionContext context) => CheckSpace(context, context.PendingNativeStringBytes);
+        internal static void CheckActiveSpace(ExecutionContext context, long additional = 0) =>
+            CheckSpace(context, checked(context.PendingNativeStringBytes + additional));
 
         internal void Reserve(long bytes)
         {

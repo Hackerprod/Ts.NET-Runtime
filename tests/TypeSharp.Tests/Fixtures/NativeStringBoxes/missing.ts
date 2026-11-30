@@ -1,0 +1,1 @@
+export function main():any { const b:any=new String("Q"); let s=""; const a=()=>{s+="a";return 0;}; try { b.missing(a()); } catch(e) {s+="m";} b.extra=undefined; try { b.extra(a()); } catch(e){s+="u";} b.extra=0; try { b.extra(a()); } catch(e){s+="n";} b.extra=undefined; b.extra?.(a()); const nil:any=null; nil?.extra(a()); return s; }

@@ -1,0 +1,1 @@
+export function main():any { let t=""; const b:any=new String("Q"); const empty:any=undefined; const k=()=>{t+="K";return "charAt";}; const p=()=>{t+="P";return [0];}; return [empty?.[k()]?.(...p()),b[k()]?.(...p()),b["bogus"]?.(...p()),t]; }

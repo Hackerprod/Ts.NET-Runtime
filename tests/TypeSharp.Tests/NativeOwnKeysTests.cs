@@ -229,7 +229,13 @@ public sealed class NativeOwnKeysTests
                 return;
             using var payload = new MemoryStream();
             BytecodeSerializer.Serialize(payload, raw);
-            Assert.Equal(version, BinaryPrimitives.ReadInt32LittleEndian(payload.ToArray().AsSpan(4)));
+            var wire = payload.ToArray();
+            // These generator witnesses call through an erased receiver. The
+            // String-box test is an outer extension, not a new proof layout.
+            bool erasedGeneratorCall = id is "wire-v3" or "wire-computed-generator-v4";
+            if (erasedGeneratorCall)
+                Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(wire.AsSpan(4)));
+            Assert.Equal(version, BinaryPrimitives.ReadInt32LittleEndian(wire.AsSpan(erasedGeneratorCall ? 8 : 4)));
             payload.Position = 0;
             var readback = BytecodeSerializer.Deserialize(payload);
             Assert.Equal(payload.Length, payload.Position);

@@ -2,6 +2,15 @@ using TypeSharp.Syntax;
 
 namespace TypeSharp.Semantics.TypeSystem;
 
+internal sealed class TsStringBoxType : TsType
+{
+    internal static readonly TsStringBoxType Instance = new();
+    private TsStringBoxType() { }
+    public override string Name => "String";
+    public override bool IsValueType => false;
+    public override bool IsReferenceType => true;
+}
+
 public abstract class TsType : IEquatable<TsType>
 {
     public abstract string Name { get; }

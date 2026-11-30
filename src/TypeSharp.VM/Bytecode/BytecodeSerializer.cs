@@ -11,6 +11,7 @@ public static class BytecodeSerializer
     private const int StringOriginVersion = 7;
     private const int Uint8LengthOriginVersion = 8;
     private const int Uint8SlotOriginVersion = 9;
+    private const int StringBoxVersion = 10;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -27,6 +28,9 @@ public static class BytecodeSerializer
         bool writeSlots = module.Uint8SlotOrigins != null;
         bool writeNumberSites = module.NumberCallSites.Count != 0;
         bool writeStringSites = module.StringCallSites.Count != 0;
+        // The extension changes only verified Call operands, not the function
+        // or proof layout. Keep that layout version explicit inside the envelope.
+        if (extensions.StringBox) writer.Write(StringBoxVersion);
         writer.Write(writeSlots ? Uint8SlotOriginVersion : writeLength ? Uint8LengthOriginVersion : writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
             extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
         writer.Write(module.Name);
@@ -85,6 +89,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool stringBox = version == StringBoxVersion;
+        if (stringBox) version = reader.ReadInt32();
         if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion or Uint8LengthOriginVersion or Uint8SlotOriginVersion))
             throw new BytecodeVerificationException("Unsupported bytecode version");
 
@@ -114,6 +120,8 @@ public static class BytecodeSerializer
         else module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
         BytecodeVerifier.Verify(module);
         var extensions = BytecodeVerifier.GetExtensions(module);
+        if (stringBox != extensions.StringBox)
+            throw new BytecodeVerificationException("String box Call operands require bytecode version 10");
         if (version < ComputedRestVersion && extensions.ComputedRest)
             throw new BytecodeVerificationException("Computed object rest requires bytecode version 4");
         if (version < GeneratorVersion && extensions.Generator)

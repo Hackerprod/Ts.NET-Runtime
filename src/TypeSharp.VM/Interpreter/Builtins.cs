@@ -592,6 +592,8 @@ public static class Builtins
             },
 
             // ── String instance members (receiver = args[0]) ──
+            [NativeString.ConstructBox] = NativeString.RejectUnscopedMemberReference,
+            [NativeString.IsBox] = NativeString.RejectUnscopedMemberReference,
             [NativeString.InvokeMemberReference] = NativeString.RejectUnscopedMemberReference,
             ["String::charAt"] = NativeString.CharAt,
             ["String::charCodeAt"] = NativeString.CharCodeAt,

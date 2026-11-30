@@ -2392,8 +2392,18 @@ public sealed partial class IRGenerator
             GenerateMemberAccess((BoundMemberAccessExpression)callee, receiverSlot);
     }
 
-    private void GenerateCallCore(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null)
+    private void GenerateCallCore(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null,
+        bool testedBox = false)
     {
+        if (!testedBox && GetStringBoxCallReceiver(call.Callee) is { } boxed)
+        {
+            if (IsStringBoxReceiver(boxed.Type))
+                GenerateStringBoxCall(call, boxed, receiverSlot, keySlot);
+            else
+                GenerateErasedStringBoxCall(call, boxed, receiverSlot, keySlot);
+            return;
+        }
+
         bool hasSpread = call.Arguments.Any(arg => arg is BoundSpreadExpression);
         if (!call.IsNullConditional && call.Callee is BoundMemberAccessExpression { IsNullConditional: true } optionalSet
             && IsNativeSetMember(optionalSet))
@@ -2420,7 +2430,7 @@ public sealed partial class IRGenerator
         if (call.Callee is BoundMemberAccessExpression { IsNullConditional: true } optionalString
             && IsStringMemberCandidate(optionalString) && !call.IsNullConditional && !hasSpread)
         {
-            GenerateOptionalStringDotCall(call, optionalString);
+            GenerateOptionalStringDotCall(call, optionalString, receiverSlot);
             return;
         }
         if (GetStringReferenceTarget(call, hasSpread) is { } stringReferenceTarget)
@@ -2738,6 +2748,57 @@ public sealed partial class IRGenerator
                 union.Types.All(t => t is TsNullType or TsUndefinedType or TsPrimitiveType { Name: "string" }));
     }
 
+    private static bool IsStringBoxReceiver(TsType type)
+    {
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        return type is TsStringBoxType || (type is TsUnionType union &&
+            union.Types.Count(t => t is not (TsNullType or TsUndefinedType)) == 1 &&
+            union.Types.Any(t => t is TsStringBoxType));
+    }
+
+    private static BoundNode? GetStringBoxCallReceiver(BoundNode callee)
+    {
+        BoundNode? receiver = callee switch
+        {
+            BoundMemberAccessExpression member => member.Object,
+            BoundIndexExpression { IsMapStorage: false } index => index.Object,
+            _ => null
+        };
+        return receiver != null && (IsStringBoxReceiver(receiver.Type) ||
+            IsErasedMapReceiver(receiver.Type) || receiver.Type is TsTypeParameter) ? receiver : null;
+    }
+
+    private void GenerateStringBoxCall(BoundCallExpression call, BoundNode receiver, int? receiverSlot, int? keySlot) =>
+        GenerateMemberReferenceCall(call, receiver, InvokeStringMemberReference,
+            guardStringReceiver: call.Callee is BoundMemberAccessExpression { IsNullConditional: true } or
+                BoundIndexExpression { IsNullConditional: true }, capturedReceiver: receiverSlot, capturedKey: keySlot, boxedString: true);
+
+    private void GenerateErasedStringBoxCall(BoundCallExpression call, BoundNode receiver, int? receiverSlot, int? keySlot)
+    {
+        int capture = receiverSlot ?? _tempCounter++;
+        if (receiverSlot is null)
+        {
+            GenerateExpression(receiver);
+            EmitStoreLocal(capture);
+        }
+
+        var fn = _currentFunction!;
+        var end = fn.CreateBlock();
+        var branded = fn.CreateBlock();
+        var ordinary = fn.CreateBlock();
+        EmitLoadLocal(capture);
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 1, StringValueOperand.IsBox));
+        EmitBranchTrue(branded.Id);
+        EmitBranch(ordinary.Id);
+        _currentBlock = branded;
+        GenerateStringBoxCall(call, receiver, capture, keySlot);
+        EmitBranch(end.Id);
+        _currentBlock = ordinary;
+        GenerateCallCore(call, capture, keySlot, testedBox: true);
+        EmitBranch(end.Id);
+        _currentBlock = end;
+    }
+
     private static bool IsStringLiteralReceiver(TsType type) =>
         type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } };
 
@@ -2757,11 +2818,11 @@ public sealed partial class IRGenerator
         _ => null,
     };
 
-    private void GenerateOptionalStringDotCall(BoundCallExpression call, BoundMemberAccessExpression member)
+    private void GenerateOptionalStringDotCall(BoundCallExpression call, BoundMemberAccessExpression member, int? receiverSlot)
     {
         // Preserve the existing managed/erased dot fallback on a live receiver.
         // Only the syntactic receiver guard for a represented String selector is new.
-        GenerateExpression(member.Object);
+        GenerateExpressionOrLoadCaptured(member.Object, receiverSlot);
         var func = _currentFunction!;
         var skip = func.CreateBlock();
         var invoke = func.CreateBlock();
@@ -2784,7 +2845,7 @@ public sealed partial class IRGenerator
 
     private void GenerateMemberReferenceCall(BoundCallExpression call, BoundNode target,
         string? helper = InvokeSetMemberReference, bool guardStringReceiver = false,
-        int? capturedReceiver = null, int? capturedKey = null)
+        int? capturedReceiver = null, int? capturedKey = null, bool boxedString = false)
     {
         // Keep the original receiver under the loaded value. Evaluate the key
         // (if any) and the property lookup before the argument expressions.
@@ -2796,7 +2857,7 @@ public sealed partial class IRGenerator
         }
         if (!guardStringReceiver)
         {
-            GenerateMemberReferenceFromSlot(call, helper, receiverSlot, capturedKey, capturedReceiver is null);
+            GenerateMemberReferenceFromSlot(call, helper, receiverSlot, capturedKey, capturedReceiver is null, boxedString);
             return;
         }
 
@@ -2814,19 +2875,19 @@ public sealed partial class IRGenerator
         EmitBranch(end.Id);
         _currentBlock = load;
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
-        GenerateMemberReferenceFromSlot(call, helper, receiverSlot, capturedKey, capturedReceiver is null);
+        GenerateMemberReferenceFromSlot(call, helper, receiverSlot, capturedKey, capturedReceiver is null, boxedString);
         EmitBranch(end.Id);
         _currentBlock = end;
     }
 
     private void GenerateMemberReferenceFromSlot(BoundCallExpression call, string? helper, int receiverSlot,
-        int? keySlot, bool allowMapDispatch)
+        int? keySlot, bool allowMapDispatch, bool boxedString)
     {
         EmitLoadLocal(receiverSlot);
         if (call.Callee is BoundIndexExpression index)
             GenerateIndex(index, receiverSlot, keySlot, allowMapDispatch);
         else if (helper == InvokeStringMemberReference && call.Callee is BoundMemberAccessExpression member &&
-            IsStringLiteralReceiver(member.Object.Type))
+            (IsStringLiteralReceiver(member.Object.Type) || boxedString))
         {
             // This call already guarded an optional receiver; look up the
             // callable on the capture, not via the detached value shortcut.
@@ -3117,6 +3178,14 @@ public sealed partial class IRGenerator
 
     private void GenerateNew(BoundNewExpression newExpr)
     {
+        if (newExpr.IsNativeStringBox)
+        {
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, StringValueOperand.Acquire));
+            GenerateArgumentArray(newExpr.Arguments);
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Call, 0, 2, StringValueOperand.ConstructBox));
+            return;
+        }
+
         var className = GetClassName(newExpr.ConstructedType);
 
         for (int i = 0; i < newExpr.Arguments.Count; i++)
@@ -3373,7 +3442,7 @@ public sealed partial class IRGenerator
         bool nativeMapMember = IsNativeMapMember(member);
         bool nativeSetMember = IsNativeSetMember(member);
         bool nativeStringMember = member.Member is MethodSymbol { DeclaringClassName: "String" } &&
-            IsStringReceiver(member.Object.Type);
+            (IsStringReceiver(member.Object.Type) || IsStringBoxReceiver(member.Object.Type));
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
             && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember)
         {

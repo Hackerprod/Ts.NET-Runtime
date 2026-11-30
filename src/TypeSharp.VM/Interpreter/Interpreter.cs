@@ -434,7 +434,8 @@ public sealed class Interpreter
                     // Only TsObject gets own-key semantics; preserve the old read/compare
                     // result for other receivers.
                     bool hasField = receiver is TsObjectValue objVal
-                        ? objVal.Value.Fields.ContainsKey(fieldName)
+                        ? objVal.Value.Fields.ContainsKey(fieldName) ||
+                            (objVal.Value.NativeStringBacking != null && NativeString.IsVirtualBoxProperty(objVal.Value, fieldName))
                         : receiver is TsSetValue
                             ? NativeSet.HasProperty(fieldName)
                             : receiver is TsRegexValue
@@ -452,7 +453,9 @@ public sealed class Interpreter
                     var fieldName = strings[fieldIdx];
                     var value = frame.Pop();
                     var obj = frame.Pop();
-                    if (obj is TsObjectValue objVal)
+                    if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
+                        NativeString.WriteBox(box.Value, fieldName, value);
+                    else if (obj is TsObjectValue objVal)
                         objVal.Value.SetField(fieldName, value);
                     // AI: la escritura por punto sobre `null` lanza, como el
                     // camino de índice (`StoreElement`); los demás receptores
@@ -1281,6 +1284,11 @@ public sealed class Interpreter
                         NativeMap.DeleteProperty(map, fieldName);
                         deleted = true;
                     }
+                    if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
+                    {
+                        frame.Push(NativeString.DeleteBox(box.Value, fieldName));
+                        break;
+                    }
                     if (obj is TsObjectValue objVal)
                         deleted = objVal.Value.Fields.Remove(fieldName) || objVal.Value.NativeDateTimestamp.HasValue;
                     frame.Push(new TsBoolValue(deleted));
@@ -1301,6 +1309,11 @@ public sealed class Interpreter
                             arrVal.Value.DeleteAt(i);
                             deleted = true;
                         }
+                    }
+                    else if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
+                    {
+                        frame.Push(NativeString.DeleteBox(box.Value, StringBoxPropertyKey(indexVal)));
+                        break;
                     }
                     else if (obj is TsObjectValue { Value.NativeDateTimestamp: not null } date)
                     {
@@ -1425,6 +1438,20 @@ public sealed class Interpreter
                     {
                         frame.Push(ExecuteMapMemberOperation(calleeName, argCount, module, ctx, frame));
                     }
+                    else if (calleeName == NativeString.IsBox)
+                    {
+                        frame.Push(new TsBoolValue(IsLiveStringBox(frame.Pop(), ctx)));
+                    }
+                    else if (calleeName == NativeString.ConstructBox)
+                    {
+                        var packed = frame.Pop();
+                        var root = frame.Pop();
+                        if (ctx.IsDisposed || !ReferenceEquals(root, NativeString.Root) || packed is not TsArrayValue)
+                            throw NativeString.ReceiverError();
+                        var backing = (TsStringValue)InvokeStringValue(ToArgumentArray(packed), module, ctx, frame);
+                        NativeString.Conversion.CheckActiveSpace(ctx, 192 + 2L * backing.Value.Length);
+                        frame.Push(TsValue.FromObject(ctx.Heap.AllocateNativeString(backing, ctx.MathIdentity)));
+                    }
                     else if (calleeName == NativeRegex.ReadTypedTestReference)
                     {
                         if (argCount != 1)
@@ -1443,6 +1470,13 @@ public sealed class Interpreter
                         var positional = ToArgumentArray(frame.Pop());
                         var callable = frame.Pop();
                         var receiver = frame.Pop();
+                        if (calleeName == NativeString.InvokeMemberReference && IsLiveStringBox(receiver, ctx))
+                        {
+                            if (callable is not TsFunctionValue)
+                                throw Builtins.ArrayScriptError("TypeError", "String member is not callable");
+                            frame.Push(InvokeCallable(callable, positional, module, ctx, frame, receiver));
+                            break;
+                        }
                         var invocationReceiver = (receiver is TsStringValue && NativeString.IsIntrinsicReference(callable))
                             || (calleeName == NativeSet.InvokeMemberReference && receiver is TsSetValue && NativeSet.IsIntrinsicReference(callable))
                             || (calleeName != NativeString.InvokeMemberReference && receiver is TsRegexValue && NativeRegex.IsIntrinsicReference(callable))
@@ -1954,6 +1988,8 @@ public sealed class Interpreter
                         if (NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame)) == "lastIndex")
                             regex.ScriptLastIndex = value;
                     }
+                    else if (target is TsObjectValue { Value.NativeStringBacking: not null } box)
+                        NativeString.WriteBox(box.Value, StringBoxPropertyKey(index), value);
                     else if (target is TsObjectValue objectTarget)
                         objectTarget.Value.SetField(ToPropertyKey(index), value);
                     else if (target is TsNull)
@@ -3079,6 +3115,7 @@ public sealed class Interpreter
         TsSetValue set when index is TsStringValue name => NativeSet.ReadProperty(set, name.Value),
         TsRegexValue regex when index is TsStringValue name => NativeRegex.ReadProperty(regex, name.Value),
         TsGeneratorValue generator when index is TsStringValue name => ReadFieldValue(generator, name.Value),
+        TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, StringBoxPropertyKey(index)),
         TsObjectValue obj => ReadFieldValue(obj, ToPropertyKey(index)),
         TsNull => throw new InvalidOperationException("Cannot index a null value"),
         _ => TsValue.Null,
@@ -3086,6 +3123,7 @@ public sealed class Interpreter
 
     private static TsValue ReadFieldValue(TsValue receiver, string fieldName) => receiver switch
     {
+        TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, fieldName),
         TsObjectValue { Value.NativeDateTimestamp: not null } date => NativeDate.ReadProperty(date, fieldName),
         TsObjectValue objVal => objVal.Value.GetField(fieldName),
         TsArrayValue arrVal when fieldName == "length" => TsValue.FromInt32(arrVal.Value.Count),
@@ -3520,13 +3558,23 @@ public sealed class Interpreter
     }
 
     private TsValue InvokeSelectedStringMethod(string name, Func<TsValue[], TsValue> builtin, TsValue[] args,
-        BytecodeModule module, ExecutionContext context, CallFrame caller)
+        BytecodeModule module, ExecutionContext context, CallFrame caller, bool nativeReference = false)
     {
+        if (nativeReference && args.Length > 0 && IsLiveStringBox(args[0], context))
+        {
+            using var boxConversion = NewStringConversion(module, context, caller);
+            args[0] = TsValue.FromString(boxConversion.ToText(args[0]));
+            return NativeString.ConsumesContext(name) ? NativeString.InvokeContextual(name, args, boxConversion) : builtin(args);
+        }
         if (context.IsDisposed || args.Length == 0 || args[0] is not TsStringValue || !NativeString.ConsumesContext(name))
             return builtin(args); // includes the existing receiver brand error and no hook execution
         using var conversion = NewStringConversion(module, context, caller);
         return NativeString.InvokeContextual(name, args, conversion);
     }
+
+    private static bool IsLiveStringBox(TsValue receiver, ExecutionContext context) =>
+        receiver is TsObjectValue { Value.NativeStringBacking: not null } box && !context.IsDisposed &&
+        ReferenceEquals(box.Value.NativeStringContext, context.MathIdentity);
 
     private static bool HasStringAllocationProof(TsObjectValue receiver, BytecodeModule module, ExecutionContext context) =>
         receiver.Value.MathHooks is { } brand && !context.IsDisposed &&
@@ -3548,6 +3596,7 @@ public sealed class Interpreter
 
     private NativeString.Conversion NewStringConversion(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
         NativeString.Conversion.Create(context, (receiver, admittedPair) =>
+                IsLiveStringBox(receiver, context) ||
                 HasStringAllocationProof(receiver, module, context) ||
                 TryGetStringInheritedHooks(receiver, module, context, out _, out _) ||
                 IsLiveStringLiteral(receiver, module, context) && (admittedPair ||
@@ -3597,9 +3646,10 @@ public sealed class Interpreter
     private TsValue StringObjectPrimitive(TsObjectValue receiver, bool textHint, BytecodeModule module,
         ExecutionContext context, CallFrame caller)
     {
+        bool boxed = IsLiveStringBox(receiver, context);
         var legacy = HasStringAllocationProof(receiver, module, context) ? receiver.Value.MathHooks : null;
         bool literal = legacy == null && IsLiveStringLiteral(receiver, module, context);
-        if (legacy == null && !literal && !TryGetStringInheritedHooks(receiver, module, context, out _, out _))
+        if (!boxed && legacy == null && !literal && !TryGetStringInheritedHooks(receiver, module, context, out _, out _))
             throw new InvalidOperationException("String hook requires a live allocation proof");
 
         for (int i = 0; i < 2; i++)
@@ -3614,7 +3664,9 @@ public sealed class Interpreter
                 // Presence shadows the matching inherited/default slot even
                 // for undefined, noncallable and unsupported callables.
                 if (own is not TsFunctionValue method) continue;
-                if (legacy != null)
+                if (boxed && NativeString.IsBackingReference(method))
+                    result = NativeString.BackingWithReceiver(receiver);
+                else if (legacy != null)
                 {
                     // Keep the historical own-call rule only for the old exact proof.
                     if (method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) ||
@@ -3635,6 +3687,7 @@ public sealed class Interpreter
             }
             else
             {
+                if (boxed) return NativeString.BackingWithReceiver(receiver);
                 BytecodeFunction? target = null;
                 if (legacy != null)
                 {
@@ -3943,6 +3996,7 @@ public sealed class Interpreter
 
         TsValue Primitive(TsValue value, bool stringHint, long liveBytes) => value switch
         {
+            TsObjectValue box when IsLiveStringBox(box, context) => StringObjectPrimitive(box, stringHint, module, context, caller),
             TsObjectValue obj => NumberObjectPrimitive(obj, stringHint, module, context, caller, liveBytes),
             TsArrayValue or TsUint8ArrayValue => TsValue.FromString(new NumberJoin(this, module, context, caller, liveBytes).Text(value)),
             _ => value
@@ -4228,9 +4282,26 @@ public sealed class Interpreter
         if (NativeDate.GetIntrinsicMethod(fnValue) is { } dateMethod)
             return dateMethod.Invoke(invocationReceiver ?? TsValue.Void);
 
+        if (NativeString.IsBackingReference(fnValue))
+            return NativeString.BackingWithReceiver(invocationReceiver);
+
         if (NativeString.IsMethod(fnValue.FunctionName))
+        {
+            // Only a reference from the native registry gets native semantics.
+            // An already-resolved managed own value with the same display name
+            // is still managed (do not reselect by spelling for a real box).
+            if (!NativeString.IsIntrinsicReference(fnValue) &&
+                invocationReceiver is TsObjectValue box && IsLiveStringBox(box, ctx) &&
+                LiveStringCallableTarget(fnValue, module, ctx) is { } target)
+            {
+                _profile.RecordCall(module.Name, target.Name);
+                var positional = fnValue.StringDeclaredReceiver ? [box, .. args] : args;
+                var frame = CreateCallFrame(target, caller, positional, ctx, fnValue.Captured, box);
+                return ExecuteManagedFrame(target, frame, module, ctx);
+            }
             return NativeString.InvokeReference(fnValue, invocationReceiver, args,
-                (name, builtin, prefixed) => InvokeSelectedStringMethod(name, builtin, prefixed, module, ctx, caller));
+                (name, builtin, prefixed) => InvokeSelectedStringMethod(name, builtin, prefixed, module, ctx, caller, nativeReference: true));
+        }
 
         // Ciclo 10 (W, W-10): una clase no se invoca sin `new`. `NewObject`
         // no pasa por aquí (construye el frame del ctor directamente), así
@@ -4285,7 +4356,7 @@ public sealed class Interpreter
             // quedaron fuera por el guarda de arriba.
             var callArgs = calleeFunc.Name.Contains("::", StringComparison.Ordinal)
                 && calleeFunc.ParameterCount > 0
-                ? new[] { TsValue.Void }.Concat(args).ToArray()
+                ? new[] { IsLiveStringBox(invocationReceiver ?? TsValue.Void, ctx) ? invocationReceiver! : TsValue.Void }.Concat(args).ToArray()
                 : args;
             var newFrame = CreateCallFrame(calleeFunc, caller, callArgs, ctx, fnValue.Captured, invocationReceiver);
             if (calleeFunc.IsGenerator)
@@ -4564,6 +4635,12 @@ public sealed class Interpreter
 
         return DescribeValue(args[0]);
     }
+
+    private static string StringBoxPropertyKey(TsValue value) => value switch
+    {
+        TsFloat32Value { Value: 0 } or TsFloat64Value { Value: 0 } => "0",
+        _ => ToPropertyKey(value),
+    };
 
     private static string ToPropertyKey(TsValue value) => value switch
     {

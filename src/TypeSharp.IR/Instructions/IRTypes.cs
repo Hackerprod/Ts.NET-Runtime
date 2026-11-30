@@ -11,6 +11,8 @@ internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumbe
 internal static class StringValueOperand
 {
     internal const string Acquire = "<native String value>";
+    internal const string ConstructBox = "String::<construct-box>";
+    internal const string IsBox = "String::<is-box>";
     internal const string ObjectLiteral = "<ordinary object literal>";
 }
 

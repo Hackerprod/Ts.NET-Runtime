@@ -92,16 +92,20 @@ public sealed class NativeStringReferenceCallTests
         // The packed-only secondary entry requires the old v2 wire format;
         // the inherited-hook witness must additionally retain its R7 tables.
         int mainVersion = name == "packing.ts" ? 9 : 2;
+        // Erased optional calls include a String-box guard, while still using
+        // their original v2 sections and exactly the same observed results.
+        bool boxes = name == "optional.ts";
         var modules = compiled.ToDictionary(pair => pair.Key, pair =>
         {
             var module = pair.Value;
+            bool isMain = System.IO.Path.GetFileName(module.SourcePath) == name;
             return new TsModule(pair.Key, module.SourcePath,
-                Reload(module.Bytecode, System.IO.Path.GetFileName(module.SourcePath) == name ? mainVersion : 2), 1);
+                Reload(module.Bytecode, isMain ? mainVersion : 2, isMain && boxes), 1);
         });
         var generation = new RuntimeGeneration(1, modules);
         var linked = TypeSharpRuntime.CreateLinkedModule(generation, new HashSet<string>(), new HashSet<string>());
         var vm = new Interpreter();
-        foreach (var image in new[] { linked, Reload(linked, mainVersion) })
+        foreach (var image in new[] { linked, Reload(linked, mainVersion, boxes) })
         {
             Assert.Equal(expected, Show(vm.Execute(image, "main")));
             Assert.Equal("\"B\"", Show(vm.Execute(image, "second")));
@@ -204,12 +208,13 @@ public sealed class NativeStringReferenceCallTests
         return bound;
     }
 
-    private static BytecodeModule Reload(BytecodeModule image, int wireVersion)
+    private static BytecodeModule Reload(BytecodeModule image, int wireVersion, bool boxes = false)
     {
         using var bytes = new MemoryStream();
         BytecodeSerializer.Serialize(bytes, image);
         using var reader = new BinaryReader(bytes, System.Text.Encoding.UTF8, leaveOpen: true);
         bytes.Position = 4;
+        if (boxes) Assert.Equal(10, reader.ReadInt32());
         Assert.Equal(wireVersion, reader.ReadInt32());
         bytes.Position = 0;
         return BytecodeSerializer.Deserialize(bytes);

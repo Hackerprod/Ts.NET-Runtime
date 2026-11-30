@@ -427,6 +427,14 @@ public sealed class TsObject
     // Native Date brand and timestamp, independent of script-visible Fields.
     // Null means unbranded; a present NaN is a branded invalid Date.
     internal double? NativeDateTimestamp { get; }
+    // Only the native allocation path sets this retained backing and context.
+    internal TsStringValue? NativeStringBacking { get; }
+    internal object? NativeStringContext { get; }
+    internal TsObject(TsStringValue backing, object context) : this("String")
+    {
+        NativeStringBacking = backing;
+        NativeStringContext = context;
+    }
 
     internal TsObject(double timestamp) : this("Date") => NativeDateTimestamp = timestamp;
 
@@ -1147,6 +1155,13 @@ public sealed class TsHeap
         Interlocked.Add(ref _logicalBytes, 128);
         Interlocked.Increment(ref _objectsCreated);
         return new TsObject(typeName);
+    }
+
+    internal TsObject AllocateNativeString(TsStringValue backing, object context)
+    {
+        Interlocked.Add(ref _logicalBytes, 128 + 64 + 2L * backing.Value.Length);
+        Interlocked.Increment(ref _objectsCreated);
+        return new TsObject(backing, context);
     }
 
     internal TsObject AllocateNativeDate(double timestamp)

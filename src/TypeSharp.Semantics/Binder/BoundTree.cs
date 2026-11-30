@@ -401,6 +401,7 @@ public sealed class BoundConditionalExpression : BoundNode
 
 public sealed class BoundNewExpression : BoundNode
 {
+    internal bool IsNativeStringBox { get; init; }
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
     internal BoundClassDeclaration? Uint8LengthDeclaration { get; set; }
     public TsType ConstructedType { get; }

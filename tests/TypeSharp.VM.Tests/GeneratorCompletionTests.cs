@@ -188,7 +188,11 @@ public sealed class GeneratorCompletionTests
         Assert.Equal(2, BinaryPrimitives.ReadInt32LittleEndian(originalStream.ToArray().AsSpan(4, 4)));
         using var mixedStream = new MemoryStream();
         BytecodeSerializer.Serialize(mixedStream, mixed);
-        Assert.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(mixedStream.ToArray().AsSpan(4, 4)));
+        // This fixture's erased calls add the String-box guard envelope.
+        // The generator sections still have exactly the original v3 layout.
+        var mixedBytes = mixedStream.ToArray();
+        Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(mixedBytes.AsSpan(4, 4)));
+        Assert.Equal(3, BinaryPrimitives.ReadInt32LittleEndian(mixedBytes.AsSpan(8, 4)));
         mixedStream.Position = 0;
         var loaded = BytecodeSerializer.Deserialize(mixedStream);
         Assert.Equal(mixedStream.Length, mixedStream.Position);

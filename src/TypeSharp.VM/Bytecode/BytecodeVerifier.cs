@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
+using TypeSharp.IR;
 namespace TypeSharp.VM.Bytecode;
 
 public sealed class BytecodeVerificationException : Exception
@@ -234,10 +235,11 @@ public static partial class BytecodeVerifier
 
     // Called only after full verification; step by actual instruction width,
     // never look for magic bytes inside an operand.
-    internal static (bool Generator, bool ComputedRest) GetExtensions(BytecodeModule module)
+    internal static (bool Generator, bool ComputedRest, bool StringBox) GetExtensions(BytecodeModule module)
     {
         bool generator = false;
         bool computedRest = false;
+        bool stringBox = false;
         foreach (var function in module.Functions)
         {
             var code = function.Instructions;
@@ -246,11 +248,14 @@ public static partial class BytecodeVerifier
                 byte op = code[offset];
                 generator |= op is >= Opcodes.GStart and <= Opcodes.GCallMember;
                 computedRest |= IsComputedRestOpcode(op);
-                if (generator && computedRest) return (true, true);
+                if (!stringBox && op == Opcodes.Call)
+                    stringBox = IsStringBoxOperand(function.StringConstants[ReadInt32(code, offset + 1)]);
             }
         }
-        return (generator, computedRest);
+        return (generator, computedRest, stringBox);
     }
+
+    private static bool IsStringBoxOperand(string s) => s is StringValueOperand.IsBox or StringValueOperand.ConstructBox;
 
     private static bool IsComputedRestOpcode(byte op) =>
         op is >= Opcodes.NormalizeObjectRestKey and <= Opcodes.ObjectRestComputed;
@@ -287,6 +292,11 @@ public static partial class BytecodeVerifier
             {
                 int first = ReadInt32(code, offset);
                 if (first < 0 || first >= function.StringConstants.Length) Fail(function, $"string index {first} is out of range");
+                if (IsStringBoxOperand(function.StringConstants[first]) &&
+                    opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&
+                    (opcode != Opcodes.Call ||
+                        ReadInt32(code, offset + 4) != (function.StringConstants[first] == StringValueOperand.IsBox ? 1 : 2)))
+                    Fail(function, "native String box operand requires a fixed-arity CALL");
                 if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)
                     && function.StringConstants[first] == BytecodeModule.NativeStringValueOperand)
                     Fail(function, "native String value operand requires LOAD_FUNC");

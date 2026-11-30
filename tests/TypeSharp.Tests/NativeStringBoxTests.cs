@@ -1,0 +1,131 @@
+using System.Buffers.Binary;
+using System.Text.Json;
+using TypeSharp.Hosting;
+using TypeSharp.VM.Bytecode;
+using TypeSharp.VM.Interpreter;
+using TypeSharp.VM.Memory;
+using Xunit;
+
+namespace TypeSharp.Tests;
+
+public sealed class NativeStringBoxTests
+{
+    [Theory]
+    [InlineData("05-coercion.ts", "[\"asTV\",\"Z\",\"2\"]")]
+    [InlineData("14-property-write.ts", "[3,\"x\",\"z\",\"Q\",1]")]
+    [InlineData("23-utf16.ts", "[4,\"A\",\"Z\",undefined,55357,56832,undefined,\"A\",undefined]")]
+    [InlineData("30-arguments-erased.ts", "[0,9,4,2,4,1]")]
+    [InlineData("34-constructor-failed-conversion.ts", "[\"TypeError\"]")]
+    [InlineData("35-constructor-trace.ts", "[\"ABC\",1,\"A\"]")]
+    [InlineData("42-constructor-spread-empty.ts", "[0,9]")]
+    [InlineData("44-order-callee.ts", "[\"Q\",\"next\",\"RKP\"]")]
+    [InlineData("50-optional.ts", "[undefined,\"Q\",undefined,\"KP\"]")]
+    [InlineData("annotations.ts", "[\"object\",1,\"Q\",\"Q\",\"P\"]")]
+    [InlineData("canonical-own.ts", "[[\"4\",\"42\",\"42\",42],\"2\",\"42\",\"42\",42]")]
+    [InlineData("detach.ts", "\"tv\"")]
+    [InlineData("expando.ts", "[\"RA\",\"oldQ\",\"newQ\"]")]
+    [InlineData("hooks.ts", "[\"Q\",\"Qmanaged\",\"Q\",\"short\",\"original\",true]")]
+    [InlineData("large-index.ts", "[5,6,undefined,\"Q\",undefined]")]
+    [InlineData("box-call-targets.ts", "[\"amauan\",\"TypeErrorTypeErrorTypeError\"]")]
+    [InlineData("parenthesized.ts", "[\"object\",\"Q\",1]")]
+    [InlineData("type-shadow.ts", "[\"primitive\",\"object\",\"Q\",1]")]
+    public async Task OracleFixtureAndWarmCache(string name, string expected)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "NativeStringBoxes", name);
+        await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(path).BuildAsync();
+        Assert.Equal(expected, Show(runtime.Invoke("main")));
+        var compiled = Assert.Single(runtime.ActiveGeneration!.Modules).Value.Bytecode;
+        using var cache = new MemoryStream();
+        BytecodeSerializer.Serialize(cache, compiled);
+        Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(cache.ToArray().AsSpan(4)));
+        cache.Position = 0;
+        var warmed = BytecodeSerializer.Deserialize(cache);
+        Assert.Equal(expected, Show(new Interpreter().Execute(warmed, "main")));
+    }
+
+    [Theory]
+    [InlineData("missing.ts")]
+    [InlineData("nonbox-nullish-optional.ts")]
+    public async Task ArbitraryUnbrandedOptionalCallRetainsLegacyDispatch(string name)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "NativeStringBoxes", name);
+        await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(path).BuildAsync();
+        var error = Assert.Throws<InvalidOperationException>(() => runtime.Invoke("main"));
+        Assert.Equal("Function 'extra' not found for receiver null argCount=2", error.Message);
+    }
+
+    [Theory]
+    [InlineData("charAt", "1", "\"b\"")]
+    [InlineData("charCodeAt", "1", "98")]
+    [InlineData("codePointAt", "1", "98")]
+    [InlineData("at", "1", "\"b\"")]
+    [InlineData("toUpperCase", "", "\"ABC\"")]
+    [InlineData("toLowerCase", "", "\"abc\"")]
+    [InlineData("trim", "", "\"abc\"")]
+    [InlineData("trimStart", "", "\"abc\"")]
+    [InlineData("trimEnd", "", "\"abc\"")]
+    [InlineData("substring", "1,2", "\"b\"")]
+    [InlineData("slice", "1,2", "\"b\"")]
+    [InlineData("repeat", "2", "\"abcabc\"")]
+    [InlineData("concat", "\"z\"", "\"abcz\"")]
+    [InlineData("includes", "\"b\"", "true")]
+    [InlineData("startsWith", "\"a\"", "true")]
+    [InlineData("endsWith", "\"c\"", "true")]
+    [InlineData("indexOf", "\"b\"", "1")]
+    [InlineData("lastIndexOf", "\"b\"", "1")]
+    [InlineData("replace", "\"b\",\"z\"", "\"azc\"")]
+    [InlineData("replaceAll", "\"b\",\"z\"", "\"azc\"")]
+    [InlineData("padStart", "4,\"z\"", "\"zabc\"")]
+    [InlineData("padEnd", "4,\"z\"", "\"abcz\"")]
+    [InlineData("split", "\"b\"", "[\"a\",\"c\"]")]
+    [InlineData("valueOf", "", "\"abc\"")]
+    [InlineData("toString", "", "\"abc\"")]
+    public async Task AllRepresentedSelectorsUseCapturedReceiver(string selector, string arguments, string expected)
+    {
+        var dir = Directory.CreateTempSubdirectory("typesharp-string-box-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "entry.ts");
+            var expressions = new List<string>();
+            foreach (string b in new[] { "inferred", "annotated", "erased" })
+            {
+                expressions.AddRange([
+                    $"{b}.{selector}({arguments})",
+                    $"{b}[\"{selector}\"]({arguments})",
+                    $"{b}[key]({arguments})",
+                    $"{b}[singleton]({arguments})",
+                    $"{b}.{selector}(...packed)",
+                    $"{b}[\"{selector}\"](...packed)",
+                    $"{b}[key](...packed)",
+                ]);
+            }
+            await File.WriteAllTextAsync(path, $$"""
+                export function main(): any {
+                    const inferred = new String("abc");
+                    const annotated: String = new String("abc");
+                    const erased: any = new String("abc");
+                    const key: string = "{{selector}}";
+                    const singleton: "{{selector}}" = "{{selector}}";
+                    const packed: any[] = [{{arguments}}];
+                    return [{{string.Join(",", expressions)}}];
+                }
+                """);
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(path).BuildAsync();
+            Assert.Equal("[" + string.Join(",", Enumerable.Repeat(expected, expressions.Count)) + "]", Show(runtime.Invoke("main")));
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    private static string Show(TsValue? value) => value switch
+    {
+        TsArrayValue a => "[" + string.Join(",", Enumerable.Range(0, a.Value.Count).Select(i => Show(a.Value.Get(i)))) + "]",
+        TsStringValue text => JsonSerializer.Serialize(text.Value),
+        TsBoolValue boolean => boolean.Value ? "true" : "false",
+        TsVoid => "undefined",
+        TsNull => "null",
+        _ => value?.ToString() ?? "<null>",
+    };
+}
