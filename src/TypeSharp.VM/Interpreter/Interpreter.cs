@@ -3429,6 +3429,7 @@ public sealed class Interpreter
         if (typedOperands && TryInvokeNativeDateOwn(name, args, module, context, caller, out var ownDateResult))
             return ownDateResult;
 
+        // Only receiver-first typed byte calls opt into conversion at their consuming slots.
         if (typedOperands && args.Length > 0 && args[0] is TsUint8ArrayValue bytes)
         {
             switch (name)
@@ -3440,6 +3441,23 @@ public sealed class Interpreter
                 case "Uint8Array::set":
                     return Uint8ArrayOperations.Set(bytes, args, Uint8ArraySetOwnCall(module, context, caller),
                         Uint8ArrayPropertyRead(module, context, caller));
+                case "Uint8Array::at":
+                    return Uint8ArrayOperations.At(bytes, args[1], Uint8ArrayOwnCall(module, context, caller));
+                case "Uint8Array::includes":
+                    return new TsBoolValue(Uint8ArrayOperations.Search(bytes, args, reverse: false,
+                        Uint8ArrayOwnCall(module, context, caller)) >= 0);
+                case "Uint8Array::indexOf":
+                    return TsValue.FromInt32(Uint8ArrayOperations.Search(bytes, args, reverse: false,
+                        Uint8ArrayOwnCall(module, context, caller)));
+                case "Uint8Array::lastIndexOf":
+                    return TsValue.FromInt32(Uint8ArrayOperations.Search(bytes, args, reverse: true,
+                        Uint8ArrayOwnCall(module, context, caller)));
+                case "Uint8Array::fill":
+                    return Uint8ArrayOperations.Fill(bytes, args, Uint8ArrayOwnCall(module, context, caller));
+                case "Uint8Array::copyWithin":
+                    return Uint8ArrayOperations.CopyWithin(bytes, args, Uint8ArrayOwnCall(module, context, caller));
+                case "Uint8Array::with":
+                    return Uint8ArrayOperations.With(bytes, args, Uint8ArrayOwnCall(module, context, caller));
             }
         }
 

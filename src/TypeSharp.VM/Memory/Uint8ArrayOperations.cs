@@ -28,21 +28,21 @@ internal static class Uint8ArrayOperations
         return view ? receiver.Subarray(start, end) : receiver.Slice(start, end);
     }
 
-    internal static TsValue At(TsUint8ArrayValue receiver, TsValue value)
+    internal static TsValue At(TsUint8ArrayValue receiver, TsValue value, InvokeOwnMethod? invoke = null)
     {
-        double index = StrictRelativeIndex(value, receiver.Length);
+        double index = StrictRelativeIndex(value, receiver.Length, invoke);
         return index >= 0 && index < receiver.Length
             ? TsValue.FromInt32(receiver.Get((int)index))
             : TsValue.Void;
     }
 
-    internal static int Search(TsUint8ArrayValue receiver, TsValue[] args, bool reverse)
+    internal static int Search(TsUint8ArrayValue receiver, TsValue[] args, bool reverse, InvokeOwnMethod? invoke = null)
     {
         int length = receiver.Length;
         if (length == 0) return -1;
 
         // For lastIndexOf, omitted starts at the tail while explicit undefined is zero.
-        double start = args.Length > 2 ? StrictRelativeIndex(args[2], length) : reverse ? length - 1 : 0;
+        double start = args.Length > 2 ? StrictRelativeIndex(args[2], length, invoke) : reverse ? length - 1 : 0;
         if (reverse)
         {
             if (start < 0) return -1;
@@ -65,31 +65,31 @@ internal static class Uint8ArrayOperations
         return -1;
     }
 
-    internal static TsUint8ArrayValue Fill(TsUint8ArrayValue receiver, TsValue[] args)
+    internal static TsUint8ArrayValue Fill(TsUint8ArrayValue receiver, TsValue[] args, InvokeOwnMethod? invoke = null)
     {
-        byte value = ToUint8(args[1]);
+        byte value = ToUint8(args[1], invoke);
         int length = receiver.Length;
-        int start = OptionalRangeIndex(args, 2, length, 0);
-        int end = OptionalRangeIndex(args, 3, length, length);
+        int start = OptionalRangeIndex(args, 2, length, 0, invoke);
+        int end = OptionalRangeIndex(args, 3, length, length, invoke);
         if (end > start) receiver.FillBytes(start, end - start, value);
         return receiver;
     }
 
-    internal static TsUint8ArrayValue CopyWithin(TsUint8ArrayValue receiver, TsValue[] args)
+    internal static TsUint8ArrayValue CopyWithin(TsUint8ArrayValue receiver, TsValue[] args, InvokeOwnMethod? invoke = null)
     {
         int length = receiver.Length;
-        int target = RelativeIndex(args[1], length, null);
-        int start = RelativeIndex(args[2], length, null);
-        int end = OptionalRangeIndex(args, 3, length, length);
+        int target = RelativeIndex(args[1], length, invoke);
+        int start = RelativeIndex(args[2], length, invoke);
+        int end = OptionalRangeIndex(args, 3, length, length, invoke);
         int count = Math.Min(end - start, length - target);
         if (count > 0) receiver.CopyWithin(target, start, count);
         return receiver;
     }
 
-    internal static TsUint8ArrayValue With(TsUint8ArrayValue receiver, TsValue[] args)
+    internal static TsUint8ArrayValue With(TsUint8ArrayValue receiver, TsValue[] args, InvokeOwnMethod? invoke = null)
     {
-        double index = StrictRelativeIndex(args[1], receiver.Length);
-        byte value = ToUint8(args[2]);
+        double index = StrictRelativeIndex(args[1], receiver.Length, invoke);
+        byte value = ToUint8(args[2], invoke);
         if (index < 0 || index >= receiver.Length)
             throw ScriptError("RangeError", "Index is outside the Uint8Array bounds");
         var bytes = receiver.CopyBytes();
@@ -97,14 +97,14 @@ internal static class Uint8ArrayOperations
         return new TsUint8ArrayValue(bytes);
     }
 
-    private static double StrictRelativeIndex(TsValue value, int length)
+    private static double StrictRelativeIndex(TsValue value, int length, InvokeOwnMethod? invoke)
     {
-        double index = ToIntegerOrInfinity(value, null);
+        double index = ToIntegerOrInfinity(value, invoke);
         return index < 0 ? length + index : index;
     }
 
-    private static int OptionalRangeIndex(TsValue[] args, int slot, int length, int fallback) =>
-        args.Length > slot && args[slot] is not TsVoid ? RelativeIndex(args[slot], length, null) : fallback;
+    private static int OptionalRangeIndex(TsValue[] args, int slot, int length, int fallback, InvokeOwnMethod? invoke) =>
+        args.Length > slot && args[slot] is not TsVoid ? RelativeIndex(args[slot], length, invoke) : fallback;
 
     internal static TsValue Set(TsUint8ArrayValue target, TsValue[] args, InvokeOwnMethod? invoke = null, ReadSourceProperty? read = null)
     {
