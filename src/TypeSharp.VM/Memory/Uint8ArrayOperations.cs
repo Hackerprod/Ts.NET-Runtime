@@ -24,6 +24,84 @@ internal static class Uint8ArrayOperations
         return view ? receiver.Subarray(start, end) : receiver.Slice(start, end);
     }
 
+    internal static TsValue At(TsUint8ArrayValue receiver, TsValue value)
+    {
+        double index = StrictRelativeIndex(value, receiver.Length);
+        return index >= 0 && index < receiver.Length
+            ? TsValue.FromInt32(receiver.Get((int)index))
+            : TsValue.Void;
+    }
+
+    internal static int Search(TsUint8ArrayValue receiver, TsValue[] args, bool reverse)
+    {
+        int length = receiver.Length;
+        if (length == 0) return -1;
+
+        // For lastIndexOf, omitted starts at the tail while explicit undefined is zero.
+        double start = args.Length > 2 ? StrictRelativeIndex(args[2], length) : reverse ? length - 1 : 0;
+        if (reverse)
+        {
+            if (start < 0) return -1;
+            start = Math.Min(start, length - 1);
+        }
+        else
+        {
+            if (start >= length) return -1;
+            start = Math.Max(start, 0);
+        }
+
+        // Do not use ToNumber/ToUint8 on a needle. Equality is numeric and exact.
+        if (!TryPrimitiveNumber(args[1], out double needle) || !(needle >= 0 && needle <= byte.MaxValue) ||
+            needle != Math.Truncate(needle))
+            return -1;
+        byte match = (byte)needle;
+        int step = reverse ? -1 : 1;
+        for (int index = (int)start; index >= 0 && index < length; index += step)
+            if (receiver.Get(index) == match) return index;
+        return -1;
+    }
+
+    internal static TsUint8ArrayValue Fill(TsUint8ArrayValue receiver, TsValue[] args)
+    {
+        byte value = ToUint8(args[1]);
+        int length = receiver.Length;
+        int start = OptionalRangeIndex(args, 2, length, 0);
+        int end = OptionalRangeIndex(args, 3, length, length);
+        if (end > start) receiver.FillBytes(start, end - start, value);
+        return receiver;
+    }
+
+    internal static TsUint8ArrayValue CopyWithin(TsUint8ArrayValue receiver, TsValue[] args)
+    {
+        int length = receiver.Length;
+        int target = RelativeIndex(args[1], length, null);
+        int start = RelativeIndex(args[2], length, null);
+        int end = OptionalRangeIndex(args, 3, length, length);
+        int count = Math.Min(end - start, length - target);
+        if (count > 0) receiver.CopyWithin(target, start, count);
+        return receiver;
+    }
+
+    internal static TsUint8ArrayValue With(TsUint8ArrayValue receiver, TsValue[] args)
+    {
+        double index = StrictRelativeIndex(args[1], receiver.Length);
+        byte value = ToUint8(args[2]);
+        if (index < 0 || index >= receiver.Length)
+            throw ScriptError("RangeError", "Index is outside the Uint8Array bounds");
+        var bytes = receiver.CopyBytes();
+        bytes[(int)index] = value;
+        return new TsUint8ArrayValue(bytes);
+    }
+
+    private static double StrictRelativeIndex(TsValue value, int length)
+    {
+        double index = ToIntegerOrInfinity(value, null);
+        return index < 0 ? length + index : index;
+    }
+
+    private static int OptionalRangeIndex(TsValue[] args, int slot, int length, int fallback) =>
+        args.Length > slot && args[slot] is not TsVoid ? RelativeIndex(args[slot], length, null) : fallback;
+
     internal static TsValue Set(TsUint8ArrayValue target, TsValue[] args, InvokeOwnMethod? invoke = null)
     {
         double offset = args.Length > 2 ? ToIntegerOrInfinity(args[2], invoke) : 0;

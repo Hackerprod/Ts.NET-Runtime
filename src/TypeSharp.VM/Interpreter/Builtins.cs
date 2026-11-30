@@ -255,6 +255,13 @@ public static class Builtins
                 return copy;
             },
             ["Uint8Array::set"] = args => Uint8ArrayOperations.Set(Bytes(args[0]), args),
+            ["Uint8Array::at"] = args => Uint8ArrayOperations.At(Bytes(args[0]), args[1]),
+            ["Uint8Array::includes"] = args => Bool(Uint8ArrayOperations.Search(Bytes(args[0]), args, reverse: false) >= 0),
+            ["Uint8Array::indexOf"] = args => TsValue.FromInt32(Uint8ArrayOperations.Search(Bytes(args[0]), args, reverse: false)),
+            ["Uint8Array::lastIndexOf"] = args => TsValue.FromInt32(Uint8ArrayOperations.Search(Bytes(args[0]), args, reverse: true)),
+            ["Uint8Array::fill"] = args => Uint8ArrayOperations.Fill(Bytes(args[0]), args),
+            ["Uint8Array::copyWithin"] = args => Uint8ArrayOperations.CopyWithin(Bytes(args[0]), args),
+            ["Uint8Array::with"] = args => Uint8ArrayOperations.With(Bytes(args[0]), args),
 
             // ── Map instance members (receiver = args[0]) ──
             ["Map::set"] = args =>

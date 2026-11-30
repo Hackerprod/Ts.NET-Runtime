@@ -203,6 +203,14 @@ public sealed class TsUint8ArrayValue : TsValue
 
     internal void Reverse() => Window.Reverse();
 
+    internal void FillBytes(int start, int count, byte value) => Window.Slice(start, count).Fill(value);
+
+    internal void CopyWithin(int target, int start, int count)
+    {
+        var window = Window;
+        window.Slice(start, count).CopyTo(window.Slice(target, count));
+    }
+
     internal void CopyTo(TsUint8ArrayValue target, int start) =>
         Window.CopyTo(target.Window.Slice(start, Length)); // Overlap-safe in both directions.
 

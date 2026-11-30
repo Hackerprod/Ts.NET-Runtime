@@ -161,6 +161,13 @@ interface Uint8Array extends ArrayLike<number> {
     set(source: Uint8Array | number[], offset?: number): void;
     reverse(): Uint8Array;
     toReversed(): Uint8Array;
+    at(index: number): number | undefined;
+    includes(searchElement: number, fromIndex?: number): boolean;
+    indexOf(searchElement: number, fromIndex?: number): number;
+    lastIndexOf(searchElement: number, fromIndex?: number): number;
+    fill(value: number, start?: number, end?: number): Uint8Array;
+    copyWithin(target: number, start: number, end?: number): Uint8Array;
+    with(index: number, value: number): Uint8Array;
 }
 interface Uint8ArrayConstructor {
     new (length: number): Uint8Array;

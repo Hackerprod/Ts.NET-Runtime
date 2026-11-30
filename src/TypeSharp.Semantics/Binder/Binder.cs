@@ -253,6 +253,22 @@ public sealed class Binder
         uint8ArrayGlobal.Methods["set"] = new TsMethod("set", TsType.Void, new List<TsParameter>());
         uint8ArrayGlobal.Methods["reverse"] = new TsMethod("reverse", uint8ArrayGlobal, new List<TsParameter>());
         uint8ArrayGlobal.Methods["toReversed"] = new TsMethod("toReversed", uint8ArrayGlobal, new List<TsParameter>());
+        var optionalPosition = new TsUnionType([TsType.Number, TsType.Undefined]);
+        TsParameter RequiredNumber(string name) => new(name, TsType.Number);
+        TsParameter OptionalPosition(string name) => new(name, optionalPosition) { HasDefault = true };
+        uint8ArrayGlobal.Methods["at"] = new TsMethod("at", optionalPosition, [RequiredNumber("index")]);
+        uint8ArrayGlobal.Methods["includes"] = new TsMethod("includes", TsType.Bool,
+            [RequiredNumber("searchElement"), OptionalPosition("fromIndex")]);
+        uint8ArrayGlobal.Methods["indexOf"] = new TsMethod("indexOf", TsType.Number,
+            [RequiredNumber("searchElement"), OptionalPosition("fromIndex")]);
+        uint8ArrayGlobal.Methods["lastIndexOf"] = new TsMethod("lastIndexOf", TsType.Number,
+            [RequiredNumber("searchElement"), OptionalPosition("fromIndex")]);
+        uint8ArrayGlobal.Methods["fill"] = new TsMethod("fill", uint8ArrayGlobal,
+            [RequiredNumber("value"), OptionalPosition("start"), OptionalPosition("end")]);
+        uint8ArrayGlobal.Methods["copyWithin"] = new TsMethod("copyWithin", uint8ArrayGlobal,
+            [RequiredNumber("target"), RequiredNumber("start"), OptionalPosition("end")]);
+        uint8ArrayGlobal.Methods["with"] = new TsMethod("with", uint8ArrayGlobal,
+            [RequiredNumber("index"), RequiredNumber("value")]);
         _classTypes["Uint8Array"] = uint8ArrayGlobal;
         _symbolTable.Define(new ClassSymbol("Uint8Array", uint8ArrayGlobal, default));
 
