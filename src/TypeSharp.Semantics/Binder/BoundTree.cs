@@ -359,6 +359,7 @@ public sealed class BoundArrayLiteralExpression : BoundNode
 
 public sealed class BoundAssignmentExpression : BoundNode
 {
+    internal bool IsSourceSimpleIndexWrite { get; init; }
     public BoundNode Target { get; }
     public BoundNode Value { get; }
 
@@ -506,6 +507,7 @@ public sealed class BoundObjectLiteralExpression : BoundNode
 
 public sealed class BoundIndexExpression : BoundNode
 {
+    internal bool IsSourceIndexRead { get; set; }
     public bool IsMapStorage { get; init; }
     public BoundNode Object { get; }
     public BoundNode Index { get; }

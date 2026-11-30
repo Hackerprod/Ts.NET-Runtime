@@ -922,8 +922,12 @@ public static class BytecodeCompiler
             case Opcode.ArrayAppend: writer.Write(Opcodes.ArrayAppend); break;
             case Opcode.ArrayAppendSpread: writer.Write(Opcodes.ArrayAppendSpread); break;
             case Opcode.NewGenerator: writer.Write(Opcodes.NewGenerator); break;
-            case Opcode.LoadElement: writer.Write(Opcodes.LoadElement); break;
-            case Opcode.StoreElement: writer.Write(Opcodes.StoreElement); break;
+            case Opcode.LoadElement:
+                writer.Write(instr.AllowOrdinaryIndexKey ? Opcodes.LoadOrdinaryIndex : Opcodes.LoadElement);
+                break;
+            case Opcode.StoreElement:
+                writer.Write(instr.AllowOrdinaryIndexKey ? Opcodes.StoreOrdinaryIndex : Opcodes.StoreElement);
+                break;
             case Opcode.LoadFunc:
                 writer.Write(Opcodes.LoadFunc);
                 writer.WriteInt32(instr.Operand0);

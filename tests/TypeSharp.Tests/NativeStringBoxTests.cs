@@ -37,7 +37,16 @@ public sealed class NativeStringBoxTests
         var compiled = Assert.Single(runtime.ActiveGeneration!.Modules).Value.Bytecode;
         using var cache = new MemoryStream();
         BytecodeSerializer.Serialize(cache, compiled);
-        Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(cache.ToArray().AsSpan(4)));
+        var bytes = cache.ToArray();
+        // This fixture alone includes a dynamic direct index key; the
+        // box still uses its legacy lane inside the ordinary-index envelope.
+        if (name == "14-property-write.ts")
+        {
+            Assert.Equal(14, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
+            Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8)));
+        }
+        else
+            Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
         cache.Position = 0;
         var warmed = BytecodeSerializer.Deserialize(cache);
         Assert.Equal(expected, Show(new Interpreter().Execute(warmed, "main")));

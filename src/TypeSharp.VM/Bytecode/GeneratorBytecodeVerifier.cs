@@ -292,7 +292,7 @@ public static partial class BytecodeVerifier
             Opcodes.CmpNeF32 or Opcodes.CmpNeF64 or Opcodes.CmpNeI32 or Opcodes.CmpNeI64 or
             Opcodes.CmpNeU64 or Opcodes.CmpStrictEqAny or Opcodes.CmpStrictNeAny or Opcodes.ConcatString or
             Opcodes.DeleteIndex or Opcodes.DivDecimal or Opcodes.DivF32 or Opcodes.DivF64 or
-            Opcodes.DivI32 or Opcodes.DivI64 or Opcodes.DivU64 or Opcodes.LoadElement or
+            Opcodes.DivI32 or Opcodes.DivI64 or Opcodes.DivU64 or Opcodes.LoadElement or Opcodes.LoadOrdinaryIndex or
             Opcodes.ModDecimal or Opcodes.ModF64 or Opcodes.ModI32 or Opcodes.ModI64 or
             Opcodes.ModU64 or Opcodes.MulDecimal or Opcodes.MulF32 or Opcodes.MulF64 or
             Opcodes.MulI32 or Opcodes.MulI64 or Opcodes.MulU64 or Opcodes.OrBool or
@@ -306,7 +306,7 @@ public static partial class BytecodeVerifier
             Opcodes.Return or Opcodes.StoreGlobal or Opcodes.StoreLocal or Opcodes.Throw or
             Opcodes.Yield => (1, -1),
             Opcodes.ArrayAppend or Opcodes.ArrayAppendSpread or Opcodes.CopyObjectFields or Opcodes.StoreField => (2, -2),
-            Opcodes.StoreElement => (3, -3),
+            Opcodes.StoreElement or Opcodes.StoreOrdinaryIndex => (3, -3),
             Opcodes.GCallMember or Opcodes.LoadObjectRestKey => (3, -2),
             Opcodes.NormalizeObjectRestKey => (2, -1),
             Opcodes.Call or Opcodes.CallTemplateMethod or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.MakeClosure or

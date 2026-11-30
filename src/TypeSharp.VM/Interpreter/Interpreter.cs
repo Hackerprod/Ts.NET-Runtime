@@ -2210,10 +2210,18 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.LoadOrdinaryIndex:
                 case Opcodes.LoadElement: // LOAD_ELEMENT
                 {
                     var index = frame.Pop();
                     var target = frame.Pop();
+                    if (op == Opcodes.LoadOrdinaryIndex &&
+                        TryOrdinaryIndexPair(target, index, module, ctx, out var receiver, out var key))
+                    {
+                        using var conversion = NewOrdinaryIndexConversion(key, module, ctx, frame);
+                        frame.Push(receiver.Value.GetField(conversion.ToText(key)));
+                        break;
+                    }
                     frame.Push(target switch
                     {
                         TsRegexValue regex => NativeRegex.ReadProperty(regex, NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame))),
@@ -2223,11 +2231,19 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.StoreOrdinaryIndex:
                 case Opcodes.StoreElement: // STORE_ELEMENT
                 {
                     var value = frame.Pop();
                     var index = frame.Pop();
                     var target = frame.Pop();
+                    if (op == Opcodes.StoreOrdinaryIndex &&
+                        TryOrdinaryIndexPair(target, index, module, ctx, out var receiver, out var key))
+                    {
+                        using var conversion = NewOrdinaryIndexConversion(key, module, ctx, frame);
+                        receiver.Value.SetField(conversion.ToText(key), value);
+                        break;
+                    }
                     if (target is TsArrayValue arrVal)
                         arrVal.Value.Set(AsInt32(index), value);
                     else if (target is TsUint8ArrayValue bytesVal)
@@ -3854,6 +3870,30 @@ public sealed partial class Interpreter
         !context.IsDisposed &&
         ReferenceEquals(receiver.Value.StringAllocationContext, context.MathIdentity) &&
         ReferenceEquals(receiver.Value.StringLiteralImage, module.MathIdentity);
+
+    private static bool TryOrdinaryIndexPair(TsValue target, TsValue index, BytecodeModule module, ExecutionContext context,
+        out TsObjectValue receiver, out TsObjectValue key)
+    {
+        receiver = null!;
+        key = null!;
+        if (target is not TsObjectValue obj || index is not TsObjectValue selector ||
+            !IsOrdinaryIndexLiteral(obj, module, context) || !IsOrdinaryIndexLiteral(selector, module, context) ||
+            // The old literal sentinel also goes through ordinary ctor lookup.
+            module.FunctionIndex.ContainsKey("Object::.ctor"))
+            return false;
+        receiver = obj;
+        key = selector;
+        return true;
+    }
+
+    private static bool IsOrdinaryIndexLiteral(TsObjectValue value, BytecodeModule module, ExecutionContext context) =>
+        value.Value is { NativeStringBacking: null, NativeDateTimestamp: null, MathHooks: null, Uint8SlotOrigin: null } &&
+        IsLiveStringLiteral(value, module, context);
+
+    private NativeString.Conversion NewOrdinaryIndexConversion(TsObjectValue key, BytecodeModule module,
+        ExecutionContext context, CallFrame caller) =>
+        NativeString.Conversion.Create(context, (candidate, _) => ReferenceEquals(candidate, key),
+            (candidate, textHint) => StringObjectPrimitive(candidate, textHint, module, context, caller));
 
     private static bool TryGetStringInheritedHooks(TsObjectValue receiver, BytecodeModule module, ExecutionContext context,
         out BytecodeFunction? value, out BytecodeFunction? text)

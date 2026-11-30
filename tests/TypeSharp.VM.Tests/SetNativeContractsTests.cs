@@ -76,7 +76,10 @@ public sealed class SetNativeContractsTests
     [Fact]
     public void SizeWriteThrowsAfterReceiverKeyAndValueEvaluation()
     {
-        Check(SizeWrite, """[["receiver","key","rhs","TypeError"],1]""", "main", Opcodes.StoreElement);
+        // Same erased native receiver and dynamic key, now encoded as the
+        // private ordinary-index store; its ineligible Set still takes the old route.
+        const byte storeOrdinaryIndex = 0xD4;
+        Check(SizeWrite, """[["receiver","key","rhs","TypeError"],1]""", "main", storeOrdinaryIndex);
     }
 
     [Fact]

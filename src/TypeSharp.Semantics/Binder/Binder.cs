@@ -3760,7 +3760,10 @@ public sealed class Binder
             ? BindMemberAccess(member, constantUse: NumberConstantUse.Write)
             : BindExpression(unary.Operand);
         if (writesOperand)
+        {
+            MarkIndexReferenceRoot(operand);
             ReportUnsupportedIncrementTarget(unary, operand);
+        }
         var resultType = InferUnaryResultType(operand.Type, unary.OperatorToken.Kind);
 
         return new BoundUnaryExpression(unary.OperatorToken.Kind, operand, unary.IsPrefix, resultType);
@@ -3849,6 +3852,7 @@ public sealed class Binder
                     && call.Arguments.All(arg => arg is not SpreadExpressionSyntax),
                 constantUse: NumberConstantUse.Call, taggedReceiver: tagged)
             : BindExpression(call.Callee);
+        MarkIndexReferenceRoot(callee);
 
         TsType returnType = tagged && callee.Type is TsAnyType ? TsType.Any : TsType.Void;
         List<CallParameter>? expectedParams = null;
@@ -4776,6 +4780,7 @@ public sealed class Binder
             ? BindMemberAccess(member, constantUse: NumberConstantUse.Write)
             : BindExpression(assign.Target);
         _bindingAssignmentTarget = previousBindingAssignmentTarget;
+        MarkIndexReferenceRoot(target);
         var value = BindExpression(assign.Value);
 
         // Compound assignments (`x += y`) desugar to `x = x <op> y`.
@@ -4852,7 +4857,21 @@ public sealed class Binder
                 assignedLocal.ClassValue = null;
         }
 
-        return new BoundAssignmentExpression(target, value);
+        return new BoundAssignmentExpression(target, value)
+        {
+            IsSourceSimpleIndexWrite = assign.OperatorToken.Kind == TokenKind.Equals &&
+                target is BoundIndexExpression { IsNullConditional: false }
+        };
+    }
+
+    // Only the index reference itself is excluded. Its receiver and key
+    // are independently evaluated values and can themselves be source reads.
+    private static void MarkIndexReferenceRoot(BoundNode root)
+    {
+        while (root is BoundCastExpression cast)
+            root = cast.Operand;
+        if (root is BoundIndexExpression index)
+            index.IsSourceIndexRead = false;
     }
 
     private BoundDestructuringAssignmentExpression BindDestructuringAssignment(AssignmentExpressionSyntax assign)
@@ -5060,6 +5079,7 @@ public sealed class Binder
     private BoundNode BindDestructuringTarget(ExpressionSyntax target)
     {
         var bound = BindExpression(target);
+        MarkIndexReferenceRoot(bound);
         if (bound is not (BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression))
             _diagnostics.Error("Invalid destructuring assignment target", target.Range.Start);
         return bound;
@@ -5516,6 +5536,7 @@ public sealed class Binder
                 // Evaluate operand for side effects, result discarded.
                 // `delete <non-target>` is a no-op returning false.
                 var operand = BindExpression(deleteExpr.Operand);
+                MarkIndexReferenceRoot(operand);
                 return new BoundDeleteNonReferenceExpression(operand);
             }
         }
@@ -5813,7 +5834,8 @@ public sealed class Binder
             resultType = new TsNullableType(resultType);
         return new BoundIndexExpression(obj, index, resultType, indexExpr.IsNullConditional)
         {
-            IsMapStorage = objType is TsMapType
+            IsMapStorage = objType is TsMapType,
+            IsSourceIndexRead = true
         };
     }
 

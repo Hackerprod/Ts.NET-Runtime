@@ -235,7 +235,8 @@ public static partial class BytecodeVerifier
                 Fail(function, "GStart requires a synchronous generator at offset zero");
             if (opcode is >= Opcodes.GBlock and <= Opcodes.GEndFinally && !structured)
                 Fail(function, "generator region instruction without GStart");
-            needsScopedStackCheck |= opcode == Opcodes.GCallMember || IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode);
+            needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
+                IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode);
             ValidateOperands(function, opcode, code, ip, branches);
             ip += format.OperandBytes;
             boundaries.Add(ip);
@@ -284,6 +285,18 @@ public static partial class BytecodeVerifier
         foreach (var function in module.Functions)
             for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
                 if (IsTaggedReferenceOpcode(function.Instructions[at])) return true;
+        return false;
+    }
+
+    private static bool IsOrdinaryIndexOpcode(byte opcode) =>
+        opcode is Opcodes.LoadOrdinaryIndex or Opcodes.StoreOrdinaryIndex;
+
+    // Called only on verified instruction streams.
+    internal static bool HasOrdinaryIndexExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (IsOrdinaryIndexOpcode(function.Instructions[at])) return true;
         return false;
     }
 

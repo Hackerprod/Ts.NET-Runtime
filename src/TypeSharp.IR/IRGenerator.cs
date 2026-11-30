@@ -1640,7 +1640,7 @@ public sealed partial class IRGenerator
                     Opcode.LoadConst_Regex, 0, 0, $"{regex.Pattern}\0{regex.Flags}"));
                 break;
             case BoundIndexExpression indexExpr:
-                GenerateIndex(indexExpr);
+                GenerateIndex(indexExpr, ordinaryKey: indexExpr.IsSourceIndexRead && !IsFixedLiteralIndexKey(indexExpr.Index));
                 break;
             case BoundEnumerateKeysExpression enumerateKeys:
                 GenerateExpression(enumerateKeys.Operand);
@@ -3306,23 +3306,29 @@ public sealed partial class IRGenerator
 
     // Known Maps address storage by raw key. A generic index remains a
     // runtime dispatch, where the spelling "size" is the native property.
-    private void EmitLoadIndex(bool mapStorage, bool erased = false)
+    // Literal loads and unary negation of a literal cannot return an
+    // ordinary object. Preserve their original encodings (including -0).
+    private static bool IsFixedLiteralIndexKey(BoundNode key) =>
+        key is BoundLiteralExpression or BoundUnaryExpression
+            { Operator: TokenKind.Minus, Operand: BoundLiteralExpression };
+
+    private void EmitLoadIndex(bool mapStorage, bool erased = false, bool ordinaryKey = false)
     {
-        if (!mapStorage && erased) EmitGuardedMapIndex(Opcode.LoadElement, MapReadMember, 2);
+        if (!mapStorage && erased) EmitGuardedMapIndex(Opcode.LoadElement, MapReadMember, 2, ordinaryKey);
         else _currentBlock!.Instructions.Add(mapStorage
             ? new Instruction(Opcode.Call, 0, 2, "Map::get")
-            : new Instruction(Opcode.LoadElement));
+            : new Instruction(Opcode.LoadElement) { AllowOrdinaryIndexKey = ordinaryKey });
     }
 
-    private void EmitStoreIndex(bool mapStorage, bool erased = false)
+    private void EmitStoreIndex(bool mapStorage, bool erased = false, bool ordinaryKey = false)
     {
         if (mapStorage)
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 3, "Map::set"));
             _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
         }
-        else if (erased) EmitGuardedMapIndex(Opcode.StoreElement, MapWriteMember, 3);
-        else _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreElement));
+        else if (erased) EmitGuardedMapIndex(Opcode.StoreElement, MapWriteMember, 3, ordinaryKey);
+        else _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreElement) { AllowOrdinaryIndexKey = ordinaryKey });
     }
 
     private void EmitDeleteIndex(bool mapStorage, bool erased = false)
@@ -3333,7 +3339,7 @@ public sealed partial class IRGenerator
             : new Instruction(Opcode.DeleteIndex));
     }
 
-    private void EmitGuardedMapIndex(Opcode original, string operation, int arity)
+    private void EmitGuardedMapIndex(Opcode original, string operation, int arity, bool ordinaryKey = false)
     {
         // The original operation's already-evaluated operands are on the stack.
         int valueSlot = -1;
@@ -3365,7 +3371,7 @@ public sealed partial class IRGenerator
 
         _currentBlock = fallback;
         Reload();
-        _currentBlock.Instructions.Add(new Instruction(original));
+        _currentBlock.Instructions.Add(new Instruction(original) { AllowOrdinaryIndexKey = ordinaryKey });
         EmitBranch(join.Id);
         _currentBlock = join;
 
@@ -3377,13 +3383,13 @@ public sealed partial class IRGenerator
         }
     }
 
-    private void GenerateIndex(BoundIndexExpression index, int? objectSlot = null, int? indexSlot = null, bool allowMapDispatch = true)
+    private void GenerateIndex(BoundIndexExpression index, int? objectSlot = null, int? indexSlot = null, bool allowMapDispatch = true, bool ordinaryKey = false)
     {
         GenerateExpressionOrLoadCaptured(index.Object, objectSlot);
         if (!index.IsNullConditional)
         {
             GenerateExpressionOrLoadCaptured(index.Index, indexSlot);
-            EmitLoadIndex(index.IsMapStorage, allowMapDispatch && IsEligibleErasedMapIndex(index.Object.Type, index.Index));
+            EmitLoadIndex(index.IsMapStorage, allowMapDispatch && IsEligibleErasedMapIndex(index.Object.Type, index.Index), ordinaryKey);
             return;
         }
 
@@ -3406,7 +3412,7 @@ public sealed partial class IRGenerator
         _currentBlock = loadBlock;
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
         GenerateExpressionOrLoadCaptured(index.Index, indexSlot);
-        EmitLoadIndex(index.IsMapStorage, allowMapDispatch && IsEligibleErasedMapIndex(index.Object.Type, index.Index));
+        EmitLoadIndex(index.IsMapStorage, allowMapDispatch && IsEligibleErasedMapIndex(index.Object.Type, index.Index), ordinaryKey);
         EmitBranch(endBlock.Id);
         _currentBlock = endBlock;
     }
@@ -3576,7 +3582,8 @@ public sealed partial class IRGenerator
             EmitLoadLocal(tmpIndexObj);
             EmitLoadLocal(tmpIndexIdx);
             EmitLoadLocal(tmpIndexVal);
-            EmitStoreIndex(indexTarget.IsMapStorage, IsEligibleErasedMapIndex(indexTarget.Object.Type, indexTarget.Index));
+            EmitStoreIndex(indexTarget.IsMapStorage, IsEligibleErasedMapIndex(indexTarget.Object.Type, indexTarget.Index),
+                assign.IsSourceSimpleIndexWrite && !IsFixedLiteralIndexKey(indexTarget.Index));
         }
         else if (assign.Target is BoundVariableExpression boxedTarget && IsBoxedSymbol(boxedTarget.Symbol))
         {
