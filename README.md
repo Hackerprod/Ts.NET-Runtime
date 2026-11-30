@@ -359,3 +359,19 @@ npm run format
 ## License
 
 MIT
+
+### Ordinary `String.raw`
+
+Use an ordinary call, e.g. `String.raw({ raw: ["A", "B"] }, "X")` returns
+`"AXB"`. The same canonical function can be saved and called without a
+receiver. Tagged-template syntax such as ``String.raw`...``` is not supported;
+it does not call the function. This does not affect ordinary template strings.
+
+The intrinsic reads represented array-like data, not an iterator. It supports
+own data fields, arrays (including holes), Uint8Array elements, and UTF-16
+indices on strings and live native String boxes. It can read an already verified
+class length getter when no own length field is present; it does not implement
+general property descriptors or invoke a declared `raw` or index getter.
+Length is read once, while subsequent indices are read live. The audited UTF-16
+output/intermediate ceiling is 1,073,741,759 code units. Execution, memory and
+cancellation limits generally stop oversized work much sooner.

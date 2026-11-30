@@ -137,17 +137,21 @@ internal static class NativeString
     internal static readonly TsFunctionValue Root = new("String");
     private static readonly TsFunctionValue FromCharCode = new("String.fromCharCode");
     private static readonly TsFunctionValue FromCodePoint = new("String.fromCodePoint");
+    private static readonly TsFunctionValue Raw = new("String.raw");
 
     internal static TsFunctionValue? ReadFactory(TsValue receiver, string key) =>
         !ReferenceEquals(receiver, Root) ? null : key switch
         {
             "fromCharCode" => FromCharCode,
             "fromCodePoint" => FromCodePoint,
+            "raw" => Raw,
             _ => null
         };
 
     internal static bool IsFactoryReference(TsValue value) =>
-        ReferenceEquals(value, FromCharCode) || ReferenceEquals(value, FromCodePoint);
+        ReferenceEquals(value, FromCharCode) || ReferenceEquals(value, FromCodePoint) || IsRawReference(value);
+
+    internal static bool IsRawReference(TsValue value) => ReferenceEquals(value, Raw);
 
     internal static TsValue InvokeFactory(TsValue factory, ReadOnlySpan<TsValue> args, Conversion conversion)
     {
@@ -210,6 +214,135 @@ internal static class NativeString
         return TsValue.FromString(length == 0 ? string.Empty : new string(buffer, 0, length));
     }
 
+    internal static TsValue InvokeRaw(ReadOnlySpan<TsValue> args, Conversion conversion,
+        Func<TsObjectValue, TsStringValue?> liveBoxBacking, Func<TsObjectValue, TsValue> readLengthGetter)
+    {
+        const long maxSafeLength = (1L << 53) - 1;
+        conversion.Charge(1);
+        var template = args.IsEmpty ? TsValue.Void : args[0];
+        if (template is TsNull or TsVoid)
+            throw Error("TypeError", "String.raw requires a non-nullish template");
+        // Own data only. A class's typed getter dispatch does not implement
+        // ordinary dynamic descriptor reads.
+        if (template is not TsObjectValue obj || !obj.Value.Fields.TryGetValue("raw", out var raw) ||
+            raw is TsNull or TsVoid)
+            throw Error("TypeError", "String.raw requires a non-nullish raw value");
+
+        conversion.Charge(1);
+        TsStringValue? backing = raw switch
+        {
+            TsStringValue text => text,
+            TsObjectValue box => liveBoxBacking(box),
+            _ => null,
+        };
+        conversion.Reserve(48); // transient length value and collector object
+        TsValue lengthValue = backing != null ? TsValue.FromInt32(backing.Value.Length) : raw switch
+        {
+            TsArrayValue array => TsValue.FromInt32(array.Value.Count),
+            TsUint8ArrayValue bytes => TsValue.FromInt32(bytes.Length),
+            TsObjectValue container => container.Value.Fields.TryGetValue("length", out var length)
+                ? length : readLengthGetter(container),
+            _ => TsValue.Void,
+        };
+        double number = conversion.ToNumber(lengthValue);
+        long count = double.IsNaN(number) || number <= 0 ? 0 :
+            number >= maxSafeLength ? maxSafeLength : (long)Math.Truncate(number);
+
+        var result = new RawTextBuffer(conversion);
+        Span<char> scratch = stackalloc char[16]; // maximum decimal digits for 2^53-1
+        for (long i = 0; i < count; i++)
+        {
+            conversion.Charge(1);
+            if (backing != null && i < backing.Value.Length)
+            {
+                scratch[0] = backing.Value[(int)i];
+                result.Append(scratch[..1]); // no per-code-unit managed string allocation
+            }
+            else if (raw is TsUint8ArrayValue bytes && i < bytes.Length)
+            {
+                bytes.Get((int)i).TryFormat(scratch, out int units, provider: CultureInfo.InvariantCulture);
+                conversion.Charge(units);
+                result.Append(scratch[..units]);
+            }
+            else
+            {
+                TsValue segment = TsValue.Void;
+                if (raw is TsArrayValue array && i < array.Value.Count)
+                    segment = array.Value.Get((int)i);
+                else if (raw is TsObjectValue container)
+                {
+                    i.TryFormat(scratch, out int units, provider: CultureInfo.InvariantCulture);
+                    long keyBytes = 64 + 2L * units;
+                    conversion.Charge(units);
+                    conversion.Reserve(keyBytes);
+                    container.Value.Fields.TryGetValue(new string(scratch[..units]), out var own);
+                    conversion.Release(keyBytes); // the transient lookup key never escapes
+                    segment = own ?? TsValue.Void;
+                }
+                result.Append(conversion.ToText(segment).AsSpan());
+            }
+
+            long next = i + 1;
+            if (next < count && next < args.Length)
+                result.Append(conversion.ToText(args[(int)next]).AsSpan());
+        }
+        return TsValue.FromString(result.Finish());
+    }
+
+    // Keep a CLR-sized UTF-16 string (including header/terminator) within
+    // signed byte size. The normal configurable VM limits are much smaller.
+    internal const int RawTextCeiling = int.MaxValue / sizeof(char) - 64;
+
+    // Used by assembly and every raw-owned Join, including simulated boundary tests.
+    internal static (int Length, int Capacity) RawTextSize(int length, int capacity, int append, int ceiling = RawTextCeiling)
+    {
+        if (length < 0 || capacity < length || append < 0 || ceiling > RawTextCeiling || capacity > ceiling)
+            throw new ArgumentOutOfRangeException(nameof(length), "Invalid String.raw collector size");
+        long required = (long)length + append;
+        if (required > ceiling)
+            throw Error("RangeError", "Invalid string length");
+        long next = required <= capacity ? capacity : Math.Max(required, Math.Min(ceiling, 2L * capacity));
+        return ((int)required, (int)next);
+    }
+
+    private sealed class RawTextBuffer(Conversion conversion)
+    {
+        private char[] _buffer = [];
+        private int _length;
+
+        internal void Append(ReadOnlySpan<char> text)
+        {
+            var (length, capacity) = RawTextSize(_length, _buffer.Length, text.Length);
+            conversion.Charge(1L + text.Length);
+            if (capacity != _buffer.Length)
+            {
+                conversion.Charge((long)capacity + _length);
+                conversion.Reserve(Storage(capacity)); // even while old storage is live
+                var next = new char[capacity];
+                _buffer.AsSpan(0, _length).CopyTo(next);
+                if (_buffer.Length != 0)
+                    conversion.Release(Storage(_buffer.Length));
+                _buffer = next;
+            }
+            text.CopyTo(_buffer.AsSpan(_length));
+            _length = length;
+        }
+
+        private static long Storage(int units) => 64 + 2L * units;
+
+        internal string Finish()
+        {
+            RawTextSize(_length, _buffer.Length, 0);
+            conversion.Output(_length); // scratch and output overlap during finalization
+            string text = _length == 0 ? string.Empty : new string(_buffer, 0, _length);
+            if (_buffer.Length != 0)
+                conversion.Release(Storage(_buffer.Length));
+            _buffer = [];
+            _length = 0;
+            return text;
+        }
+    }
+
     private static TsValue Slot(TsValue[] args, int index) => index < args.Length ? args[index] : TsValue.Void;
 
     internal static TsValue ConvertValue(TsValue[] args) =>
@@ -253,20 +386,23 @@ internal static class NativeString
     // Each operation owns a delta in the live context ledger. Count allocations
     // conservatively until return, including old+new collector capacity at growth
     // and outer collector storage still live across an ordinary managed hook.
+    // Raw selects a bounded collector for all its joins; their produced text,
+    // traversal scratch and scalar formatting reservations stay charged until
+    // scope end. Replacement buffers and temporary lookup keys release earlier.
     // Nothing here changes property keys or RegExp's established scalar/array text.
     internal sealed class Conversion(ExecutionContext context, Func<TsObjectValue, bool, bool> isProven,
-        Func<TsObjectValue, bool, TsValue> convertObject) : IDisposable
+        Func<TsObjectValue, bool, TsValue> convertObject, bool raw) : IDisposable
     {
         private long _reserved;
 
         internal static Conversion Create(ExecutionContext context, Func<TsObjectValue, bool, bool> isProven,
-            Func<TsObjectValue, bool, TsValue> convertObject)
+            Func<TsObjectValue, bool, TsValue> convertObject, bool raw = false)
         {
             const int baseline = 256;
             context.CheckCancellation();
             long pending = checked(context.PendingNativeStringBytes + baseline);
             CheckSpace(context, pending);
-            var operation = new Conversion(context, isProven, convertObject) { _reserved = baseline };
+            var operation = new Conversion(context, isProven, convertObject, raw) { _reserved = baseline };
             context.PendingNativeStringBytes = pending;
             return operation;
         }
@@ -331,11 +467,15 @@ internal static class NativeString
             if (value is TsObjectValue receiver && isProven(receiver, admittedPair))
             {
                 value = convertObject(receiver, true);
+                if (raw) Charge(0);
                 Reserve(0); // hooks may have allocated in the same live execution heap
             }
             if (value is TsMapValue) return "[object Map]";
             if (value is TsSetValue) return "[object Set]";
             if (value is TsStringValue text) return text.Value;
+
+            if (raw)
+                return RawScalarText(value);
 
             if (value is TsBigIntValue integer)
             {
@@ -348,12 +488,84 @@ internal static class NativeString
             return Text(value);
         }
 
+        private string RawScalarText(TsValue value)
+        {
+            // These two fallback representations can be input-sized.
+            // Bound byte-array join at each step, not by assuming 3 digits per
+            // byte all occur. Other scalar text is fixed or checked up front.
+            if (value is TsUint8ArrayValue bytes)
+            {
+                Reserve(48);
+                var result = new RawTextBuffer(this);
+                Span<char> scratch = stackalloc char[3];
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    if (i != 0) result.Append(",".AsSpan());
+                    bytes.Get(i).TryFormat(scratch, out int units, provider: CultureInfo.InvariantCulture);
+                    Charge(units);
+                    result.Append(scratch[..units]);
+                }
+                return result.Finish();
+            }
+            if (value is TsObjectValue)
+                return "[object Object]";
+            if (value is TsRegexValue regex)
+            {
+                long units = 2L + regex.Pattern.Length + regex.Flags.Length;
+                if (units > RawTextCeiling) throw Error("RangeError", "Invalid string length");
+                Charge(units);
+                Reserve(128 + 2L * units);
+                return NativeRegex.ScriptText(regex);
+            }
+            if (value is TsFunctionValue function)
+            {
+                long units = 11L + function.FunctionName.Length;
+                if (units > RawTextCeiling) throw Error("RangeError", "Invalid string length");
+                Charge(units);
+                Reserve(64 + 2L * units);
+                return Text(value);
+            }
+
+            if (value is TsBigIntValue integer)
+            {
+                long bits = integer.Value.GetBitLength();
+                // floor((bits-1)*log10(2))+1 has the stated lower bound.
+                // Use a nonoverflowing, conservative test before formatting.
+                if (bits > (RawTextCeiling + 1L) * 10 / 3)
+                    throw Error("RangeError", "Invalid string length");
+                long words = bits / 32;
+                Charge(1 + bits + words * words);
+                long widthBound = bits / 3 + 2;
+                Reserve(512 + 12L * widthBound); // formatting workspace and resulting string
+                if (widthBound <= RawTextCeiling)
+                    return Text(value);
+
+                // Borderline fit cannot be decided from bit length alone.
+                // Do not let the formatter create an over-ceiling string.
+                Charge(RawTextCeiling);
+                Reserve(64 + 2L * RawTextCeiling);
+                var buffer = new char[RawTextCeiling];
+                if (!integer.Value.TryFormat(buffer, out int units, provider: CultureInfo.InvariantCulture))
+                    throw Error("RangeError", "Invalid string length");
+                Output(units);
+                string result = new(buffer, 0, units);
+                Release(64 + 2L * RawTextCeiling);
+                return result;
+            }
+            // Bounded canonical numeric formatting, primitive constants and
+            // fixed-size fallback representations.
+            Charge(32);
+            Reserve(256);
+            return Text(value);
+        }
+
         internal double ToNumber(TsValue value, bool admittedPair = false)
         {
             Charge(1);
             if (value is TsObjectValue receiver && isProven(receiver, admittedPair))
             {
                 value = convertObject(receiver, false);
+                if (raw) Charge(0);
                 Reserve(0);
             }
             if (value is TsArrayValue array)
@@ -361,14 +573,18 @@ internal static class NativeString
                 string joined = Join(array.Value);
                 return Parse(joined);
             }
+            if (raw && value is TsUint8ArrayValue) return Parse(RawScalarText(value));
             if (value is TsStringValue text) return Parse(text.Value);
             return Number(value);
         }
 
         private double Parse(string text)
         {
-            Charge(text.Length);
-            Reserve(128 + 8L * text.Length);
+            // Raw may parse very long radix or decimal text. Bound work and
+            // scratch with wide arithmetic, without a text-output RangeError
+            // for input that is merely read rather than created.
+            Charge(raw ? 1L + 4L * text.Length : text.Length);
+            Reserve(raw ? 1024 + 16L * text.Length : 128 + 8L * text.Length);
             return EcmaNumberText.Parse(text);
         }
 
@@ -382,18 +598,32 @@ internal static class NativeString
         private string Join(TsArray array)
         {
             Reserve(256 + 8 * 128);
+            if (raw) Charge(8);
             var active = new HashSet<TsArray>(8, ReferenceEqualityComparer.Instance);
             var levels = new Level[8];
-            var result = new StringBuilder();
+            var result = raw ? null : new StringBuilder();
+            var bounded = raw ? new RawTextBuffer(this) : null;
             int depth = 0;
+
+            void AppendJoin(ReadOnlySpan<char> piece)
+            {
+                if (bounded != null) bounded.Append(piece);
+                else Append(result!, piece);
+            }
 
             void Push(TsArray next)
             {
                 if (depth == levels.Length)
                 {
-                    int size = checked(depth * 2);
+                    long wide = 2L * depth;
+                    // Sufficient room for Level[], both HashSet tables and
+                    // the prime-capacity slack in EnsureCapacity. No count or
+                    // byte-size narrowing before checking growth.
+                    if (raw && wide > Array.MaxLength / 128)
+                        throw new InvalidOperationException("Memory limit exceeded while joining String.raw array");
+                    int size = checked((int)wide);
                     Reserve(128L * size);
-                    Charge(depth);
+                    Charge(raw ? wide + depth : depth);
                     Array.Resize(ref levels, size);
                     active.EnsureCapacity(size);
                 }
@@ -414,7 +644,7 @@ internal static class NativeString
                 }
 
                 int slot = level.Next++;
-                if (slot != 0) Append(result, ",".AsSpan());
+                if (slot != 0) AppendJoin(",".AsSpan());
                 if (level.Array.IsHole(slot)) continue;
                 var value = level.Array.Get(slot);
                 if (value is TsNull or TsVoid) continue;
@@ -423,9 +653,9 @@ internal static class NativeString
                     if (!active.Contains(nested.Value)) Push(nested.Value);
                     continue;
                 }
-                Append(result, ScalarText(value).AsSpan());
+                AppendJoin(ScalarText(value).AsSpan());
             }
-            return Finish(result);
+            return bounded != null ? bounded.Finish() : Finish(result!);
         }
 
         internal void Append(StringBuilder target, ReadOnlySpan<char> piece)

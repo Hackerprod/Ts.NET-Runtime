@@ -3594,14 +3594,15 @@ public sealed class Interpreter
             module.Uint8SlotOrigins?.TryGetTargets(receiver.Value.Uint8SlotOrigin, out value, out text) == true;
     }
 
-    private NativeString.Conversion NewStringConversion(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
+    private NativeString.Conversion NewStringConversion(BytecodeModule module, ExecutionContext context, CallFrame caller,
+        bool raw = false) =>
         NativeString.Conversion.Create(context, (receiver, admittedPair) =>
                 IsLiveStringBox(receiver, context) ||
                 HasStringAllocationProof(receiver, module, context) ||
                 TryGetStringInheritedHooks(receiver, module, context, out _, out _) ||
                 IsLiveStringLiteral(receiver, module, context) && (admittedPair ||
                     receiver.Value.Fields.ContainsKey("toString") || receiver.Value.Fields.ContainsKey("valueOf")),
-            (receiver, textHint) => StringObjectPrimitive(receiver, textHint, module, context, caller));
+            (receiver, textHint) => StringObjectPrimitive(receiver, textHint, module, context, caller), raw);
 
     private static bool IsStringHookTarget(BytecodeFunction target) =>
         !target.IsAsync && !target.IsGenerator && !target.Name.EndsWith("::.ctor", StringComparison.Ordinal);
@@ -4258,6 +4259,24 @@ public sealed class Interpreter
         }
         result = TsValue.Void;
         if (!NativeString.IsFactoryReference(callable)) return false;
+        if (NativeString.IsRawReference(callable))
+        {
+            using var rawConversion = NewStringConversion(module, context, caller, raw: true);
+            result = NativeString.InvokeRaw(args, rawConversion,
+                receiver => IsLiveStringBox(receiver, context) ? receiver.Value.NativeStringBacking : null,
+                receiver =>
+                {
+                    if (context.IsDisposed ||
+                        module.Uint8LengthOrigins?.GetGetter(receiver.Value.Uint8LengthOrigin) is not { } getter)
+                        return TsValue.Void;
+                    var length = CallUint8ArraySourceMethod(getter, receiver, module, context, caller);
+                    rawConversion.Charge(0);
+                    rawConversion.Reserve(0);
+                    return length;
+                });
+            return true;
+        }
+
         using var conversion = NewStringConversion(module, context, caller);
         result = NativeString.InvokeFactory(callable, args, conversion);
         return true;

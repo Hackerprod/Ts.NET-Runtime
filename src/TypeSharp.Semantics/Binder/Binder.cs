@@ -2157,7 +2157,9 @@ public sealed class Binder
         {
             IsExported = varDecl.IsExported,
             DeclaredWithoutInitializer = initializer == null,
-            HasKnownAssignment = initializer != null
+            HasKnownAssignment = initializer != null,
+            IsInferredNativeStringRawRoot = varDecl.IsConst && varDecl.TypeAnnotation == null &&
+                IsProvenNativeStringRawRoot(initializer)
         };
         // AG: si la variable contiene el valor-clase de una expresión de clase
         // (`let C = class {...}`) o de una clase declarada (`let K = C`), los
@@ -4149,14 +4151,26 @@ public sealed class Binder
 
     private enum NumberConstantUse { Read, Write, Call }
 
+    // Unlike the original root load bit, alias proof never changes how IR loads
+    // the symbol. In particular a closure must still read the real capture.
+    private static bool IsProvenNativeStringRawRoot(BoundNode? receiver) =>
+        receiver is BoundVariableExpression { IsNativeStringRoot: true } or
+            BoundVariableExpression { Symbol: LocalSymbol { IsInferredNativeStringRawRoot: true } };
+
+    private static TsFunctionType NativeStringRawSignature() => new(
+        [new TsParameter("template", TsType.Any) { HasDefault = true },
+         new TsParameter("substitutions", new TsArrayType(TsType.Any)) { IsRest = true }],
+        TsType.String);
+
     private BoundNode BindMemberAccess(MemberAccessExpressionSyntax member, bool allowBuiltinNumberStaticCall = false,
         NumberConstantUse constantUse = NumberConstantUse.Read)
     {
         var obj = BindExpression(member.Object);
-        if (obj is BoundVariableExpression { IsNativeStringRoot: true } &&
-            member.MemberName is "fromCharCode" or "fromCodePoint")
+        bool raw = member.MemberName == "raw" && IsProvenNativeStringRawRoot(obj);
+        if (raw || (obj is BoundVariableExpression { IsNativeStringRoot: true } &&
+            member.MemberName is "fromCharCode" or "fromCodePoint"))
         {
-            var signature = new TsFunctionType(
+            var signature = raw ? NativeStringRawSignature() : new TsFunctionType(
                 [new TsParameter("values", new TsArrayType(TsType.Number)) { IsRest = true }], TsType.String);
             return new BoundMemberAccessExpression(obj,
                 new PropertySymbol(member.MemberName, signature, member.Range) { IsReadonly = true },
@@ -5556,6 +5570,11 @@ public sealed class Binder
             TsStringBoxType when indexType is TsPrimitiveType { IsNumericType: true } => new TsUnionType([TsType.String, TsType.Undefined]),
             _ => TsType.Any
         };
+
+        if (IsProvenNativeStringRawRoot(obj) &&
+            (index is BoundLiteralExpression { Value: "raw" } ||
+             index.Type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" }, Value: "raw" }))
+            resultType = NativeStringRawSignature();
 
         // Keep the bound index for runtime evaluation, but a singleton key can
         // name the same primitive String method as a dotted access.

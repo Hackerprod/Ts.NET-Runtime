@@ -1,0 +1,1 @@
+export function main() {const s:any=String;return [s.raw({raw:["a","b","c"]}),s.raw({raw:["a","b","c"]},undefined),s.raw({raw:["a","b"]},null,99),s.raw({raw:{length:"2.8","0":"X"}},"Y"),s.raw({raw:{length:-1,"0":"X"}})];}
