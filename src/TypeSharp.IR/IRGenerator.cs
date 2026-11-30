@@ -100,7 +100,65 @@ public sealed partial class IRGenerator
         }
 
         AttachUint8LengthProofs(module);
+        AttachUint8SlotProofs(module);
         return module;
+    }
+
+    private readonly Dictionary<BoundMethodDeclaration, FunctionIR> _uint8SlotMethods =
+        new(ReferenceEqualityComparer.Instance);
+
+    private void AttachUint8SlotProofs(ModuleIR module)
+    {
+        if (_uint8LengthAllocations.Count == 0) return;
+        var counts = module.Functions.GroupBy(f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var memo = new Dictionary<BoundClassDeclaration, Uint8SlotClassIR?>(ReferenceEqualityComparer.Instance);
+        bool Resolve(BoundClassDeclaration cls, Uint8BoundSlot slot, string name, out FunctionIR? fn)
+        {
+            fn = null;
+            if (slot.Barrier) return false;
+            if (slot.Method == null) return true;
+            return _uint8SlotMethods.TryGetValue(slot.Method, out fn) &&
+                !fn.IsAsync && !fn.IsGenerator && fn.Parameters.Count == 1 &&
+                fn.Parameters[0].Name == "this" && fn.Name == cls.Symbol.Name + "::" + name &&
+                counts.GetValueOrDefault(fn.Name) == 1;
+        }
+
+        foreach (var (op, root) in _uint8LengthAllocations)
+        {
+            var path = new List<BoundClassDeclaration>();
+            var visiting = new HashSet<BoundClassDeclaration>(ReferenceEqualityComparer.Instance);
+            var current = root;
+            while (current != null && !memo.ContainsKey(current) && _uint8EmittedClasses.ContainsKey(current) &&
+                visiting.Add(current))
+            {
+                path.Add(current);
+                current = current.Uint8LengthBaseDeclaration;
+            }
+            for (int i = path.Count - 1; i >= 0; --i)
+            {
+                var cls = path[i];
+                var parent = cls.Uint8LengthBaseDeclaration is { } baseClass ? memo.GetValueOrDefault(baseClass) : null;
+                if (cls.Uint8LengthHasBaseSyntax && parent == null)
+                {
+                    memo[cls] = null;
+                    continue;
+                }
+                bool hasValueShape = Resolve(cls, cls.Uint8ValueSlot, "valueOf", out var value);
+                bool hasTextShape = Resolve(cls, cls.Uint8TextSlot, "toString", out var text);
+                if (!hasValueShape) value = null;
+                if (!hasTextShape) text = null;
+                byte fields = (byte)((cls.Uint8ValueSlot.Field ? 1 : 0) | (cls.Uint8TextSlot.Field ? 2 : 0));
+                byte barriers = (byte)((hasValueShape ? 0 : 1) | (hasTextShape ? 0 : 2));
+                byte unresolved = (byte)(barriers | ((parent?.Unresolved ?? 0) &
+                    ((value == null ? 1 : 0) | (text == null ? 2 : 0))));
+                memo[cls] = new Uint8SlotClassIR(cls.Symbol.Name, parent, fields, barriers, value, text,
+                    fields != 0 || value != null || text != null || parent?.HasCandidate == true, unresolved);
+            }
+            if (memo.GetValueOrDefault(root) is { HasCandidate: true, Unresolved: 0 } proof && op.OperandObject is string owner &&
+                owner == proof.Owner)
+                op.Uint8SlotClass = proof;
+        }
     }
 
     private void AttachUint8LengthProofs(ModuleIR module)
@@ -701,6 +759,8 @@ public sealed partial class IRGenerator
                         cls.Symbol.Name, method.Symbol.RuntimeName ?? method.Symbol.Name, method.Symbol.Type,
                         method.Symbol.Parameters, method.Body, method.Receiver, method.Symbol.IsAsync);
                     module.AddFunction(funcIR);
+                    if (ReferenceEquals(method, cls.Uint8ValueSlot.Method) || ReferenceEquals(method, cls.Uint8TextSlot.Method))
+                        _uint8SlotMethods.Add(method, funcIR);
                     if (_mathHookClasses.Contains(cls.Symbol) && method.IsDeclaredMathHook)
                     {
                         if (method.Symbol.Name == "valueOf") mathValueOf = funcIR;

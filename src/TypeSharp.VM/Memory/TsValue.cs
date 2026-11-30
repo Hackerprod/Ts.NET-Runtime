@@ -395,6 +395,7 @@ public sealed class TsObject
     public Dictionary<string, TsValue> Fields { get; } = new();
     private int _generationId;
     internal Uint8LengthOrigin? Uint8LengthOrigin { get; set; }
+    internal Uint8SlotOrigin? Uint8SlotOrigin { get; set; }
     internal MathObjectHooks? MathHooks { get; private set; }
     internal void AttachMathHooks(MathObjectHooks hooks)
     {

@@ -10,6 +10,9 @@ public static class BytecodeSerializer
     private const int NumberOriginVersion = 6;
     private const int StringOriginVersion = 7;
     private const int Uint8LengthOriginVersion = 8;
+    private const int Uint8SlotOriginVersion = 9;
+    // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
+    private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
 
     public static void Serialize(Stream destination, BytecodeModule module)
@@ -21,15 +24,16 @@ public static class BytecodeSerializer
         writer.Write(Magic);
         var extensions = BytecodeVerifier.GetExtensions(module);
         bool writeLength = module.Uint8LengthOrigins != null;
+        bool writeSlots = module.Uint8SlotOrigins != null;
         bool writeNumberSites = module.NumberCallSites.Count != 0;
         bool writeStringSites = module.StringCallSites.Count != 0;
-        writer.Write(writeLength ? Uint8LengthOriginVersion : writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
+        writer.Write(writeSlots ? Uint8SlotOriginVersion : writeLength ? Uint8LengthOriginVersion : writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
             extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
         writer.Write(module.Name);
         writer.Write(module.Functions.Length);
         foreach (var function in module.Functions)
             WriteFunction(writer, function);
-        if (writeLength || writeStringSites || writeNumberSites || module.MathHookSites.Count != 0)
+        if (writeSlots || writeLength || writeStringSites || writeNumberSites || module.MathHookSites.Count != 0)
         {
             writer.Write(module.MathHookSites.Count);
             foreach (var site in module.MathHookSites)
@@ -43,7 +47,7 @@ public static class BytecodeSerializer
                 writer.Write(owner);
             }
         }
-        if (writeLength || writeStringSites || writeNumberSites)
+        if (writeSlots || writeLength || writeStringSites || writeNumberSites)
         {
             writer.Write(module.NumberCallSites.Count);
             foreach (var site in module.NumberCallSites)
@@ -53,7 +57,7 @@ public static class BytecodeSerializer
                 writer.Write((int)site.Kind);
             }
         }
-        if (writeLength || writeStringSites)
+        if (writeSlots || writeLength || writeStringSites)
         {
             writer.Write(module.StringCallSites.Count);
             foreach (var site in module.StringCallSites)
@@ -62,7 +66,15 @@ public static class BytecodeSerializer
                 writer.Write(site.OpcodeOffset);
             }
         }
-        if (module.Uint8LengthOrigins is { } length)
+        if (module.Uint8SlotOrigins is { } slotOrigins)
+        {
+            writer.Write(Uint8ProofFrameSize(module.Uint8LengthOrigins, slotOrigins.Tables));
+            writer.Write((byte)(writeLength ? 3 : 2));
+            if (module.Uint8LengthOrigins is { } both)
+                WriteUint8LengthSection(writer, both);
+            WriteUint8SlotSection(writer, slotOrigins.Tables);
+        }
+        else if (module.Uint8LengthOrigins is { } length)
             WriteUint8LengthSection(writer, length);
     }
 
@@ -73,7 +85,7 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
-        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion or Uint8LengthOriginVersion))
+        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion or Uint8LengthOriginVersion or Uint8SlotOriginVersion))
             throw new BytecodeVerificationException("Unsupported bytecode version");
 
         var name = reader.ReadString();
@@ -87,7 +99,13 @@ public static class BytecodeSerializer
         NumberCallSite[] numberSites = version >= NumberOriginVersion ? ReadNumberSites(reader, version >= StringOriginVersion) : [];
         StringCallSite[] stringSites = version >= StringOriginVersion ? ReadStringSites(reader, version >= Uint8LengthOriginVersion) : [];
         BytecodeModule module;
-        if (version == Uint8LengthOriginVersion)
+        if (version == Uint8SlotOriginVersion)
+        {
+            var proof = ReadUint8ProofFrame(reader);
+            module = new BytecodeModule(name, functions, sites, numberSites, stringSites,
+                proof.Length.Groups, proof.Length.Declarations, proof.Length.Sites, proof.Slots);
+        }
+        else if (version == Uint8LengthOriginVersion)
         {
             var length = ReadUint8LengthSection(reader);
             module = new BytecodeModule(name, functions, sites, numberSites, stringSites,
@@ -101,6 +119,120 @@ public static class BytecodeSerializer
         if (version < GeneratorVersion && extensions.Generator)
             throw new BytecodeVerificationException("Generator extension requires bytecode version 3");
         return module;
+    }
+
+    private static int Uint8ProofFrameSize(Uint8LengthOrigins? length, Uint8SlotTables slots)
+    {
+        long size = 13L + 12L * slots.Groups.Count + 23L * slots.Declarations.Count + 12L * slots.Sites.Count;
+        if (length != null)
+            size += 12L + 12L * length.Groups.Count + 18L * length.Declarations.Count + 16L * length.Sites.Count;
+        void Text(string text)
+        {
+            size += BytecodeVerifier.MathHookUtf8.GetByteCount(text);
+            if (size > MaxUint8ProofFrame)
+                throw new BytecodeVerificationException("Uint8Array proof frame too large");
+        }
+        foreach (var group in slots.Groups) Text(group.LinkPrefix);
+        foreach (var row in slots.Declarations) Text(row.Owner);
+        if (length != null)
+        {
+            foreach (var group in length.Groups) Text(group.LinkPrefix);
+            foreach (var row in length.Declarations) Text(row.Owner);
+        }
+        return (int)size;
+    }
+
+    private static void WriteUint8SlotSection(BinaryWriter w, Uint8SlotTables tables)
+    {
+        void Text(string value)
+        {
+            var bytes = BytecodeVerifier.MathHookUtf8.GetBytes(value);
+            w.Write(bytes.Length);
+            w.Write(bytes);
+        }
+        w.Write(tables.Groups.Count);
+        foreach (var group in tables.Groups)
+        {
+            w.Write(group.FunctionStart);
+            w.Write(group.FunctionCount);
+            Text(group.LinkPrefix);
+        }
+        w.Write(tables.Declarations.Count);
+        foreach (var d in tables.Declarations)
+        {
+            w.Write(d.Group);
+            Text(d.Owner);
+            w.Write(d.Base);
+            w.Write(d.Fields);
+            w.Write(d.Barriers);
+            w.Write(d.ValueOf);
+            w.Write(d.Text);
+            w.Write(d.Mangled);
+        }
+        w.Write(tables.Sites.Count);
+        foreach (var site in tables.Sites)
+        {
+            w.Write(site.Function);
+            w.Write(site.Offset);
+            w.Write(site.Declaration);
+        }
+    }
+
+    private static ((Uint8LengthGroup[]? Groups, Uint8LengthDeclaration[]? Declarations, Uint8LengthSite[]? Sites)
+        Length, Uint8SlotTables Slots) ReadUint8ProofFrame(BinaryReader outer)
+    {
+        try
+        {
+            int size = outer.ReadInt32();
+            if (size < 1 || size > MaxUint8ProofFrame)
+                throw new BytecodeVerificationException("Invalid Uint8Array proof frame length");
+            var bytes = outer.ReadBytes(size);
+            if (bytes.Length != size) throw new EndOfStreamException();
+            using var frame = new MemoryStream(bytes, writable: false);
+            using var r = new BinaryReader(frame);
+            byte flags = r.ReadByte();
+            if (flags is not (2 or 3))
+                throw new BytecodeVerificationException("Invalid Uint8Array proof frame flags");
+            var length = flags == 3 ? ReadUint8LengthSection(r) : default;
+            int Count(int minimumRowSize)
+            {
+                int count = r.ReadInt32();
+                if (count < 1 || count > Uint8LengthOrigins.MaxRows ||
+                    (long)count * minimumRowSize > frame.Length - frame.Position)
+                    throw new BytecodeVerificationException("Invalid Uint8Array slot proof size");
+                return count;
+            }
+            int textLeft = Uint8LengthOrigins.MaxTextBytes;
+            string Text(int min)
+            {
+                int n = r.ReadInt32();
+                if (n < min || n > textLeft || n > frame.Length - frame.Position)
+                    throw new BytecodeVerificationException("Invalid Uint8Array slot proof text size");
+                textLeft -= n;
+                return BytecodeVerifier.MathHookUtf8.GetString(r.ReadBytes(n));
+            }
+            var groups = new Uint8LengthGroup[Count(12)];
+            for (int i = 0; i < groups.Length; i++)
+                groups[i] = new(r.ReadInt32(), r.ReadInt32(), Text(0));
+            var declarations = new Uint8SlotDeclaration[Count(24)];
+            for (int i = 0; i < declarations.Length; i++)
+                declarations[i] = new(r.ReadInt32(), Text(1), r.ReadInt32(), r.ReadByte(), r.ReadByte(), r.ReadInt32(),
+                    r.ReadInt32(), r.ReadByte());
+            var sites = new Uint8SlotSite[Count(12)];
+            for (int i = 0; i < sites.Length; i++)
+                sites[i] = new(r.ReadInt32(), r.ReadInt32(), r.ReadInt32());
+            if (frame.Position != frame.Length)
+                throw new BytecodeVerificationException("Trailing Uint8Array proof frame data");
+            return (length, new Uint8SlotTables(groups, declarations, sites));
+        }
+        catch (EndOfStreamException)
+        {
+            throw new BytecodeVerificationException("Incomplete Uint8Array proof frame");
+        }
+        catch (System.Text.DecoderFallbackException)
+        {
+            throw new BytecodeVerificationException("Invalid Uint8Array slot proof UTF-8");
+        }
     }
 
     private static void WriteUint8LengthSection(BinaryWriter writer, Uint8LengthOrigins proof)

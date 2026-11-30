@@ -1765,7 +1765,7 @@ public sealed class Interpreter
                         var args = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             args[i] = frame.Pop();
-                        frame.Push(Uint8ArrayOperations.ConstructActive(args, ctx, Uint8ArrayOwnCall(module, ctx, frame),
+                        frame.Push(Uint8ArrayOperations.ConstructActive(args, ctx, Uint8ArrayConversion(module, ctx, frame, checkAfterCall: true),
                             Uint8ArrayPropertyRead(module, ctx, frame),
                             (TsGeneratorValue generator, out TsValue value) =>
                             {
@@ -1833,6 +1833,8 @@ public sealed class Interpreter
                     }
 
                     obj.Uint8LengthOrigin = module.Uint8LengthOrigins?.GetOrigin(frame.Function, instructionOffset);
+                    if (!ctx.IsDisposed)
+                        obj.Uint8SlotOrigin = module.Uint8SlotOrigins?.GetOrigin(frame.Function, instructionOffset);
                     if (!ctx.IsDisposed && module.TryGetMathHookSite(frame.Function, instructionOffset, out var hooks))
                         obj.AttachMathHooks(new MathObjectHooks(module.MathIdentity, ctx.MathIdentity, hooks.ValueOfFunction, hooks.ToStringFunction));
 
@@ -1912,7 +1914,7 @@ public sealed class Interpreter
                     frame.Push(target switch
                     {
                         TsRegexValue regex => NativeRegex.ReadProperty(regex, NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame))),
-                        TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index, Uint8ArrayOwnCall(module, ctx, frame)),
+                        TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index, Uint8ArrayConversion(module, ctx, frame)),
                         _ => ReadElementValue(target, index)
                     });
                     break;
@@ -1926,7 +1928,7 @@ public sealed class Interpreter
                     if (target is TsArrayValue arrVal)
                         arrVal.Value.Set(AsInt32(index), value);
                     else if (target is TsUint8ArrayValue bytesVal)
-                        Uint8ArrayOperations.WriteElement(bytesVal, index, value, Uint8ArrayOwnCall(module, ctx, frame));
+                        Uint8ArrayOperations.WriteElement(bytesVal, index, value, Uint8ArrayConversion(module, ctx, frame));
                     else if (target is TsMapValue map)
                     {
                         if (NativeMap.IsSizeKey(index))
@@ -3336,16 +3338,54 @@ public sealed class Interpreter
     private NativeRegex.InvokeOwnMethod RegexOwnCall(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
         (method, receiver) => InvokeCallable(method, [], module, context, caller, receiver);
 
-    private Uint8ArrayOperations.InvokeOwnMethod Uint8ArrayOwnCall(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
-        (method, receiver) => InvokeCallable(method, [], module, context, caller, receiver);
-
-    private Uint8ArrayOperations.InvokeOwnMethod Uint8ArraySetOwnCall(BytecodeModule module, ExecutionContext ctx,
-        CallFrame caller) => (method, receiver) =>
+    private Uint8ArrayOperations.Conversion Uint8ArrayConversion(BytecodeModule module, ExecutionContext ctx, CallFrame caller,
+        bool checkAfterCall = false)
     {
-        var result = InvokeCallable(method, [], module, ctx, caller, receiver);
-        if (ctx.PendingUint8ArrayBytes != 0) Uint8ArrayOperations.CheckIngestionAllowance(ctx);
-        return result;
-    };
+        TsValue Own(TsFunctionValue method, TsValue receiver)
+        {
+            var result = InvokeCallable(method, [], module, ctx, caller, receiver);
+            if (checkAfterCall || ctx.PendingUint8ArrayBytes != 0) Uint8ArrayOperations.CheckIngestionAllowance(ctx);
+            return result;
+        }
+
+        bool Nominal(TsObjectValue source, bool text, out TsValue result, Action? step)
+        {
+            result = TsValue.Void;
+            if (ctx.IsDisposed || module.Uint8SlotOrigins?.TryGetTargets(source.Value.Uint8SlotOrigin,
+                out var valueMethod, out var textMethod) != true)
+                return false;
+
+            TsValue? Slot(bool useText)
+            {
+                step?.Invoke();
+                if (source.Value.Fields.TryGetValue(useText ? "toString" : "valueOf", out var field))
+                    return field is TsFunctionValue fn && IsUint8OwnCallable(fn, module)
+                        ? Own(fn, source) : null;
+                var exact = useText ? textMethod : valueMethod;
+                if (exact == null)
+                    return useText ? TsValue.FromString("[object Object]") : null;
+                var converted = CallUint8ArraySourceMethod(exact, source, module, ctx, caller);
+                if (checkAfterCall || ctx.PendingUint8ArrayBytes != 0) Uint8ArrayOperations.CheckIngestionAllowance(ctx);
+                return converted;
+            }
+
+            if (Slot(text) is { } first && Uint8ArrayOperations.IsPrimitive(first))
+                result = first;
+            else if (Slot(!text) is { } second && Uint8ArrayOperations.IsPrimitive(second))
+                result = second;
+            else
+                throw Uint8ArrayOperations.ScriptError("TypeError", "Cannot convert object to primitive value");
+            return true;
+        }
+
+        return new(ctx, Own, Nominal);
+    }
+
+    private static bool IsUint8OwnCallable(TsFunctionValue method, BytecodeModule module) =>
+        !method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) &&
+        module.FunctionIndex.TryGetValue(method.FunctionName, out int index) &&
+        !module.Functions[index].IsAsync && !module.Functions[index].IsGenerator &&
+        !Builtins.TryGet(method.FunctionName, out _);
 
     private Uint8ArrayOperations.ReadSourceProperty Uint8ArrayPropertyRead(BytecodeModule module,
         ExecutionContext ctx, CallFrame caller) => (source, key) =>
@@ -3372,11 +3412,7 @@ public sealed class Interpreter
         result = TsValue.Void;
         if (source.Value.Fields.TryGetValue(text ? "toString" : "valueOf", out var own))
         {
-            if (own is not TsFunctionValue method ||
-                method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) ||
-                !module.FunctionIndex.TryGetValue(method.FunctionName, out int index) ||
-                module.Functions[index].IsAsync || module.Functions[index].IsGenerator ||
-                Builtins.TryGet(method.FunctionName, out _))
+            if (own is not TsFunctionValue method || !IsUint8OwnCallable(method, module))
                 return false;
             result = InvokeCallable(method, [], module, ctx, caller, source);
             return true;
@@ -3435,29 +3471,29 @@ public sealed class Interpreter
             switch (name)
             {
                 case "Uint8Array::slice":
-                    return Uint8ArrayOperations.Range(bytes, args, view: false, Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.Range(bytes, args, view: false, Uint8ArrayConversion(module, context, caller));
                 case "Uint8Array::subarray":
-                    return Uint8ArrayOperations.Range(bytes, args, view: true, Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.Range(bytes, args, view: true, Uint8ArrayConversion(module, context, caller));
                 case "Uint8Array::set":
-                    return Uint8ArrayOperations.Set(bytes, args, Uint8ArraySetOwnCall(module, context, caller),
+                    return Uint8ArrayOperations.Set(bytes, args, Uint8ArrayConversion(module, context, caller),
                         Uint8ArrayPropertyRead(module, context, caller));
                 case "Uint8Array::at":
-                    return Uint8ArrayOperations.At(bytes, args[1], Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.At(bytes, args[1], Uint8ArrayConversion(module, context, caller));
                 case "Uint8Array::includes":
                     return new TsBoolValue(Uint8ArrayOperations.Search(bytes, args, reverse: false,
-                        Uint8ArrayOwnCall(module, context, caller)) >= 0);
+                        Uint8ArrayConversion(module, context, caller)) >= 0);
                 case "Uint8Array::indexOf":
                     return TsValue.FromInt32(Uint8ArrayOperations.Search(bytes, args, reverse: false,
-                        Uint8ArrayOwnCall(module, context, caller)));
+                        Uint8ArrayConversion(module, context, caller)));
                 case "Uint8Array::lastIndexOf":
                     return TsValue.FromInt32(Uint8ArrayOperations.Search(bytes, args, reverse: true,
-                        Uint8ArrayOwnCall(module, context, caller)));
+                        Uint8ArrayConversion(module, context, caller)));
                 case "Uint8Array::fill":
-                    return Uint8ArrayOperations.Fill(bytes, args, Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.Fill(bytes, args, Uint8ArrayConversion(module, context, caller));
                 case "Uint8Array::copyWithin":
-                    return Uint8ArrayOperations.CopyWithin(bytes, args, Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.CopyWithin(bytes, args, Uint8ArrayConversion(module, context, caller));
                 case "Uint8Array::with":
-                    return Uint8ArrayOperations.With(bytes, args, Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.With(bytes, args, Uint8ArrayConversion(module, context, caller));
             }
         }
 

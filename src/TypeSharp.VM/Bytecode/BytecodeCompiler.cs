@@ -50,6 +50,7 @@ public sealed class BytecodeModule
 {
     public string Name { get; }
     internal Uint8LengthOrigins? Uint8LengthOrigins { get; }
+    internal Uint8SlotOrigins? Uint8SlotOrigins { get; }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
@@ -73,10 +74,11 @@ public sealed class BytecodeModule
     internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites,
         IReadOnlyList<NumberCallSite> numberCallSites, IReadOnlyList<StringCallSite> stringCallSites,
         IReadOnlyList<Uint8LengthGroup>? lengthGroups = null, IReadOnlyList<Uint8LengthDeclaration>? lengthDeclarations = null,
-        IReadOnlyList<Uint8LengthSite>? lengthSites = null)
+        IReadOnlyList<Uint8LengthSite>? lengthSites = null, Uint8SlotTables? slotTables = null)
     {
         if (lengthGroups != null && lengthDeclarations != null && lengthSites != null)
             Uint8LengthOrigins = new Uint8LengthOrigins(this, lengthGroups, lengthDeclarations, lengthSites);
+        if (slotTables != null) Uint8SlotOrigins = new(this, slotTables);
         StringCallSites = Array.AsReadOnly(stringCallSites.ToArray());
         if (StringCallSites.Count > 0)
         {
@@ -192,8 +194,12 @@ public static class BytecodeCompiler
         var lengthDeclarations = new List<Uint8LengthDeclaration>();
         var lengthSites = new List<Uint8LengthSite>();
         var lengthOrdinals = new Dictionary<Uint8LengthClassIR, int>(ReferenceEqualityComparer.Instance);
+        var slotDeclarations = new List<Uint8SlotDeclaration>();
+        var slotSites = new List<Uint8SlotSite>();
+        var slotOrdinals = new Dictionary<Uint8SlotClassIR, int>(ReferenceEqualityComparer.Instance);
+        var supportedSlots = new Dictionary<Uint8SlotClassIR, bool>(ReferenceEqualityComparer.Instance);
         Dictionary<FunctionIR, int>? ordinals = null;
-        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null))))
+        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null))))
         {
             ordinals = new Dictionary<FunctionIR, int>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < module.Functions.Count; i++)
@@ -228,6 +234,47 @@ public static class BytecodeCompiler
                     parent == Uint8LengthOrigins.NoBase && item.OpaqueBase ? Uint8LengthOrigins.OpaqueBase : parent,
                     kind, target, false));
                 lengthOrdinals.Add(item, id);
+                parent = id;
+            }
+            return parent;
+        }
+
+        int RegisterSlotDeclaration(Uint8SlotClassIR proof)
+        {
+            var path = new List<Uint8SlotClassIR>();
+            var current = proof;
+            while (current != null && !supportedSlots.ContainsKey(current))
+            {
+                path.Add(current);
+                current = current.Base;
+            }
+
+            bool supported = current == null || supportedSlots[current];
+            for (int i = path.Count - 1; i >= 0; i--)
+            {
+                supported = supported && BytecodeVerifier.IsMathHookOwner(path[i].Owner);
+                supportedSlots.Add(path[i], supported);
+            }
+            if (!supportedSlots[proof]) return -1;
+
+            // Do not emit unused ancestor rows for an unsupported child, but
+            // memoize that child's result and the validated parent independently.
+            path.Clear();
+            for (current = proof; current != null && !slotOrdinals.ContainsKey(current); current = current.Base)
+                path.Add(current);
+            int parent = current != null ? slotOrdinals[current] : -1;
+            int Target(FunctionIR? fn) => fn == null ? -1 : ordinals!.TryGetValue(fn, out int target) && target >= 0
+                ? target : throw new BytecodeCompilationException("Lost exact Uint8Array slot IR identity");
+
+            for (int i = path.Count - 1; i >= 0; i--)
+            {
+                var item = path[i];
+                if (slotDeclarations.Count >= Uint8LengthOrigins.MaxRows)
+                    throw new BytecodeCompilationException("Too many Uint8Array slot declarations");
+                int id = slotDeclarations.Count;
+                slotDeclarations.Add(new(0, item.Owner, parent, item.Fields, item.Barriers, Target(item.ValueOf),
+                    Target(item.ToStringMethod), 0));
+                slotOrdinals.Add(item, id);
                 parent = id;
             }
             return parent;
@@ -275,6 +322,15 @@ public static class BytecodeCompiler
                     int declaration = RegisterLengthDeclaration(length);
                     lengthSites.Add(new Uint8LengthSite(allocationFunction, offset, declaration, target));
                 }
+                if (instruction.Uint8SlotClass is { } slot)
+                {
+                    if (slotSites.Count >= Uint8LengthOrigins.MaxRows || instruction.Opcode != Opcode.NewObject ||
+                        instruction.OperandObject is not string slotOwner || slotOwner != slot.Owner)
+                        throw new BytecodeCompilationException("Invalid Uint8Array slot acquisition proof");
+                    int declaration = RegisterSlotDeclaration(slot);
+                    if (declaration >= 0)
+                        slotSites.Add(new(allocationFunction, offset, declaration));
+                }
                 if (instruction.MathHooks is not { } pair) return;
                 if (instruction.Opcode != Opcode.NewObject || instruction.OperandObject is not string owner ||
                     owner != pair.Owner || !BytecodeVerifier.IsMathHookOwner(owner))
@@ -293,10 +349,10 @@ public static class BytecodeCompiler
             functions[i] = CompileFunction(module.Functions[i], Record);
         }
 
-        var bytecode = lengthSites.Count == 0
-            ? new BytecodeModule(module.Name, functions, sites, numberSites, stringSites)
-            : new BytecodeModule(module.Name, functions, sites, numberSites, stringSites,
-                [new Uint8LengthGroup(0, functions.Length, "")], lengthDeclarations, lengthSites);
+        var bytecode = new BytecodeModule(module.Name, functions, sites, numberSites, stringSites,
+            lengthSites.Count == 0 ? null : [new Uint8LengthGroup(0, functions.Length, "")],
+            lengthDeclarations, lengthSites, slotSites.Count == 0 ? null :
+                new([new Uint8LengthGroup(0, functions.Length, "")], slotDeclarations, slotSites));
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -322,7 +378,7 @@ public static class BytecodeCompiler
             {
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
-                if (instr.MathHooks != null || instr.Uint8LengthClass != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
+                if (instr.MathHooks != null || instr.Uint8LengthClass != null || instr.Uint8SlotClass != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
                     recordSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
             }

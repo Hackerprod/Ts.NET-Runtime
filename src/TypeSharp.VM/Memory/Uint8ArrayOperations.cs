@@ -20,7 +20,14 @@ internal static class Uint8ArrayOperations
     internal delegate bool TryResumeSource(TsGeneratorValue source, out TsValue value);
     internal delegate bool TryMapHook(TsObjectValue source, bool text, out TsValue value);
 
-    internal static TsUint8ArrayValue Range(TsUint8ArrayValue receiver, TsValue[] args, bool view, InvokeOwnMethod? invoke = null)
+    internal delegate bool TryNominalPrimitive(TsObjectValue source, bool text, out TsValue value, Action? step = null);
+
+    internal sealed record Conversion(ExecutionContext Context, InvokeOwnMethod Own, TryNominalPrimitive Nominal);
+
+    internal static bool IsPrimitive(TsValue value) =>
+        value is TsVoid or TsNull or TsBoolValue or TsBigIntValue or TsStringValue || TryPrimitiveNumber(value, out _);
+
+    internal static TsUint8ArrayValue Range(TsUint8ArrayValue receiver, TsValue[] args, bool view, Conversion? invoke = null)
     {
         int start = args.Length > 1 ? RelativeIndex(args[1], receiver.Length, invoke) : 0;
         int end = args.Length > 2 && args[2] is not TsVoid ? RelativeIndex(args[2], receiver.Length, invoke) : receiver.Length;
@@ -28,7 +35,7 @@ internal static class Uint8ArrayOperations
         return view ? receiver.Subarray(start, end) : receiver.Slice(start, end);
     }
 
-    internal static TsValue At(TsUint8ArrayValue receiver, TsValue value, InvokeOwnMethod? invoke = null)
+    internal static TsValue At(TsUint8ArrayValue receiver, TsValue value, Conversion? invoke = null)
     {
         double index = StrictRelativeIndex(value, receiver.Length, invoke);
         return index >= 0 && index < receiver.Length
@@ -36,7 +43,7 @@ internal static class Uint8ArrayOperations
             : TsValue.Void;
     }
 
-    internal static int Search(TsUint8ArrayValue receiver, TsValue[] args, bool reverse, InvokeOwnMethod? invoke = null)
+    internal static int Search(TsUint8ArrayValue receiver, TsValue[] args, bool reverse, Conversion? invoke = null)
     {
         int length = receiver.Length;
         if (length == 0) return -1;
@@ -65,7 +72,7 @@ internal static class Uint8ArrayOperations
         return -1;
     }
 
-    internal static TsUint8ArrayValue Fill(TsUint8ArrayValue receiver, TsValue[] args, InvokeOwnMethod? invoke = null)
+    internal static TsUint8ArrayValue Fill(TsUint8ArrayValue receiver, TsValue[] args, Conversion? invoke = null)
     {
         byte value = ToUint8(args[1], invoke);
         int length = receiver.Length;
@@ -75,7 +82,7 @@ internal static class Uint8ArrayOperations
         return receiver;
     }
 
-    internal static TsUint8ArrayValue CopyWithin(TsUint8ArrayValue receiver, TsValue[] args, InvokeOwnMethod? invoke = null)
+    internal static TsUint8ArrayValue CopyWithin(TsUint8ArrayValue receiver, TsValue[] args, Conversion? invoke = null)
     {
         int length = receiver.Length;
         int target = RelativeIndex(args[1], length, invoke);
@@ -86,7 +93,7 @@ internal static class Uint8ArrayOperations
         return receiver;
     }
 
-    internal static TsUint8ArrayValue With(TsUint8ArrayValue receiver, TsValue[] args, InvokeOwnMethod? invoke = null)
+    internal static TsUint8ArrayValue With(TsUint8ArrayValue receiver, TsValue[] args, Conversion? invoke = null)
     {
         double index = StrictRelativeIndex(args[1], receiver.Length, invoke);
         byte value = ToUint8(args[2], invoke);
@@ -97,16 +104,16 @@ internal static class Uint8ArrayOperations
         return new TsUint8ArrayValue(bytes);
     }
 
-    private static double StrictRelativeIndex(TsValue value, int length, InvokeOwnMethod? invoke)
+    private static double StrictRelativeIndex(TsValue value, int length, Conversion? invoke)
     {
         double index = ToIntegerOrInfinity(value, invoke);
         return index < 0 ? length + index : index;
     }
 
-    private static int OptionalRangeIndex(TsValue[] args, int slot, int length, int fallback, InvokeOwnMethod? invoke) =>
+    private static int OptionalRangeIndex(TsValue[] args, int slot, int length, int fallback, Conversion? invoke) =>
         args.Length > slot && args[slot] is not TsVoid ? RelativeIndex(args[slot], length, invoke) : fallback;
 
-    internal static TsValue Set(TsUint8ArrayValue target, TsValue[] args, InvokeOwnMethod? invoke = null, ReadSourceProperty? read = null)
+    internal static TsValue Set(TsUint8ArrayValue target, TsValue[] args, Conversion? invoke = null, ReadSourceProperty? read = null)
     {
         double offset = args.Length > 2 ? ToIntegerOrInfinity(args[2], invoke) : 0;
         if (offset < 0)
@@ -134,7 +141,7 @@ internal static class Uint8ArrayOperations
         return TsValue.Void;
     }
 
-    internal static TsUint8ArrayValue ConstructActive(TsValue[] args, ExecutionContext ctx, InvokeOwnMethod invoke,
+    internal static TsUint8ArrayValue ConstructActive(TsValue[] args, ExecutionContext ctx, Conversion invoke,
         ReadSourceProperty read, TryResumeSource resume, TryMapHook mapHook)
     {
         var source = args.Length == 0 ? TsValue.Void : args[0];
@@ -143,22 +150,15 @@ internal static class Uint8ArrayOperations
             return Construct(args, invoke);
 
         using var work = new SourceWork(ctx);
-        TsValue InvokeChecked(TsFunctionValue method, TsValue receiver)
-        {
-            var result = invoke(method, receiver);
-            work.Check();
-            return result;
-        }
-
         if (source is TsObjectValue)
         {
             // Array-like objects retain ordered live reads (no snapshot).
-            double length = ArrayLikeLength(source, InvokeChecked, read);
+            double length = ArrayLikeLength(source, invoke, read);
             var bytes = work.Destination(CheckedLength(length));
             for (int i = 0; i < bytes.Length; i++)
             {
                 work.Step();
-                bytes[i] = ToUint8(ArrayLikeAt(source, i, read), InvokeChecked);
+                bytes[i] = ToUint8(ArrayLikeAt(source, i, read), invoke);
             }
             return new TsUint8ArrayValue(bytes);
         }
@@ -173,13 +173,14 @@ internal static class Uint8ArrayOperations
             }
             var bytes = work.Destination(pairs.Count);
             var join = new SourceBuffer<JoinFrame>(work, 0, IntPtr.Size + 2 * sizeof(int));
+            Action stepSlot = work.Step;
             for (int i = 0; i < bytes.Length; i++)
             {
                 // The pair comma fixes the byte at zero, but each child is
                 // still converted, in order and with its precise throw boundary.
                 var pair = pairs[i];
-                ValidateMapText(pair.Key, work, join, mapHook);
-                ValidateMapText(pair.Value, work, join, mapHook);
+                ValidateMapText(pair.Key, work, join, invoke, mapHook, stepSlot);
+                ValidateMapText(pair.Value, work, join, invoke, mapHook, stepSlot);
             }
             return new TsUint8ArrayValue(bytes);
         }
@@ -217,14 +218,14 @@ internal static class Uint8ArrayOperations
         for (int i = 0; i < refs.Count; i++)
         {
             work.Step();
-            destination[i] = ToUint8(refs[i], InvokeChecked);
+            destination[i] = ToUint8(refs[i], invoke);
         }
         return new TsUint8ArrayValue(destination);
     }
 
     private readonly record struct JoinFrame(TsArray Array, int Length, int Next);
 
-    private static void ValidateMapText(TsValue value, SourceWork work, SourceBuffer<JoinFrame> path, TryMapHook hook)
+    private static void ValidateMapText(TsValue value, SourceWork work, SourceBuffer<JoinFrame> path, Conversion conversion, TryMapHook hook, Action stepSlot)
     {
         while (true)
         {
@@ -242,15 +243,14 @@ internal static class Uint8ArrayOperations
             }
             else if (value is TsObjectValue obj)
             {
-                bool primitive = false;
+                bool primitive = conversion.Nominal(obj, true, out _, stepSlot);
                 for (int phase = 0; phase < 2 && !primitive; ++phase)
                 {
                     work.Step();
                     if (hook(obj, phase == 0, out var result))
                     {
                         work.Check();
-                        primitive = result is TsVoid or TsNull or TsBoolValue or TsStringValue or TsBigIntValue ||
-                            TryPrimitiveNumber(result, out _);
+                        primitive = IsPrimitive(result);
                     }
                 }
                 if (!primitive) throw ScriptError("TypeError", "Cannot convert object to primitive value");
@@ -361,7 +361,7 @@ internal static class Uint8ArrayOperations
         internal void Pop() => _items[--Count] = default!;
     }
 
-    internal static TsUint8ArrayValue Construct(TsValue[] args, InvokeOwnMethod? invoke = null)
+    internal static TsUint8ArrayValue Construct(TsValue[] args, Conversion? invoke = null)
     {
         var source = args.Length == 0 ? TsValue.Void : args[0];
         if (source is TsUint8ArrayValue typed)
@@ -399,7 +399,7 @@ internal static class Uint8ArrayOperations
         return new TsUint8ArrayValue(Allocate(ToIntegerOrInfinity(source, invoke)));
     }
 
-    internal static TsValue ReadElement(TsUint8ArrayValue target, TsValue index, InvokeOwnMethod? invoke = null)
+    internal static TsValue ReadElement(TsUint8ArrayValue target, TsValue index, Conversion? invoke = null)
     {
         var key = ClassifyKey(index, target.Length, invoke, out int element);
         return key switch
@@ -410,7 +410,7 @@ internal static class Uint8ArrayOperations
         };
     }
 
-    internal static void WriteElement(TsUint8ArrayValue target, TsValue index, TsValue value, InvokeOwnMethod? invoke = null)
+    internal static void WriteElement(TsUint8ArrayValue target, TsValue index, TsValue value, Conversion? invoke = null)
     {
         var key = ClassifyKey(index, target.Length, invoke, out int element);
         if (key is KeyKind.Element or KeyKind.CanonicalInvalid)
@@ -425,7 +425,7 @@ internal static class Uint8ArrayOperations
 
     internal static byte ToUint8(TsValue value) => ToUint8(value, null);
 
-    private static byte ToUint8(TsValue value, InvokeOwnMethod? invoke)
+    private static byte ToUint8(TsValue value, Conversion? invoke)
     {
         double number = ToNumber(value, invoke);
         if (!double.IsFinite(number) || number == 0)
@@ -444,7 +444,7 @@ internal static class Uint8ArrayOperations
         return (int)length;
     }
 
-    private static double ArrayLikeLength(TsValue source, InvokeOwnMethod? invoke, ReadSourceProperty? read = null) => source switch
+    private static double ArrayLikeLength(TsValue source, Conversion? invoke, ReadSourceProperty? read = null) => source switch
     {
         TsUint8ArrayValue typed => typed.Length,
         TsArrayValue array => array.Value.Count,
@@ -464,7 +464,7 @@ internal static class Uint8ArrayOperations
     private static TsValue OwnField(TsObject obj, string name) =>
         obj.Fields.TryGetValue(name, out var value) ? value : TsValue.Void;
 
-    private static int RelativeIndex(TsValue value, int length, InvokeOwnMethod? invoke)
+    private static int RelativeIndex(TsValue value, int length, Conversion? invoke)
     {
         double index = ToIntegerOrInfinity(value, invoke);
         if (index >= length) return length;
@@ -472,7 +472,7 @@ internal static class Uint8ArrayOperations
         return index < 0 ? length + (int)index : (int)index;
     }
 
-    private static double ToIntegerOrInfinity(TsValue value, InvokeOwnMethod? invoke)
+    private static double ToIntegerOrInfinity(TsValue value, Conversion? invoke)
     {
         double number = ToNumber(value, invoke);
         return double.IsNaN(number) ? 0 : Math.Truncate(number);
@@ -492,9 +492,9 @@ internal static class Uint8ArrayOperations
         }
     }
 
-    private static double ToNumber(TsValue value, InvokeOwnMethod? invoke)
+    private static double ToNumber(TsValue value, Conversion? invoke)
     {
-        value = ConvertOwnPrimitive(value, stringHint: false, invoke);
+        value = ConvertPrimitive(value, stringHint: false, invoke);
         if (TryPrimitiveNumber(value, out double number))
             return number;
 
@@ -504,7 +504,7 @@ internal static class Uint8ArrayOperations
             TsBoolValue flag => flag.Value ? 1 : 0,
             TsBigIntValue => throw ScriptError("TypeError", "Cannot convert a BigInt value to a number"),
             TsStringValue text => ParseNumber(text.Value),
-            TsArrayValue or TsUint8ArrayValue => JoinPrimitive(value) switch
+            TsArrayValue or TsUint8ArrayValue => JoinPrimitive(value, invoke) switch
             {
                 null => double.NaN,
                 TsVoid => 0,
@@ -522,12 +522,16 @@ internal static class Uint8ArrayOperations
 
     // Ordinary own methods only: no prototype lookup, generic conversion, or
     // recursive callback inside Array/Map/native default conversion.
-    private static TsValue ConvertOwnPrimitive(TsValue value, bool stringHint, InvokeOwnMethod? invoke)
+    private static TsValue ConvertPrimitive(TsValue value, bool stringHint, Conversion? invoke)
     {
-        if (invoke is null || value is not TsObjectValue { Value: { TypeName: "Object" } plain })
+        if (invoke is null || value is not TsObjectValue plain)
+            return value;
+        if (invoke.Nominal(plain, stringHint, out var primitive))
+            return primitive;
+        if (plain.Value.TypeName != "Object")
             return value;
 
-        bool HasCallable(string name) => plain.Fields.TryGetValue(name, out var method) && method is TsFunctionValue;
+        bool HasCallable(string name) => plain.Value.Fields.TryGetValue(name, out var method) && method is TsFunctionValue;
         if (!HasCallable("valueOf") && !HasCallable("toString"))
             return value;
 
@@ -535,13 +539,12 @@ internal static class Uint8ArrayOperations
         {
             // Re-read actual presence when this slot is reached: the previous
             // callback may replace or remove it. Own undefined is a shadow.
-            if (!plain.Fields.TryGetValue(name, out var field))
+            if (!plain.Value.Fields.TryGetValue(name, out var field))
                 return name == "toString" ? TsValue.FromString("[object Object]") : null;
             if (field is not TsFunctionValue method)
                 return null;
-            var result = invoke(method, value);
-            return result is TsVoid or TsNull or TsBoolValue or TsBigIntValue or TsStringValue ||
-                TryPrimitiveNumber(result, out _) ? result : null;
+            var result = invoke.Own(method, value);
+            return IsPrimitive(result) ? result : null;
         }
 
         return (stringHint
@@ -569,10 +572,13 @@ internal static class Uint8ArrayOperations
     // a single meaningful leaf, or text which cannot be numeric or a field (null).
     // Even in the last form all present children are visited, because a later
     // conversion can throw. Frames and the active-path set avoid CLR recursion.
-    private static TsValue? JoinPrimitive(TsValue value)
+    private static TsValue? JoinPrimitive(TsValue value, Conversion? conversion = null)
     {
         if (value is not TsArrayValue root)
             return JoinLeaf(value);
+
+        if (conversion != null)
+            return JoinContextual(root, conversion);
 
         var active = new HashSet<TsArray>(ReferenceEqualityComparer.Instance) { root.Value };
         var frames = new List<(TsArray Array, int Next)> { (root.Value, 0) };
@@ -606,6 +612,60 @@ internal static class Uint8ArrayOperations
         return result;
     }
 
+    private static TsValue? JoinContextual(TsArrayValue root, Conversion conversion)
+    {
+        using var work = new SourceWork(conversion.Context);
+        var frames = new SourceBuffer<JoinFrame>(work, 0, IntPtr.Size + 2 * sizeof(int));
+        Action stepSlot = work.Step;
+        frames.Add(new JoinFrame(root.Value, root.Value.Count, 0));
+        TsValue? summary = TsValue.Void;
+        while (frames.Count != 0)
+        {
+            work.Step();
+            int last = frames.Count - 1;
+            var frame = frames[last];
+            if (frame.Next == frame.Length)
+            {
+                if (frame.Length == 0) summary = TsValue.Void;
+                if (frame.Length > 1) summary = null;
+                frames.Pop();
+                continue;
+            }
+
+            frames[last] = frame with { Next = frame.Next + 1 };
+            // Capture length once but read each remaining index at its turn.
+            var child = frame.Array.Get(frame.Next);
+            if (child is TsArrayValue nested)
+            {
+                bool cycle = false;
+                for (int i = last; i >= 0; --i)
+                {
+                    work.Step();
+                    if (ReferenceEquals(nested.Value, frames[i].Array)) { cycle = true; break; }
+                }
+                if (cycle) summary = TsValue.Void;
+                else frames.Add(new JoinFrame(nested.Value, nested.Value.Count, 0));
+            }
+            else if (child is TsObjectValue obj && conversion.Nominal(obj, true, out var converted, stepSlot))
+            {
+                work.Check();
+                // Hook results use represented ToString, not the array's
+                // special rule that an original null/undefined element is empty.
+                summary = converted switch
+                {
+                    TsVoid => TsValue.FromString("undefined"),
+                    TsNull => TsValue.FromString("null"),
+                    TsBoolValue b => TsValue.FromString(b.Value ? "true" : "false"),
+                    // Numeric and BigInt values are equivalent summaries of
+                    // their represented numeric text; no large text buffer.
+                    _ => converted
+                };
+            }
+            else summary = JoinLeaf(child);
+        }
+        return summary;
+    }
+
     private static TsValue? JoinLeaf(TsValue value)
     {
         switch (value)
@@ -630,11 +690,11 @@ internal static class Uint8ArrayOperations
 
     private enum KeyKind { Ordinary, CanonicalInvalid, Element, Length }
 
-    private static KeyKind ClassifyKey(TsValue key, int length, InvokeOwnMethod? invoke, out int element)
+    private static KeyKind ClassifyKey(TsValue key, int length, Conversion? invoke, out int element)
     {
-        key = ConvertOwnPrimitive(key, stringHint: true, invoke);
+        key = ConvertPrimitive(key, stringHint: true, invoke);
         element = 0;
-        TsValue? primitive = key is TsArrayValue or TsUint8ArrayValue ? JoinPrimitive(key) : key;
+        TsValue? primitive = key is TsArrayValue or TsUint8ArrayValue ? JoinPrimitive(key, invoke) : key;
         if (primitive is null) return KeyKind.Ordinary;
         if (TryPrimitiveNumber(primitive, out double number))
             return ClassifyNumber(number, length, out element);
@@ -716,7 +776,7 @@ internal static class Uint8ArrayOperations
         return sign + mantissa + "e" + (exponent >= 0 ? "+" : "") + exponent.ToString(Invariant);
     }
 
-    private static TsThrownException ScriptError(string name, string message)
+    internal static TsThrownException ScriptError(string name, string message)
     {
         var error = new TsObject(name);
         error.SetField("name", TsValue.FromString(name));

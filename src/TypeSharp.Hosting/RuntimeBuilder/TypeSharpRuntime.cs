@@ -392,6 +392,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     private static readonly ConditionalWeakTable<RuntimeGeneration, Uint8LengthGenerationIdentity>
         Uint8LengthGenerationIdentities = new();
 
+    private static readonly ConditionalWeakTable<RuntimeGeneration, Uint8LengthGenerationIdentity>
+        Uint8SlotGenerationIdentities = new();
+
     internal static BytecodeModule CreateLinkedModule(
         RuntimeGeneration generation,
         IReadOnlySet<string> callReservedNames,
@@ -406,6 +409,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var lengthSites = new List<Uint8LengthSite>();
         var lengthRegistrations = new List<object>();
         Uint8LengthGenerationIdentity? lengthIdentity = null;
+        var slotGroups = new List<Uint8LengthGroup>();
+        var slotDeclarations = new List<Uint8SlotDeclaration>();
+        var slotSites = new List<Uint8SlotSite>();
+        var slotRegistrations = new List<object>();
+        Uint8LengthGenerationIdentity? slotIdentity = null;
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         foreach (var module in generation.Modules.Values)
         {
@@ -413,7 +421,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             var original = module.Bytecode;
             int[]? destination = null;
             if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 ||
-                original.StringCallSites.Count != 0 || original.Uint8LengthOrigins != null)
+                original.StringCallSites.Count != 0 || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null)
             {
                 BytecodeVerifier.Verify(original);
                 destination = new int[original.Functions.Length];
@@ -516,14 +524,52 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     });
                 }
             }
+            if (original.Uint8SlotOrigins is { Tables: var slots })
+            {
+                slotIdentity ??= Uint8SlotGenerationIdentities.GetValue(generation, _ => new());
+                var registration = slotIdentity.Registrations.GetValue(module, _ => slots.Groups.Select(_ => new object()).ToArray());
+                int groupStart = slotGroups.Count, declarationStart = slotDeclarations.Count;
+                string prefix = ToLinkSafeName(module.Name);
+                for (int g = 0; g < slots.Groups.Count; g++)
+                {
+                    var group = slots.Groups[g];
+                    if (group.LinkPrefix.Length != 0)
+                        throw new BytecodeVerificationException("Expected original Uint8Array operand lineage");
+                    slotGroups.Add(group with { FunctionStart = Translate(group.FunctionStart), LinkPrefix = prefix });
+                    slotRegistrations.Add(registration[g]);
+                }
+                foreach (var row in slots.Declarations)
+                {
+                    int value = Translate(row.ValueOf), text = Translate(row.Text);
+                    byte mangled = (byte)((value >= 0 && original.Functions[row.ValueOf].Name != functions[value].Name ? 1 : 0) |
+                        (text >= 0 && original.Functions[row.Text].Name != functions[text].Name ? 2 : 0));
+                    slotDeclarations.Add(row with
+                    {
+                        Group = groupStart + row.Group,
+                        Base = row.Base < 0 ? row.Base : declarationStart + row.Base,
+                        ValueOf = value,
+                        Text = text,
+                        Mangled = mangled
+                    });
+                }
+                foreach (var row in slots.Sites)
+                {
+                    int alloc = Translate(row.Function);
+                    int size = OpcodeFormats.InstructionSize(Opcodes.NewObject);
+                    if (!original.Functions[row.Function].Instructions.AsSpan(row.Offset, size)
+                        .SequenceEqual(functions[alloc].Instructions.AsSpan(row.Offset, size)))
+                        throw new BytecodeVerificationException("Inconsistent linked Uint8Array operand allocation");
+                    slotSites.Add(row with { Function = alloc, Declaration = declarationStart + row.Declaration });
+                }
+            }
         }
 
-        var linked = lengthSites.Count == 0
-            ? new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites)
-            : new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites,
-                lengthGroups, lengthDeclarations, lengthSites);
+        var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites,
+            lengthSites.Count == 0 ? null : lengthGroups, lengthDeclarations, lengthSites,
+            slotSites.Count == 0 ? null : new(slotGroups, slotDeclarations, slotSites));
         BytecodeVerifier.Verify(linked);
         linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
+        linked.Uint8SlotOrigins?.AttachLinked(slotIdentity!.Token, slotRegistrations);
         return linked;
     }
 

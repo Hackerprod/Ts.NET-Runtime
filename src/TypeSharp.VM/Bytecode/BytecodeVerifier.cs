@@ -29,6 +29,7 @@ public static partial class BytecodeVerifier
         VerifyNumberSites(module);
         VerifyStringSites(module);
         module.Uint8LengthOrigins?.Verify();
+        module.Uint8SlotOrigins?.Verify();
     }
 
     internal const int MaxStringSiteEntries = 1_000_000;

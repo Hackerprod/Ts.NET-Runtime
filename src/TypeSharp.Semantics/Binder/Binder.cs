@@ -1289,8 +1289,27 @@ public sealed class Binder
             a.Symbol.Name == "length" && !a.Symbol.IsStatic && !a.Symbol.IsPrivateName && a.IsGetter).ToArray();
         var lengthBaseType = baseTypeSyntax is NamedTypeSyntax lengthBase && classType.BaseType is { } baseShell &&
             IsUint8LengthLocalClass(lengthBase, baseShell) ? baseShell : null;
+        Uint8BoundSlot Slot(string selector)
+        {
+            bool field = classMembers.OfType<FieldDeclarationSyntax>().Any(f => f.Name == selector &&
+                !f.IsStatic && !f.IsPrivateName && !f.IsAbstract && f.Decorators.Count == 0);
+            bool accessor = classMembers.OfType<AccessorDeclarationSyntax>().Any(a => a.Name == selector &&
+                !a.IsStatic && !a.IsPrivateName);
+            var syntax = classMembers.OfType<MethodDeclarationSyntax>().Where(m => m.Name == selector &&
+                !m.IsStatic && !m.IsPrivateName).ToArray();
+            if (accessor) return new(field, true, null);
+            if (syntax.Length == 0) return new(field, false, null);
+            if (syntax.Length != 1 || syntax[0] is not { Body: not null, IsAsync: false, IsAbstract: false,
+                    HasNonPublicAccess: false, Parameters.Count: 0, GenericParameters.Count: 0, Decorators.Count: 0 })
+                return new(field, true, null);
+            var exact = members.OfType<BoundMethodDeclaration>().Where(m => m.Symbol.Name == selector &&
+                !m.Symbol.IsStatic && !m.Symbol.IsPrivateName).ToArray();
+            return exact.Length == 1 ? new(field, false, exact[0]) : new(field, true, null);
+        }
         var declaration = new BoundClassDeclaration(sym, members)
         {
+            Uint8ValueSlot = Slot("valueOf"),
+            Uint8TextSlot = Slot("toString"),
             IsUint8LengthOrdinaryClass = defineSymbol && !decorated && genericParameters.Count == 0,
             Uint8LengthHasBaseSyntax = baseTypeSyntax != null,
             Uint8LengthBaseType = lengthBaseType,

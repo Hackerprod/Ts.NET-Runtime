@@ -146,6 +146,9 @@ public enum Opcode
 }
 
 // Side-data holds exact emitted function identities; it is not an instruction operand.
+internal sealed record Uint8SlotClassIR(string Owner, Uint8SlotClassIR? Base, byte Fields, byte Barriers,
+    FunctionIR? ValueOf, FunctionIR? ToStringMethod, bool HasCandidate, byte Unresolved);
+
 internal sealed record Uint8LengthClassIR(string Owner, Uint8LengthClassIR? Base, bool OpaqueBase,
     bool Barrier, FunctionIR? OwnGetter, FunctionIR? EffectiveGetter);
 
@@ -154,6 +157,7 @@ internal sealed record MathHookTargets(string Owner, FunctionIR? ValueOf, Functi
 public sealed class Instruction
 {
     internal Uint8LengthClassIR? Uint8LengthClass { get; set; }
+    internal Uint8SlotClassIR? Uint8SlotClass { get; set; }
     internal MathHookTargets? MathHooks { get; set; }
     internal NumberSiteKind NumberSite { get; init; }
     internal bool IsDirectNativeString { get; init; }

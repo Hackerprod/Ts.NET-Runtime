@@ -874,6 +874,8 @@ public sealed class BoundStaticBlock : BoundNode
     }
 }
 
+internal readonly record struct Uint8BoundSlot(bool Field, bool Barrier, BoundMethodDeclaration? Method);
+
 public sealed class BoundClassDeclaration : BoundNode
 {
     internal bool IsUint8LengthOrdinaryClass { get; init; }
@@ -882,6 +884,8 @@ public sealed class BoundClassDeclaration : BoundNode
     internal BoundClassDeclaration? Uint8LengthBaseDeclaration { get; set; }
     internal bool HasUint8LengthDescriptor { get; init; }
     internal BoundAccessorDeclaration? Uint8LengthOwnGetter { get; init; }
+    internal Uint8BoundSlot Uint8ValueSlot { get; init; }
+    internal Uint8BoundSlot Uint8TextSlot { get; init; }
     public ClassSymbol Symbol { get; }
     public List<BoundNode> Members { get; }
     public List<BoundNode> Decorators { get; } = new();
