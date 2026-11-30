@@ -9,6 +9,7 @@ public static class BytecodeSerializer
     private const int NominalMathVersion = 5;
     private const int NumberOriginVersion = 6;
     private const int StringOriginVersion = 7;
+    private const int Uint8LengthOriginVersion = 8;
     private const int MaxCollectionLength = 1_000_000;
 
     public static void Serialize(Stream destination, BytecodeModule module)
@@ -19,15 +20,16 @@ public static class BytecodeSerializer
         using var writer = new BinaryWriter(destination, System.Text.Encoding.UTF8, leaveOpen: true);
         writer.Write(Magic);
         var extensions = BytecodeVerifier.GetExtensions(module);
+        bool writeLength = module.Uint8LengthOrigins != null;
         bool writeNumberSites = module.NumberCallSites.Count != 0;
         bool writeStringSites = module.StringCallSites.Count != 0;
-        writer.Write(writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
+        writer.Write(writeLength ? Uint8LengthOriginVersion : writeStringSites ? StringOriginVersion : writeNumberSites ? NumberOriginVersion : module.MathHookSites.Count != 0 ? NominalMathVersion :
             extensions.ComputedRest ? ComputedRestVersion : extensions.Generator ? GeneratorVersion : LegacyVersion);
         writer.Write(module.Name);
         writer.Write(module.Functions.Length);
         foreach (var function in module.Functions)
             WriteFunction(writer, function);
-        if (writeStringSites || writeNumberSites || module.MathHookSites.Count != 0)
+        if (writeLength || writeStringSites || writeNumberSites || module.MathHookSites.Count != 0)
         {
             writer.Write(module.MathHookSites.Count);
             foreach (var site in module.MathHookSites)
@@ -41,7 +43,7 @@ public static class BytecodeSerializer
                 writer.Write(owner);
             }
         }
-        if (writeStringSites || writeNumberSites)
+        if (writeLength || writeStringSites || writeNumberSites)
         {
             writer.Write(module.NumberCallSites.Count);
             foreach (var site in module.NumberCallSites)
@@ -51,7 +53,7 @@ public static class BytecodeSerializer
                 writer.Write((int)site.Kind);
             }
         }
-        if (writeStringSites)
+        if (writeLength || writeStringSites)
         {
             writer.Write(module.StringCallSites.Count);
             foreach (var site in module.StringCallSites)
@@ -60,6 +62,8 @@ public static class BytecodeSerializer
                 writer.Write(site.OpcodeOffset);
             }
         }
+        if (module.Uint8LengthOrigins is { } length)
+            WriteUint8LengthSection(writer, length);
     }
 
     public static BytecodeModule Deserialize(Stream source)
@@ -69,7 +73,7 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
-        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion))
+        if (version is not (LegacyVersion or GeneratorVersion or ComputedRestVersion or NominalMathVersion or NumberOriginVersion or StringOriginVersion or Uint8LengthOriginVersion))
             throw new BytecodeVerificationException("Unsupported bytecode version");
 
         var name = reader.ReadString();
@@ -80,9 +84,16 @@ public static class BytecodeSerializer
 
         // Consume one frame without probing the next, including both sections for v6.
         MathHookSite[] sites = version >= NominalMathVersion ? ReadMathHookSites(reader, version >= NumberOriginVersion) : [];
-        NumberCallSite[] numberSites = version >= NumberOriginVersion ? ReadNumberSites(reader, version == StringOriginVersion) : [];
-        StringCallSite[] stringSites = version == StringOriginVersion ? ReadStringSites(reader) : [];
-        var module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
+        NumberCallSite[] numberSites = version >= NumberOriginVersion ? ReadNumberSites(reader, version >= StringOriginVersion) : [];
+        StringCallSite[] stringSites = version >= StringOriginVersion ? ReadStringSites(reader, version >= Uint8LengthOriginVersion) : [];
+        BytecodeModule module;
+        if (version == Uint8LengthOriginVersion)
+        {
+            var length = ReadUint8LengthSection(reader);
+            module = new BytecodeModule(name, functions, sites, numberSites, stringSites,
+                length.Groups, length.Declarations, length.Sites);
+        }
+        else module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
         BytecodeVerifier.Verify(module);
         var extensions = BytecodeVerifier.GetExtensions(module);
         if (version < ComputedRestVersion && extensions.ComputedRest)
@@ -90,6 +101,101 @@ public static class BytecodeSerializer
         if (version < GeneratorVersion && extensions.Generator)
             throw new BytecodeVerificationException("Generator extension requires bytecode version 3");
         return module;
+    }
+
+    private static void WriteUint8LengthSection(BinaryWriter writer, Uint8LengthOrigins proof)
+    {
+        void Text(string value)
+        {
+            byte[] bytes = BytecodeVerifier.MathHookUtf8.GetBytes(value);
+            writer.Write(bytes.Length);
+            writer.Write(bytes);
+        }
+
+        writer.Write(proof.Groups.Count);
+        foreach (var group in proof.Groups)
+        {
+            writer.Write(group.FunctionStart);
+            writer.Write(group.FunctionCount);
+            Text(group.LinkPrefix);
+        }
+        writer.Write(proof.Declarations.Count);
+        foreach (var row in proof.Declarations)
+        {
+            writer.Write(row.Group);
+            Text(row.Owner);
+            writer.Write(row.Base);
+            writer.Write((byte)row.Descriptor);
+            writer.Write(row.Getter);
+            writer.Write((byte)(row.Mangled ? 1 : 0));
+        }
+        writer.Write(proof.Sites.Count);
+        foreach (var row in proof.Sites)
+        {
+            writer.Write(row.Function);
+            writer.Write(row.Offset);
+            writer.Write(row.Declaration);
+            writer.Write(row.Getter);
+        }
+    }
+
+    internal static int ValidateUint8LengthProofCount(int count)
+    {
+        if (count < 1 || count > Uint8LengthOrigins.MaxRows)
+            throw new BytecodeVerificationException("Invalid Uint8Array length proof size");
+        return count;
+    }
+
+    private static (Uint8LengthGroup[] Groups, Uint8LengthDeclaration[] Declarations, Uint8LengthSite[] Sites)
+        ReadUint8LengthSection(BinaryReader reader)
+    {
+        int Bounded(int min, int max)
+        {
+            int value = reader.ReadInt32();
+            if (value < min || value > max)
+                throw new BytecodeVerificationException("Invalid Uint8Array length proof size");
+            return value;
+        }
+        string Text(int min)
+        {
+            int length = Bounded(min, Uint8LengthOrigins.MaxTextBytes);
+            byte[] bytes = reader.ReadBytes(length);
+            if (bytes.Length != length) throw new EndOfStreamException();
+            return BytecodeVerifier.MathHookUtf8.GetString(bytes);
+        }
+
+        try
+        {
+            var groups = new Uint8LengthGroup[ValidateUint8LengthProofCount(reader.ReadInt32())];
+            for (int i = 0; i < groups.Length; i++)
+                groups[i] = new Uint8LengthGroup(reader.ReadInt32(), reader.ReadInt32(), Text(0));
+            var declarations = new Uint8LengthDeclaration[ValidateUint8LengthProofCount(reader.ReadInt32())];
+            for (int i = 0; i < declarations.Length; i++)
+            {
+                int group = reader.ReadInt32();
+                string owner = Text(1);
+                int parent = reader.ReadInt32();
+                byte descriptor = reader.ReadByte();
+                int getter = reader.ReadInt32();
+                byte mangled = reader.ReadByte();
+                if (descriptor > (byte)Uint8LengthDescriptor.Getter || mangled > 1)
+                    throw new BytecodeVerificationException("Invalid Uint8Array length proof descriptor");
+                declarations[i] = new Uint8LengthDeclaration(group, owner, parent,
+                    (Uint8LengthDescriptor)descriptor, getter, mangled == 1);
+            }
+            var sites = new Uint8LengthSite[ValidateUint8LengthProofCount(reader.ReadInt32())];
+            for (int i = 0; i < sites.Length; i++)
+                sites[i] = new Uint8LengthSite(reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32(), reader.ReadInt32());
+            return (groups, declarations, sites);
+        }
+        catch (EndOfStreamException)
+        {
+            throw new BytecodeVerificationException("Incomplete Uint8Array length proof");
+        }
+        catch (System.Text.DecoderFallbackException)
+        {
+            throw new BytecodeVerificationException("Invalid Uint8Array length proof UTF-8");
+        }
     }
 
     private static MathHookSite[] ReadMathHookSites(BinaryReader reader, bool allowEmpty)
@@ -141,12 +247,12 @@ public static class BytecodeSerializer
         }
     }
 
-    private static StringCallSite[] ReadStringSites(BinaryReader reader)
+    private static StringCallSite[] ReadStringSites(BinaryReader reader, bool allowEmpty)
     {
         try
         {
             int count = reader.ReadInt32();
-            if (count is < 1 or > BytecodeVerifier.MaxStringSiteEntries)
+            if (count < (allowEmpty ? 0 : 1) || count > BytecodeVerifier.MaxStringSiteEntries)
                 throw new BytecodeVerificationException("Invalid String site count");
             var sites = new StringCallSite[count];
             for (int i = 0; i < sites.Length; i++)

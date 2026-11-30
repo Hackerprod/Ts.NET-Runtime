@@ -25,6 +25,7 @@ public sealed class ExecutionContext : IDisposable
     // Synchronous, nested native String operations in this execution own
     // separate deltas in this one in-flight scratch ledger.
     internal long PendingNativeStringBytes { get; set; }
+    internal long PendingUint8ArrayBytes { get; set; }
     private ConditionalWeakTable<TsFunctionValue, object>? _numberReferences;
 
     internal void RememberNumberReference(TsFunctionValue value, object image)
@@ -1764,7 +1765,16 @@ public sealed class Interpreter
                         var args = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             args[i] = frame.Pop();
-                        frame.Push(Uint8ArrayOperations.Construct(args, Uint8ArrayOwnCall(module, ctx, frame)));
+                        frame.Push(Uint8ArrayOperations.ConstructActive(args, ctx, Uint8ArrayOwnCall(module, ctx, frame),
+                            Uint8ArrayPropertyRead(module, ctx, frame),
+                            (TsGeneratorValue generator, out TsValue value) =>
+                            {
+                                var step = (TsObjectValue)ResumeGenerator(generator, module, ctx, frame, GeneratorResume.Next, TsValue.Void);
+                                value = step.Value.GetField("value");
+                                return step.Value.GetField("done") is not TsBoolValue { Value: true };
+                            },
+                            (TsObjectValue source, bool text, out TsValue value)
+                                => TryUint8ArrayMapHook(source, text, module, ctx, frame, out value)));
                         break;
                     }
 
@@ -1822,6 +1832,7 @@ public sealed class Interpreter
                         break;
                     }
 
+                    obj.Uint8LengthOrigin = module.Uint8LengthOrigins?.GetOrigin(frame.Function, instructionOffset);
                     if (!ctx.IsDisposed && module.TryGetMathHookSite(frame.Function, instructionOffset, out var hooks))
                         obj.AttachMathHooks(new MathObjectHooks(module.MathIdentity, ctx.MathIdentity, hooks.ValueOfFunction, hooks.ToStringFunction));
 
@@ -3328,6 +3339,66 @@ public sealed class Interpreter
     private Uint8ArrayOperations.InvokeOwnMethod Uint8ArrayOwnCall(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
         (method, receiver) => InvokeCallable(method, [], module, context, caller, receiver);
 
+    private Uint8ArrayOperations.InvokeOwnMethod Uint8ArraySetOwnCall(BytecodeModule module, ExecutionContext ctx,
+        CallFrame caller) => (method, receiver) =>
+    {
+        var result = InvokeCallable(method, [], module, ctx, caller, receiver);
+        if (ctx.PendingUint8ArrayBytes != 0) Uint8ArrayOperations.CheckIngestionAllowance(ctx);
+        return result;
+    };
+
+    private Uint8ArrayOperations.ReadSourceProperty Uint8ArrayPropertyRead(BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller) => (source, key) =>
+    {
+        if (source.Value.Fields.TryGetValue(key, out var own)) return own;
+        if (key != "length" || module.Uint8LengthOrigins?.GetGetter(source.Value.Uint8LengthOrigin) is not { } getter)
+            return TsValue.Void;
+        var result = CallUint8ArraySourceMethod(getter, source, module, ctx, caller);
+        Uint8ArrayOperations.CheckIngestionAllowance(ctx);
+        return result;
+    };
+
+    private TsValue CallUint8ArraySourceMethod(BytecodeFunction method, TsValue receiver, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller)
+    {
+        _profile.RecordCall(module.Name, method.Name);
+        var frame = CreateCallFrame(method, caller, [receiver], ctx, invocationReceiver: receiver);
+        return ExecuteManagedFrame(method, frame, module, ctx);
+    }
+
+    private bool TryUint8ArrayMapHook(TsObjectValue source, bool text, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller, out TsValue result)
+    {
+        result = TsValue.Void;
+        if (source.Value.Fields.TryGetValue(text ? "toString" : "valueOf", out var own))
+        {
+            if (own is not TsFunctionValue method ||
+                method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) ||
+                !module.FunctionIndex.TryGetValue(method.FunctionName, out int index) ||
+                module.Functions[index].IsAsync || module.Functions[index].IsGenerator ||
+                Builtins.TryGet(method.FunctionName, out _))
+                return false;
+            result = InvokeCallable(method, [], module, ctx, caller, source);
+            return true;
+        }
+
+        if (HasStringAllocationProof(source, module, ctx))
+        {
+            var proof = source.Value.MathHooks!;
+            int target = text ? proof.ToStringTarget : proof.ValueOfTarget;
+            if (target >= 0)
+            {
+                result = CallUint8ArraySourceMethod(module.Functions[target], source, module, ctx, caller);
+                return true;
+            }
+        }
+
+        // The pair is already guaranteed to be nonnumeric. No formatting is
+        // necessary for a built-in string, but ordinary valueOf isn't primitive.
+        if (text) return true;
+        return Builtins.TryGetNativeDateTimestamp(source, out _);
+    }
+
     private NativeDate.InvokeOwnMethod DateOwnCall(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
         (method, receiver) => InvokeCallable(method, [], module, context, caller, receiver);
 
@@ -3367,7 +3438,8 @@ public sealed class Interpreter
                 case "Uint8Array::subarray":
                     return Uint8ArrayOperations.Range(bytes, args, view: true, Uint8ArrayOwnCall(module, context, caller));
                 case "Uint8Array::set":
-                    return Uint8ArrayOperations.Set(bytes, args, Uint8ArrayOwnCall(module, context, caller));
+                    return Uint8ArrayOperations.Set(bytes, args, Uint8ArraySetOwnCall(module, context, caller),
+                        Uint8ArrayPropertyRead(module, context, caller));
             }
         }
 

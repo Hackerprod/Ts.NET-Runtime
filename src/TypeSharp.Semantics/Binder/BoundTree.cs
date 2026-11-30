@@ -400,6 +400,7 @@ public sealed class BoundConditionalExpression : BoundNode
 public sealed class BoundNewExpression : BoundNode
 {
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
+    internal BoundClassDeclaration? Uint8LengthDeclaration { get; set; }
     public TsType ConstructedType { get; }
     public List<BoundNode> Arguments { get; }
 
@@ -875,6 +876,12 @@ public sealed class BoundStaticBlock : BoundNode
 
 public sealed class BoundClassDeclaration : BoundNode
 {
+    internal bool IsUint8LengthOrdinaryClass { get; init; }
+    internal bool Uint8LengthHasBaseSyntax { get; init; }
+    internal TsClassType? Uint8LengthBaseType { get; init; }
+    internal BoundClassDeclaration? Uint8LengthBaseDeclaration { get; set; }
+    internal bool HasUint8LengthDescriptor { get; init; }
+    internal BoundAccessorDeclaration? Uint8LengthOwnGetter { get; init; }
     public ClassSymbol Symbol { get; }
     public List<BoundNode> Members { get; }
     public List<BoundNode> Decorators { get; } = new();

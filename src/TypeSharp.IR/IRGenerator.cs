@@ -27,6 +27,9 @@ public sealed partial class IRGenerator
     private IReadOnlySet<ClassSymbol> _mathHookClasses = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ClassSymbol, MathHookTargets> _mathTargets = new(ReferenceEqualityComparer.Instance);
     private readonly List<(Instruction Op, ClassSymbol Declaration)> _mathAllocations = new();
+    private readonly List<(Instruction Op, BoundClassDeclaration Declaration)> _uint8LengthAllocations = new();
+    private readonly Dictionary<BoundClassDeclaration, FunctionIR?> _uint8EmittedClasses =
+        new(ReferenceEqualityComparer.Instance);
 
     // funcName -> captured variable names; direct calls to capturing functions
     // must build a closure carrying the current boxes.
@@ -52,6 +55,8 @@ public sealed partial class IRGenerator
         _mathHookClasses = sourceFile.MathHookClasses;
         _mathTargets.Clear();
         _mathAllocations.Clear();
+        _uint8LengthAllocations.Clear();
+        _uint8EmittedClasses.Clear();
 
         CollectCaptureInfo(sourceFile);
         CollectModuleConstants(sourceFile);
@@ -94,7 +99,47 @@ public sealed partial class IRGenerator
                     op.MathHooks = pair;
         }
 
+        AttachUint8LengthProofs(module);
         return module;
+    }
+
+    private void AttachUint8LengthProofs(ModuleIR module)
+    {
+        if (_uint8LengthAllocations.Count == 0) return;
+        var callableCounts = module.Functions.GroupBy(f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var memo = new Dictionary<BoundClassDeclaration, Uint8LengthClassIR>(ReferenceEqualityComparer.Instance);
+        foreach (var (op, root) in _uint8LengthAllocations)
+        {
+            var path = new List<BoundClassDeclaration>();
+            var visiting = new HashSet<BoundClassDeclaration>(ReferenceEqualityComparer.Instance);
+            BoundClassDeclaration? current = root;
+            while (current != null && !memo.ContainsKey(current) && _uint8EmittedClasses.ContainsKey(current) &&
+                visiting.Add(current))
+            {
+                path.Add(current);
+                current = current.Uint8LengthBaseDeclaration;
+            }
+            if (current != null && visiting.Contains(current)) continue;
+            for (int i = path.Count - 1; i >= 0; --i)
+            {
+                var declaration = path[i];
+                var getter = _uint8EmittedClasses[declaration];
+                if (getter != null && (getter.IsAsync || getter.IsGenerator || getter.Parameters.Count != 1 ||
+                    getter.Parameters[0].Name != "this" || getter.Name != declaration.Symbol.Name + "::get:length" ||
+                    callableCounts.GetValueOrDefault(getter.Name) != 1))
+                    getter = null;
+                var parent = declaration.Uint8LengthBaseDeclaration is { } baseDeclaration
+                    ? memo.GetValueOrDefault(baseDeclaration) : null;
+                bool barrier = getter == null && declaration.HasUint8LengthDescriptor;
+                memo[declaration] = new Uint8LengthClassIR(declaration.Symbol.Name, parent,
+                    declaration.Uint8LengthHasBaseSyntax && parent == null, barrier, getter,
+                    getter ?? (barrier ? null : parent?.EffectiveGetter));
+            }
+            if (memo.GetValueOrDefault(root) is { EffectiveGetter: not null } proof &&
+                op.OperandObject is string owner && owner == proof.Owner)
+                op.Uint8LengthClass = proof;
+        }
     }
 
     private FunctionIR? GenerateModuleInitializer(BoundSourceFile sourceFile)
@@ -637,7 +682,7 @@ public sealed partial class IRGenerator
 
     private void GenerateClass(ModuleIR module, BoundClassDeclaration cls)
     {
-        FunctionIR? mathValueOf = null, mathToString = null;
+        FunctionIR? mathValueOf = null, mathToString = null, uint8LengthGetter = null;
         foreach (var member in cls.Members)
         {
             switch (member)
@@ -667,6 +712,7 @@ public sealed partial class IRGenerator
                 {
                     var funcIR = GenerateAccessorFunction(accessor);
                     module.AddFunction(funcIR);
+                    if (ReferenceEquals(accessor, cls.Uint8LengthOwnGetter)) uint8LengthGetter = funcIR;
                     break;
                 }
                 case BoundStaticBlock staticBlock:
@@ -679,6 +725,7 @@ public sealed partial class IRGenerator
                     break;
             }
         }
+        if (cls.IsUint8LengthOrdinaryClass) _uint8EmittedClasses.Add(cls, uint8LengthGetter);
         if (mathValueOf != null || mathToString != null)
             _mathTargets.Add(cls.Symbol, new MathHookTargets(cls.Symbol.Name, mathValueOf, mathToString));
     }
@@ -2991,6 +3038,8 @@ public sealed partial class IRGenerator
 
         var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count, className);
         _currentBlock!.Instructions.Add(op);
+        if (newExpr.Uint8LengthDeclaration is { } candidate)
+            _uint8LengthAllocations.Add((op, candidate));
         if (newExpr.MathDeclaredAllocation is { } symbol && _mathHookClasses.Contains(symbol) &&
             string.Equals(className, symbol.Name, StringComparison.Ordinal))
             _mathAllocations.Add((op, symbol));

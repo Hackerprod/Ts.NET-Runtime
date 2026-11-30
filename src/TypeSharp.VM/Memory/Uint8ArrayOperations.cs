@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Numerics;
 using TypeSharp.VM.Interpreter;
+using ExecutionContext = TypeSharp.VM.Interpreter.ExecutionContext;
 
 namespace TypeSharp.VM.Memory;
 
@@ -15,6 +16,9 @@ internal static class Uint8ArrayOperations
     // Supplied only by the active VM for its represented typed byte operations.
     // Contextless callers never gain script callback dispatch.
     internal delegate TsValue InvokeOwnMethod(TsFunctionValue method, TsValue receiver);
+    internal delegate TsValue ReadSourceProperty(TsObjectValue source, string key);
+    internal delegate bool TryResumeSource(TsGeneratorValue source, out TsValue value);
+    internal delegate bool TryMapHook(TsObjectValue source, bool text, out TsValue value);
 
     internal static TsUint8ArrayValue Range(TsUint8ArrayValue receiver, TsValue[] args, bool view, InvokeOwnMethod? invoke = null)
     {
@@ -102,7 +106,7 @@ internal static class Uint8ArrayOperations
     private static int OptionalRangeIndex(TsValue[] args, int slot, int length, int fallback) =>
         args.Length > slot && args[slot] is not TsVoid ? RelativeIndex(args[slot], length, null) : fallback;
 
-    internal static TsValue Set(TsUint8ArrayValue target, TsValue[] args, InvokeOwnMethod? invoke = null)
+    internal static TsValue Set(TsUint8ArrayValue target, TsValue[] args, InvokeOwnMethod? invoke = null, ReadSourceProperty? read = null)
     {
         double offset = args.Length > 2 ? ToIntegerOrInfinity(args[2], invoke) : 0;
         if (offset < 0)
@@ -111,7 +115,7 @@ internal static class Uint8ArrayOperations
             throw ScriptError("TypeError", "Uint8Array.set requires a non-null source");
 
         var source = args[1];
-        double length = ArrayLikeLength(source, invoke);
+        double length = ArrayLikeLength(source, invoke, read);
         if (offset > target.Length || length > target.Length - offset)
             throw ScriptError("RangeError", SetRangeMessage);
 
@@ -125,9 +129,236 @@ internal static class Uint8ArrayOperations
             // Capacity was checked before coercing any source elements. A later
             // TypeError does not roll back successfully converted earlier bytes.
             for (int i = 0; i < (int)length; i++)
-                target.SetByte(start + i, ToUint8(ArrayLikeAt(source, i), invoke));
+                target.SetByte(start + i, ToUint8(ArrayLikeAt(source, i, read), invoke));
         }
         return TsValue.Void;
+    }
+
+    internal static TsUint8ArrayValue ConstructActive(TsValue[] args, ExecutionContext ctx, InvokeOwnMethod invoke,
+        ReadSourceProperty read, TryResumeSource resume, TryMapHook mapHook)
+    {
+        var source = args.Length == 0 ? TsValue.Void : args[0];
+        if (source is not (TsArrayValue or TsSetValue or TsMapValue or TsGeneratorValue or TsObjectValue) ||
+            source is TsGeneratorValue { Frame.Function.IsAsync: true })
+            return Construct(args, invoke);
+
+        using var work = new SourceWork(ctx);
+        TsValue InvokeChecked(TsFunctionValue method, TsValue receiver)
+        {
+            var result = invoke(method, receiver);
+            work.Check();
+            return result;
+        }
+
+        if (source is TsObjectValue)
+        {
+            // Array-like objects retain ordered live reads (no snapshot).
+            double length = ArrayLikeLength(source, InvokeChecked, read);
+            var bytes = work.Destination(CheckedLength(length));
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                work.Step();
+                bytes[i] = ToUint8(ArrayLikeAt(source, i, read), InvokeChecked);
+            }
+            return new TsUint8ArrayValue(bytes);
+        }
+
+        if (source is TsMapValue map)
+        {
+            var pairs = new SourceBuffer<KeyValuePair<TsValue, TsValue>>(work, map.Value.Count, 2 * IntPtr.Size);
+            foreach (var pair in map.Value.Entries)
+            {
+                work.Step();
+                pairs.Add(pair);
+            }
+            var bytes = work.Destination(pairs.Count);
+            var join = new SourceBuffer<JoinFrame>(work, 0, IntPtr.Size + 2 * sizeof(int));
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                // The pair comma fixes the byte at zero, but each child is
+                // still converted, in order and with its precise throw boundary.
+                var pair = pairs[i];
+                ValidateMapText(pair.Key, work, join, mapHook);
+                ValidateMapText(pair.Value, work, join, mapHook);
+            }
+            return new TsUint8ArrayValue(bytes);
+        }
+
+        int known = source switch
+        {
+            TsArrayValue array => array.Value.Count,
+            TsSetValue set => set.Value.Count,
+            _ => 0
+        };
+        var refs = new SourceBuffer<TsValue>(work, known, IntPtr.Size);
+        if (source is TsGeneratorValue generator)
+        {
+            while (true)
+            {
+                work.Step();
+                ctx.CheckRecursionDepth();
+                ctx.CheckMemory();
+                bool more = resume(generator, out var value);
+                work.Check();
+                if (!more) break;
+                refs.Add(value);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < known; i++)
+            {
+                work.Step();
+                refs.Add(source is TsArrayValue a ? a.Value.Get(i) : ((TsSetValue)source).Value.GetAt(i));
+            }
+        }
+
+        var destination = work.Destination(refs.Count);
+        for (int i = 0; i < refs.Count; i++)
+        {
+            work.Step();
+            destination[i] = ToUint8(refs[i], InvokeChecked);
+        }
+        return new TsUint8ArrayValue(destination);
+    }
+
+    private readonly record struct JoinFrame(TsArray Array, int Length, int Next);
+
+    private static void ValidateMapText(TsValue value, SourceWork work, SourceBuffer<JoinFrame> path, TryMapHook hook)
+    {
+        while (true)
+        {
+            work.Step();
+            if (value is TsArrayValue array)
+            {
+                bool recursive = false;
+                for (int p = path.Count - 1; p >= 0; --p)
+                {
+                    work.Step();
+                    if (ReferenceEquals(path[p].Array, array.Value)) { recursive = true; break; }
+                }
+                if (!recursive)
+                    path.Add(new JoinFrame(array.Value, array.Value.Count, 0));
+            }
+            else if (value is TsObjectValue obj)
+            {
+                bool primitive = false;
+                for (int phase = 0; phase < 2 && !primitive; ++phase)
+                {
+                    work.Step();
+                    if (hook(obj, phase == 0, out var result))
+                    {
+                        work.Check();
+                        primitive = result is TsVoid or TsNull or TsBoolValue or TsStringValue or TsBigIntValue ||
+                            TryPrimitiveNumber(result, out _);
+                    }
+                }
+                if (!primitive) throw ScriptError("TypeError", "Cannot convert object to primitive value");
+            }
+
+            while (path.Count != 0 && path[path.Count - 1].Next == path[path.Count - 1].Length)
+            {
+                work.Step();
+                path.Pop();
+            }
+            if (path.Count == 0) return;
+
+            int last = path.Count - 1;
+            var frame = path[last];
+            path[last] = frame with { Next = frame.Next + 1 };
+            value = frame.Array.Get(frame.Next);
+        }
+    }
+
+    internal static void CheckIngestionAllowance(ExecutionContext ctx, long reserve = 0)
+    {
+        ctx.CheckCancellation();
+        long ceiling = Math.Min(ctx.Heap.MaxBytes, ctx.Limits.MaximumMemoryBytes);
+        long heap = ctx.Heap.LogicalBytes;
+        if (ceiling < 0 || heap > ceiling || ctx.PendingUint8ArrayBytes > ceiling - heap ||
+            reserve > ceiling - heap - ctx.PendingUint8ArrayBytes)
+            throw new InvalidOperationException("Memory limit exceeded: Uint8Array ingestion scratch");
+    }
+
+    // Charges reserved arrays, including both sides of a resize and a byte
+    // destination while nested calls are running. Only this operation's delta
+    // is released by Dispose, including a partially acquired snapshot.
+    private sealed class SourceWork(ExecutionContext ctx) : IDisposable
+    {
+        internal const int ArrayOverhead = 32;
+        private long _owned;
+
+        internal void Check(long reserve = 0)
+        {
+            CheckIngestionAllowance(ctx, reserve);
+        }
+
+        internal void Step()
+        {
+            ctx.IncrementInstruction();
+            Check();
+        }
+
+        internal void Reserve(long bytes)
+        {
+            Check(bytes);
+            _owned += bytes;
+            ctx.PendingUint8ArrayBytes += bytes;
+        }
+
+        internal void Release(long bytes)
+        {
+            _owned -= bytes;
+            ctx.PendingUint8ArrayBytes -= bytes;
+        }
+
+        internal byte[] Destination(int count)
+        {
+            Reserve(count + (long)ArrayOverhead);
+            return new byte[count];
+        }
+
+        public void Dispose() => Release(_owned);
+    }
+
+    private sealed class SourceBuffer<T>
+    {
+        private readonly SourceWork _work;
+        private readonly int _stride;
+        private T[] _items = [];
+        internal int Count { get; private set; }
+        internal T this[int i] { get => _items[i]; set => _items[i] = value; }
+
+        internal SourceBuffer(SourceWork work, int count, int stride)
+        {
+            _work = work;
+            _stride = stride;
+            if (count != 0) Grow(CheckedLength(count));
+        }
+
+        private long Bytes(int capacity) => SourceWork.ArrayOverhead + (long)capacity * _stride;
+
+        private void Grow(int capacity)
+        {
+            _work.Reserve(Bytes(capacity));
+            var previous = _items;
+            var next = new T[capacity];
+            Array.Copy(previous, next, Count);
+            _items = next;
+            if (previous.Length != 0) _work.Release(Bytes(previous.Length));
+        }
+
+        internal void Add(T value)
+        {
+            if (Count == _items.Length)
+            {
+                _ = CheckedLength((long)Count + 1);
+                Grow((int)Math.Min(Array.MaxLength, Math.Max(4, (long)Count * 2)));
+            }
+            _items[Count++] = value;
+        }
+
+        internal void Pop() => _items[--Count] = default!;
     }
 
     internal static TsUint8ArrayValue Construct(TsValue[] args, InvokeOwnMethod? invoke = null)
@@ -204,27 +435,29 @@ internal static class Uint8ArrayOperations
         return (byte)(remainder < 0 ? remainder + 256 : remainder);
     }
 
-    private static byte[] Allocate(double length)
+    private static byte[] Allocate(double length) => new byte[CheckedLength(length)];
+
+    private static int CheckedLength(double length)
     {
         if (length < 0 || length > Array.MaxLength)
             throw ScriptError("RangeError", "Invalid Uint8Array length");
-        return new byte[(int)length];
+        return (int)length;
     }
 
-    private static double ArrayLikeLength(TsValue source, InvokeOwnMethod? invoke) => source switch
+    private static double ArrayLikeLength(TsValue source, InvokeOwnMethod? invoke, ReadSourceProperty? read = null) => source switch
     {
         TsUint8ArrayValue typed => typed.Length,
         TsArrayValue array => array.Value.Count,
         TsStringValue text => text.Value.Length,
-        TsObjectValue obj => Math.Clamp(ToIntegerOrInfinity(OwnField(obj.Value, "length"), invoke), 0, MaxArrayLikeLength),
+        TsObjectValue obj => Math.Clamp(ToIntegerOrInfinity(read is null ? OwnField(obj.Value, "length") : read(obj, "length"), invoke), 0, MaxArrayLikeLength),
         _ => 0
     };
 
-    private static TsValue ArrayLikeAt(TsValue source, int index) => source switch
+    private static TsValue ArrayLikeAt(TsValue source, int index, ReadSourceProperty? read = null) => source switch
     {
         TsArrayValue array => array.Value.Get(index),
         TsStringValue text => TsValue.FromString(text.Value[index].ToString()),
-        TsObjectValue obj => OwnField(obj.Value, index.ToString(Invariant)),
+        TsObjectValue obj => read is null ? OwnField(obj.Value, index.ToString(Invariant)) : read(obj, index.ToString(Invariant)),
         _ => TsValue.Void
     };
 

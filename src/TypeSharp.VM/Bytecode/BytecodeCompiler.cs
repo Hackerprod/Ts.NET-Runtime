@@ -49,6 +49,7 @@ internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOf
 public sealed class BytecodeModule
 {
     public string Name { get; }
+    internal Uint8LengthOrigins? Uint8LengthOrigins { get; }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
@@ -70,8 +71,12 @@ public sealed class BytecodeModule
         : this(name, functions, mathHookSites, numberCallSites, []) { }
 
     internal BytecodeModule(string name, BytecodeFunction[] functions, IReadOnlyList<MathHookSite> mathHookSites,
-        IReadOnlyList<NumberCallSite> numberCallSites, IReadOnlyList<StringCallSite> stringCallSites)
+        IReadOnlyList<NumberCallSite> numberCallSites, IReadOnlyList<StringCallSite> stringCallSites,
+        IReadOnlyList<Uint8LengthGroup>? lengthGroups = null, IReadOnlyList<Uint8LengthDeclaration>? lengthDeclarations = null,
+        IReadOnlyList<Uint8LengthSite>? lengthSites = null)
     {
+        if (lengthGroups != null && lengthDeclarations != null && lengthSites != null)
+            Uint8LengthOrigins = new Uint8LengthOrigins(this, lengthGroups, lengthDeclarations, lengthSites);
         StringCallSites = Array.AsReadOnly(stringCallSites.ToArray());
         if (StringCallSites.Count > 0)
         {
@@ -184,13 +189,58 @@ public static class BytecodeCompiler
         var sites = new List<MathHookSite>();
         var numberSites = new List<NumberCallSite>();
         var stringSites = new List<StringCallSite>();
+        var lengthDeclarations = new List<Uint8LengthDeclaration>();
+        var lengthSites = new List<Uint8LengthSite>();
+        var lengthOrdinals = new Dictionary<Uint8LengthClassIR, int>(ReferenceEqualityComparer.Instance);
         Dictionary<FunctionIR, int>? ordinals = null;
-        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null))))
+        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null))))
         {
             ordinals = new Dictionary<FunctionIR, int>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < module.Functions.Count; i++)
                 if (!ordinals.TryAdd(module.Functions[i], i))
                     ordinals[module.Functions[i]] = -1;
+        }
+
+        int RegisterLengthDeclaration(Uint8LengthClassIR proof)
+        {
+            var path = new List<Uint8LengthClassIR>();
+            var cursor = proof;
+            while (cursor != null && BytecodeVerifier.IsMathHookOwner(cursor.Owner) &&
+                !lengthOrdinals.ContainsKey(cursor))
+            {
+                path.Add(cursor);
+                cursor = cursor.Base;
+            }
+            int parent = cursor == null ? Uint8LengthOrigins.NoBase :
+                lengthOrdinals.GetValueOrDefault(cursor, Uint8LengthOrigins.OpaqueBase);
+            for (int i = path.Count - 1; i >= 0; --i)
+            {
+                var item = path[i];
+                int target = item.OwnGetter == null ? -1 : ordinals!.GetValueOrDefault(item.OwnGetter, -1);
+                if (item.OwnGetter != null && target < 0)
+                    throw new BytecodeCompilationException("Lost exact length accessor IR identity");
+                if (lengthDeclarations.Count >= Uint8LengthOrigins.MaxRows)
+                    throw new BytecodeCompilationException("Too many Uint8Array length declarations");
+                int id = lengthDeclarations.Count;
+                var kind = target >= 0 ? Uint8LengthDescriptor.Getter :
+                    item.Barrier ? Uint8LengthDescriptor.Barrier : Uint8LengthDescriptor.Absent;
+                lengthDeclarations.Add(new Uint8LengthDeclaration(0, item.Owner,
+                    parent == Uint8LengthOrigins.NoBase && item.OpaqueBase ? Uint8LengthOrigins.OpaqueBase : parent,
+                    kind, target, false));
+                lengthOrdinals.Add(item, id);
+                parent = id;
+            }
+            return parent;
+        }
+
+        bool HasSupportedLengthOwners(Uint8LengthClassIR proof)
+        {
+            for (var current = proof; current != null; current = current.Base)
+            {
+                if (!BytecodeVerifier.IsMathHookOwner(current.Owner)) return false;
+                if (current.OwnGetter != null) return true;
+            }
+            return false;
         }
 
         for (int i = 0; i < module.Functions.Count; i++)
@@ -215,6 +265,16 @@ public static class BytecodeCompiler
                         throw new BytecodeCompilationException("Invalid String site instruction");
                     stringSites.Add(new StringCallSite(allocationFunction, offset));
                 }
+                if (instruction.Uint8LengthClass is { EffectiveGetter: { } getter } length &&
+                    HasSupportedLengthOwners(length))
+                {
+                    if (lengthSites.Count >= Uint8LengthOrigins.MaxRows || instruction.Opcode != Opcode.NewObject ||
+                        instruction.OperandObject is not string type || type != length.Owner ||
+                        !ordinals!.TryGetValue(getter, out int target) || target < 0)
+                        throw new BytecodeCompilationException("Invalid Uint8Array length acquisition proof");
+                    int declaration = RegisterLengthDeclaration(length);
+                    lengthSites.Add(new Uint8LengthSite(allocationFunction, offset, declaration, target));
+                }
                 if (instruction.MathHooks is not { } pair) return;
                 if (instruction.Opcode != Opcode.NewObject || instruction.OperandObject is not string owner ||
                     owner != pair.Owner || !BytecodeVerifier.IsMathHookOwner(owner))
@@ -233,7 +293,10 @@ public static class BytecodeCompiler
             functions[i] = CompileFunction(module.Functions[i], Record);
         }
 
-        var bytecode = new BytecodeModule(module.Name, functions, sites, numberSites, stringSites);
+        var bytecode = lengthSites.Count == 0
+            ? new BytecodeModule(module.Name, functions, sites, numberSites, stringSites)
+            : new BytecodeModule(module.Name, functions, sites, numberSites, stringSites,
+                [new Uint8LengthGroup(0, functions.Length, "")], lengthDeclarations, lengthSites);
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -259,7 +322,7 @@ public static class BytecodeCompiler
             {
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
-                if (instr.MathHooks != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
+                if (instr.MathHooks != null || instr.Uint8LengthClass != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
                     recordSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
             }

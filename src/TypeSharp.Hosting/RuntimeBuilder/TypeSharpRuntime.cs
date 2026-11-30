@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using TypeSharp.Hosting.HotReload;
 using TypeSharp.Hosting.Compilation;
 using TypeSharp.Interop.HostExports;
@@ -382,6 +383,15 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         }
     }
 
+    private sealed class Uint8LengthGenerationIdentity
+    {
+        internal object Token { get; } = new();
+        internal ConditionalWeakTable<TsModule, object[]> Registrations { get; } = new();
+    }
+
+    private static readonly ConditionalWeakTable<RuntimeGeneration, Uint8LengthGenerationIdentity>
+        Uint8LengthGenerationIdentities = new();
+
     internal static BytecodeModule CreateLinkedModule(
         RuntimeGeneration generation,
         IReadOnlySet<string> callReservedNames,
@@ -391,13 +401,19 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var mathSites = new List<MathHookSite>();
         var numberSites = new List<NumberCallSite>();
         var stringSites = new List<StringCallSite>();
+        var lengthGroups = new List<Uint8LengthGroup>();
+        var lengthDeclarations = new List<Uint8LengthDeclaration>();
+        var lengthSites = new List<Uint8LengthSite>();
+        var lengthRegistrations = new List<object>();
+        Uint8LengthGenerationIdentity? lengthIdentity = null;
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         foreach (var module in generation.Modules.Values)
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
             var original = module.Bytecode;
             int[]? destination = null;
-            if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 || original.StringCallSites.Count != 0)
+            if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 ||
+                original.StringCallSites.Count != 0 || original.Uint8LengthOrigins != null)
             {
                 BytecodeVerifier.Verify(original);
                 destination = new int[original.Functions.Length];
@@ -420,7 +436,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 // selected; it is not an association key for this mapping.
                 string expected = renameMap.TryGetValue(before.Name, out var renamed) ? renamed : before.Name;
                 if (clone.Name != expected)
-                    throw new BytecodeVerificationException("Inconsistent linked Math hook target");
+                    throw new BytecodeVerificationException("Inconsistent linked function identity");
                 return destination[ordinal];
             }
 
@@ -458,10 +474,56 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     throw new BytecodeVerificationException("Inconsistent linked String site instruction");
                 stringSites.Add(site with { FunctionOrdinal = ordinal });
             }
+            if (original.Uint8LengthOrigins is { } origins)
+            {
+                lengthIdentity ??= Uint8LengthGenerationIdentities.GetValue(generation, _ => new());
+                var registration = lengthIdentity.Registrations.GetValue(module,
+                    _ => origins.Groups.Select(_ => new object()).ToArray());
+                var groupStart = lengthGroups.Count;
+                var declarationStart = lengthDeclarations.Count;
+                string prefix = ToLinkSafeName(module.Name);
+                for (int g = 0; g < origins.Groups.Count; g++)
+                {
+                    var group = origins.Groups[g];
+                    if (group.LinkPrefix.Length != 0)
+                        throw new BytecodeVerificationException("Expected original Uint8Array accessor lineage");
+                    lengthGroups.Add(group with { FunctionStart = Translate(group.FunctionStart), LinkPrefix = prefix });
+                    lengthRegistrations.Add(registration[g]);
+                }
+                foreach (var row in origins.Declarations)
+                {
+                    int getter = Translate(row.Getter);
+                    lengthDeclarations.Add(row with
+                    {
+                        Group = groupStart + row.Group,
+                        Base = row.Base < 0 ? row.Base : declarationStart + row.Base,
+                        Getter = getter,
+                        Mangled = getter >= 0 && original.Functions[row.Getter].Name != functions[getter].Name
+                    });
+                }
+                foreach (var row in origins.Sites)
+                {
+                    int alloc = Translate(row.Function);
+                    int size = OpcodeFormats.InstructionSize(Opcodes.NewObject);
+                    if (!original.Functions[row.Function].Instructions.AsSpan(row.Offset, size)
+                        .SequenceEqual(functions[alloc].Instructions.AsSpan(row.Offset, size)))
+                        throw new BytecodeVerificationException("Inconsistent linked Uint8Array allocation");
+                    lengthSites.Add(row with
+                    {
+                        Function = alloc,
+                        Declaration = declarationStart + row.Declaration,
+                        Getter = Translate(row.Getter)
+                    });
+                }
+            }
         }
 
-        var linked = new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites);
+        var linked = lengthSites.Count == 0
+            ? new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites)
+            : new BytecodeModule($"generation-{generation.Id}", functions.ToArray(), mathSites, numberSites, stringSites,
+                lengthGroups, lengthDeclarations, lengthSites);
         BytecodeVerifier.Verify(linked);
+        linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
         return linked;
     }
 

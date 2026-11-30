@@ -318,6 +318,42 @@ public sealed class Binder
 
     // Each registration is for the exact currently defined lexical symbol, including
     // colliding declarations and class expressions that later lifting may hide.
+    private readonly List<(BoundNewExpression Allocation, TsClassType Type)> _uint8LengthAllocations = new();
+
+    private void FinalizeUint8LengthDeclarations()
+    {
+        if (_uint8LengthAllocations.Count == 0) return;
+        var declarations = _mathClasses.Values.Select(c => c.Declaration).OfType<BoundClassDeclaration>().ToArray();
+        var owners = declarations.GroupBy(d => d.Symbol.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var types = new Dictionary<TsClassType, BoundClassDeclaration?>(ReferenceEqualityComparer.Instance);
+        foreach (var declaration in declarations)
+        {
+            if (!declaration.IsUint8LengthOrdinaryClass || owners[declaration.Symbol.Name] != 1) continue;
+            if (!types.TryAdd(declaration.Symbol.ClassType, declaration)) types[declaration.Symbol.ClassType] = null;
+        }
+
+        foreach (var declaration in declarations)
+            if (declaration.Uint8LengthBaseType is { } baseType)
+                declaration.Uint8LengthBaseDeclaration = types.GetValueOrDefault(baseType);
+        foreach (var (allocation, type) in _uint8LengthAllocations)
+            allocation.Uint8LengthDeclaration = types.GetValueOrDefault(type);
+    }
+
+    // Select by the ordinary local type shell, not by an alias, an imported
+    // symbol, a local value homonym, or a newly manufactured TsClassType.
+    private bool IsUint8LengthLocalClass(NamedTypeSyntax spelling, TsClassType shell)
+    {
+        if (spelling.Name != shell.Name || spelling.TypeArguments.Count != 0 ||
+            spelling.Name.Contains('.') || _typeAliases.ContainsKey(spelling.Name) ||
+            _typeAliasDeclarations.ContainsKey(spelling.Name) ||
+            !_classTypes.TryGetValue(spelling.Name, out var declared) || !ReferenceEquals(declared, shell))
+            return false;
+        var nearest = _symbolTable.Lookup(spelling.Name);
+        return nearest == null || nearest is ClassSymbol symbol &&
+            ReferenceEquals(symbol.ClassType, shell) && _mathClasses.ContainsKey(symbol);
+    }
+
     private sealed record MathClassCandidate(ClassSymbol Symbol, string SourceName, bool IsOrdinary)
     {
         internal BoundClassDeclaration? Declaration { get; set; }
@@ -373,6 +409,7 @@ public sealed class Binder
 
         RegisterTopLevelSymbols(sourceFile);
         ReportNeverInitializedLocalReads();
+        FinalizeUint8LengthDeclarations();
         return new BoundSourceFile(sourceFile.FileName, members)
         {
             MathHookClasses = FinalizeMathHookClasses()
@@ -1243,7 +1280,24 @@ public sealed class Binder
                 new BoundBlockStatement(instanceInitializerStatements)) { Receiver = constructorReceiver });
         }
 
-        var declaration = new BoundClassDeclaration(sym, members);
+        var lengthAccessors = classMembers.OfType<AccessorDeclarationSyntax>().Where(x =>
+            x.Name == "length" && !x.IsStatic && !x.IsPrivateName).ToArray();
+        bool lengthMethod = classMembers.OfType<MethodDeclarationSyntax>().Any(x =>
+            x.Name == "length" && !x.IsStatic && !x.IsPrivateName);
+        var getters = lengthAccessors.Where(x => x.IsGetter).ToArray();
+        var concreteGetters = members.OfType<BoundAccessorDeclaration>().Where(a =>
+            a.Symbol.Name == "length" && !a.Symbol.IsStatic && !a.Symbol.IsPrivateName && a.IsGetter).ToArray();
+        var lengthBaseType = baseTypeSyntax is NamedTypeSyntax lengthBase && classType.BaseType is { } baseShell &&
+            IsUint8LengthLocalClass(lengthBase, baseShell) ? baseShell : null;
+        var declaration = new BoundClassDeclaration(sym, members)
+        {
+            IsUint8LengthOrdinaryClass = defineSymbol && !decorated && genericParameters.Count == 0,
+            Uint8LengthHasBaseSyntax = baseTypeSyntax != null,
+            Uint8LengthBaseType = lengthBaseType,
+            HasUint8LengthDescriptor = lengthAccessors.Length != 0 || lengthMethod,
+            Uint8LengthOwnGetter = !lengthMethod && getters.Length == 1 && concreteGetters.Length == 1
+                ? concreteGetters[0] : null
+        };
         mathCandidate.Declaration = declaration;
         if (decorators != null)
             declaration.Decorators.AddRange(decorators.Select(decorator => BindExpression(decorator.Expression)));
@@ -4843,7 +4897,11 @@ public sealed class Binder
                 newExpr.Range.Start);
         }
 
-        return new BoundNewExpression(type, args) { MathDeclaredAllocation = mathAllocation };
+        var result = new BoundNewExpression(type, args) { MathDeclaredAllocation = mathAllocation };
+        if (ordinaryClassBranch && type is TsClassType localType && newExpr.Type is NamedTypeSyntax nominal &&
+            IsUint8LengthLocalClass(nominal, localType))
+            _uint8LengthAllocations.Add((result, localType));
+        return result;
     }
 
     private BoundArrayLiteralExpression BindMapEntryLiteral(ArrayLiteralExpressionSyntax outer, TsMapType map)
