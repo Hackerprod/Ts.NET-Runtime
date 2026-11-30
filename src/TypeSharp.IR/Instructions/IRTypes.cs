@@ -6,6 +6,13 @@ namespace TypeSharp.IR;
 
 internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
 
+// Internal value operand, outside the script identifier grammar. Not a
+// function name or a general builtin selector.
+internal static class StringValueOperand
+{
+    internal const string Acquire = "<native String value>";
+}
+
 public enum Opcode
 {
     // Arithmetic

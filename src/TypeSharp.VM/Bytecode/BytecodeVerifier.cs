@@ -287,6 +287,9 @@ public static partial class BytecodeVerifier
             {
                 int first = ReadInt32(code, offset);
                 if (first < 0 || first >= function.StringConstants.Length) Fail(function, $"string index {first} is out of range");
+                if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)
+                    && function.StringConstants[first] == BytecodeModule.NativeStringValueOperand)
+                    Fail(function, "native String value operand requires LOAD_FUNC");
                 if (opcode is Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject && ReadInt32(code, offset + 4) < 0)
                     Fail(function, "negative argument count");
                 break;

@@ -76,6 +76,82 @@ internal static class NativeString
         return new TsThrownException(TsValue.FromObject(error));
     }
 
+    internal static readonly TsFunctionValue Root = new("String");
+    private static readonly TsFunctionValue FromCharCode = new("String.fromCharCode");
+    private static readonly TsFunctionValue FromCodePoint = new("String.fromCodePoint");
+
+    internal static TsFunctionValue? ReadFactory(TsValue receiver, string key) =>
+        !ReferenceEquals(receiver, Root) ? null : key switch
+        {
+            "fromCharCode" => FromCharCode,
+            "fromCodePoint" => FromCodePoint,
+            _ => null
+        };
+
+    internal static bool IsFactoryReference(TsValue value) =>
+        ReferenceEquals(value, FromCharCode) || ReferenceEquals(value, FromCodePoint);
+
+    internal static TsValue InvokeFactory(TsValue factory, ReadOnlySpan<TsValue> args, Conversion conversion)
+    {
+        bool points = ReferenceEquals(factory, FromCodePoint);
+        if (!points && !ReferenceEquals(factory, FromCharCode))
+            throw new InvalidOperationException("Native String factory requires its intrinsic reference");
+
+        char[] buffer = [];
+        int length = 0;
+        // Leave room for the CLR string header and terminator in a signed
+        // byte size, in addition to the much lower normal execution cap.
+        const int maxLength = int.MaxValue / sizeof(char) - 64;
+
+        foreach (var arg in args)
+        {
+            double number = conversion.ToNumber(arg);
+            int unit;
+            if (points)
+            {
+                if (!double.IsFinite(number) || number < 0 || number > 0x10FFFF || number != Math.Truncate(number))
+                    throw Error("RangeError", "Invalid code point");
+                unit = (int)number;
+            }
+            else
+            {
+                double remainder = double.IsFinite(number) ? Math.Truncate(number) % 65536d : 0;
+                unit = (int)(remainder < 0 ? remainder + 65536d : remainder);
+            }
+
+            int units = unit > 0xFFFF ? 2 : 1;
+            int required = checked(length + units);
+            if (required > maxLength)
+                throw new InvalidOperationException("Memory limit exceeded while constructing String");
+            conversion.Charge(units);
+
+            if (required > buffer.Length)
+            {
+                int capacity = (int)Math.Max(required, Math.Min(maxLength, buffer.Length * 2L));
+                long storage = 64 + capacity * 2L;
+                conversion.Reserve(storage); // replacement and old buffer overlap during the copy
+                conversion.Charge(length);
+                var next = new char[capacity];
+                buffer.AsSpan(0, length).CopyTo(next);
+                if (buffer.Length != 0)
+                    conversion.Release(64 + buffer.Length * 2L);
+                buffer = next;
+            }
+
+            if (units == 1)
+                buffer[length++] = (char)unit;
+            else
+            {
+                int pair = unit - 0x10000;
+                buffer[length++] = (char)(0xD800 + (pair >> 10));
+                buffer[length++] = (char)(0xDC00 + (pair & 0x3FF));
+            }
+        }
+
+        conversion.Output(length);
+        return TsValue.FromString(length == 0 ? string.Empty : new string(buffer, 0, length));
+    }
+
     private static TsValue Slot(TsValue[] args, int index) => index < args.Length ? args[index] : TsValue.Void;
 
     internal static TsValue ConvertValue(TsValue[] args) =>
@@ -154,9 +230,15 @@ internal static class NativeString
             context.PendingNativeStringBytes = pending;
         }
 
+        internal void Release(long bytes)
+        {
+            context.PendingNativeStringBytes -= bytes;
+            _reserved -= bytes;
+        }
+
         public void Dispose()
         {
-            // Both dispatch owners use a synchronous using scope. Subtract
+            // Dispatch owners use a synchronous using scope. Subtract
             // only this operation's delta, including unwinding on a hook throw.
             context.PendingNativeStringBytes -= _reserved;
             _reserved = 0;

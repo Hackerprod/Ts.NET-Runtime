@@ -1864,6 +1864,12 @@ public sealed partial class IRGenerator
         }
         else if (varExpr.Symbol is FunctionSymbol fn)
         {
+            if (varExpr.IsNativeStringRoot)
+            {
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, StringValueOperand.Acquire));
+                return;
+            }
+
             // A function referenced as a value (passed as a callback); if it
             // captures, materialize the closure with the current boxes.
             var target = fn.TargetName ?? fn.Name;
@@ -2444,6 +2450,14 @@ public sealed partial class IRGenerator
             {
                 GenerateSpreadCall(call, receiverSlot, keySlot);
             }
+            return;
+        }
+        if (call.Callee is BoundMemberAccessExpression { IsNativeStringFactory: true })
+        {
+            GenerateCallCallee(call.Callee, receiverSlot, keySlot);
+            foreach (var argument in call.Arguments)
+                GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.CallDynamic, call.Arguments.Count));
             return;
         }
         if (call.Callee is BoundMemberAccessExpression memberAccess)

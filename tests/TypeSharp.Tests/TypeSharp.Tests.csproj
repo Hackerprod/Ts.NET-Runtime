@@ -22,6 +22,7 @@
   </ItemGroup>
   <ItemGroup>
     <None Update="Fixtures/Uint8ArrayPosition/*.ts" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/NativeStringFactories/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\**\*" Link="samples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\templates\standard-ts\src\main.ts" Link="templates\standard-ts\src\main.ts" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>

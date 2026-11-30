@@ -202,6 +202,41 @@ public class LinkerTests
     }
 
     [Fact]
+    public void NativeStringValueOperandIsReservedOnlyForLoadFunc()
+    {
+        string marker = BytecodeModule.NativeStringValueOperand;
+        byte[] instructions = Concat(
+            I32(Opcodes.LoadConstString, 0),
+            I32(Opcodes.LoadFunc, 0),
+            I32x2(Opcodes.Call, 0, 0),
+            I32x2(Opcodes.MakeClosure, 0, 0),
+            new[] { Opcodes.ReturnVoid });
+        var strings = new List<string> { marker };
+        var replacements = new Dictionary<string, string> { [marker] = "renamed" };
+        var (callReserved, valueReserved) = RealReserved();
+        // Inspect only the operand rewrite. No image with invalid operands
+        // is loaded or executed.
+        var patch = typeof(TypeSharpRuntime).GetMethod("PatchFunctionReferenceOperands",
+            System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic)!;
+        patch.Invoke(null, new object[] { "probe", instructions, strings, replacements, callReserved, valueReserved });
+        Assert.Equal(new[] { marker, "renamed" }, strings);
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(1)));
+        Assert.Equal(0, BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(6)));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(11)));
+        Assert.Equal(1, BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(20)));
+
+        foreach (byte opcode in new[] { Opcodes.Call, Opcodes.MakeClosure })
+        {
+            var entry = new BytecodeFunction("probe",
+                Concat(I32x2(opcode, 0, 0), new[] { Opcodes.Return }),
+                0, 0, false, new[] { marker }, [], []);
+            var invalid = new BytecodeModule("structure_only", [entry]);
+            var error = Assert.Throws<BytecodeVerificationException>(() => BytecodeVerifier.Verify(invalid));
+            Assert.Contains("requires LOAD_FUNC", error.Message);
+        }
+    }
+
+    [Fact]
     public void LinkedModuleDoesNotRenameBuiltinCallOperands()
     {
         var generation = TwoModuleGeneration(module => new[]

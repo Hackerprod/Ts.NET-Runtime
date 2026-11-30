@@ -708,7 +708,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var index = BinaryPrimitives.ReadInt32LittleEndian(instructions.AsSpan(ip + 1));
                 var name = stringConstants[index];
                 var reserved = opcode == Opcodes.Call ? callReservedNames : valueReservedNames;
-                if (renameMap.TryGetValue(name, out var renamed) && !reserved.Contains(name))
+                bool reservedStringLoad = opcode == Opcodes.LoadFunc && name == BytecodeModule.NativeStringValueOperand;
+                if (renameMap.TryGetValue(name, out var renamed) && !reserved.Contains(name) && !reservedStringLoad)
                 {
                     patches.Add((ip + 1, index, renamed));
                 }

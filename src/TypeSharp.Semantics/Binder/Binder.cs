@@ -3507,6 +3507,7 @@ public sealed class Binder
         if (symbol is FunctionSymbol funcSym)
             return new BoundVariableExpression(symbol, FunctionTypeOf(funcSym.Parameters, funcSym.Type, funcSym.HasDynamicSignature))
             {
+                IsNativeStringRoot = ReferenceEquals(symbol, _builtinStringConversion),
                 NativeNumberOrigin = ReferenceEquals(symbol, _builtinNumberConversion) ? NumberOrigin.LoadNumber : NumberOrigin.None
             };
         return new BoundVariableExpression(symbol);
@@ -4152,6 +4153,19 @@ public sealed class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read)
     {
         var obj = BindExpression(member.Object);
+        if (obj is BoundVariableExpression { IsNativeStringRoot: true } &&
+            member.MemberName is "fromCharCode" or "fromCodePoint")
+        {
+            var signature = new TsFunctionType(
+                [new TsParameter("values", new TsArrayType(TsType.Number)) { IsRest = true }], TsType.String);
+            return new BoundMemberAccessExpression(obj,
+                new PropertySymbol(member.MemberName, signature, member.Range) { IsReadonly = true },
+                member.IsNullConditional)
+            {
+                IsNativeStringFactory = true
+            };
+        }
+
         bool originalNumberReceiver = false;
         var numberOrigin = NumberOrigin.None;
 

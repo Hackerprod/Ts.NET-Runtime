@@ -1527,7 +1527,8 @@ public sealed class Interpreter
                 {
                     int nameIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var name = strings[nameIdx];
-                    var reference = NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
+                    var reference = name == BytecodeModule.NativeStringValueOperand
+                        ? NativeString.Root : NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
                     if (reference == null)
                     {
                         reference = new TsFunctionValue(name);
@@ -1695,13 +1696,16 @@ public sealed class Interpreter
                     {
                         frame.Push(ownDateResult);
                     }
-                    else if (TryGetVirtualFieldCallable(calleeName, callArgs, out var fieldCallable, out var fieldArgs))
+                    else if (TryGetVirtualFieldCallable(calleeName, callArgs, out var fieldCallable))
                     {
                         // Only canonical borrowed intrinsics receive the actual object.
                         // Ordinary fields keep their old ABI.
                         var invocationReceiver = NativeDate.GetIntrinsicMethod(fieldCallable) is not null
                             || NativeMap.IsIntrinsicReference(fieldCallable) ? callArgs[0] : null;
-                        frame.Push(InvokeCallable(fieldCallable, fieldArgs, module, ctx, frame, invocationReceiver));
+                        // Genuine factories have no receiver slot. Borrowed or erased
+                        // calls slice the existing argument storage without copying it.
+                        frame.Push(TryInvokeStringFactory(fieldCallable, callArgs.AsSpan(1), module, ctx, frame, out var factoryResult)
+                            ? factoryResult : InvokeCallable(fieldCallable, callArgs[1..], module, ctx, frame, invocationReceiver));
                     }
                     // The old bare virtual route already carries a genuine receiver.
                     // Qualified legacy calls still select native entry operations directly.
@@ -3061,6 +3065,8 @@ public sealed class Interpreter
         TsArrayValue array => array.Value.Get(AsInt32(index)),
         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index),
         TsStringValue text => NativeString.Read(text, index),
+        TsFunctionValue function when index is TsStringValue key &&
+            NativeString.ReadFactory(function, key.Value) is { } factory => factory,
         TsMapValue map => NativeMap.IsSizeKey(index) ? ReadFieldValue(map, "size") : map.Value.Get(index),
         TsSetValue set when index is TsStringValue name => NativeSet.ReadProperty(set, name.Value),
         TsRegexValue regex when index is TsStringValue name => NativeRegex.ReadProperty(regex, name.Value),
@@ -3085,6 +3091,7 @@ public sealed class Interpreter
             "throw" => GeneratorThrowReference,
             _ => TsValue.Null
         },
+        TsFunctionValue function when NativeString.ReadFactory(function, fieldName) is { } factory => factory,
         TsUint8ArrayValue bytesVal when fieldName is "length" or "byteLength" => TsValue.FromFloat64(bytesVal.Length),
         TsStringValue strVal when fieldName == "length" => TsValue.FromInt32(strVal.Value.Length),
         _ => TsValue.Null,
@@ -3116,7 +3123,8 @@ public sealed class Interpreter
         // que dos cargas del mismo nombre son iguales; MakeClosure pasa un
         // array nuevo por evaluación, así que dos lambdas distintas no lo son.
         if (TryGeneratorReference(left, out _) || TryGeneratorReference(right, out _) ||
-            NativeString.IsIntrinsicReference(left) || NativeString.IsIntrinsicReference(right))
+            NativeString.IsIntrinsicReference(left) || NativeString.IsIntrinsicReference(right) ||
+            NativeString.IsFactoryReference(left) || NativeString.IsFactoryReference(right))
             return false; // intrinsic identity equality was handled above
         if (left is TsFunctionValue lf && right is TsFunctionValue rf)
             return lf.FunctionName == rf.FunctionName && ReferenceEquals(lf.Captured, rf.Captured);
@@ -4092,11 +4100,24 @@ public sealed class Interpreter
         ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver = null, bool generatorMemberReference = false) =>
         InvokeCallableCore(calleeValue, args, module, ctx, caller, invocationReceiver, generatorMemberReference, ordinaryDynamic: false);
 
+    private bool TryInvokeStringFactory(TsValue callable, ReadOnlySpan<TsValue> args, BytecodeModule module,
+        ExecutionContext context, CallFrame caller, out TsValue result)
+    {
+        result = TsValue.Void;
+        if (!NativeString.IsFactoryReference(callable)) return false;
+        using var conversion = NewStringConversion(module, context, caller);
+        result = NativeString.InvokeFactory(callable, args, conversion);
+        return true;
+    }
+
     private TsValue InvokeCallableCore(TsValue calleeValue, TsValue[] args, BytecodeModule module,
         ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver, bool generatorMemberReference, bool ordinaryDynamic)
     {
         if (calleeValue is not TsFunctionValue fnValue)
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
+
+        if (TryInvokeStringFactory(fnValue, args, module, ctx, caller, out var factoryResult))
+            return factoryResult;
 
         if (TryGeneratorReference(fnValue, out var generatorMethod))
             return InvokeGeneratorMember(generatorMemberReference ? invocationReceiver : null, generatorMethod, args.Length == 0 ? TsValue.Void : args[0],
@@ -4588,23 +4609,19 @@ public sealed class Interpreter
     private static bool TryGetVirtualFieldCallable(
         string calleeName,
         TsValue[] args,
-        out TsValue callable,
-        out TsValue[] callArgs)
+        out TsValue callable)
     {
         callable = TsValue.Null;
-        callArgs = Array.Empty<TsValue>();
-
         if (calleeName.Contains("::", StringComparison.Ordinal) || args.Length == 0)
             return false;
-        if (args[0] is not TsObjectValue obj)
-            return false;
 
-        var field = obj.Value.GetField(calleeName);
+        var field = args[0] is TsObjectValue obj
+            ? obj.Value.GetField(calleeName)
+            : NativeString.ReadFactory(args[0], calleeName);
         if (field is not TsFunctionValue)
             return false;
 
         callable = field;
-        callArgs = args.Skip(1).ToArray();
         return true;
     }
 

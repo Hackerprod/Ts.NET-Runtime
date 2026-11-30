@@ -99,6 +99,7 @@ public sealed class BoundLiteralExpression : BoundNode
 
 public sealed class BoundVariableExpression : BoundNode
 {
+    internal bool IsNativeStringRoot { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public Symbol Symbol { get; }
     // Ciclo 10 (W, W-1): una expresión-variable puede llevar un tipo distinto
@@ -185,6 +186,7 @@ public sealed class BoundRegexLiteralExpression : BoundNode
 
 public sealed class BoundMemberAccessExpression : BoundNode
 {
+    internal bool IsNativeStringFactory { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }
     public Symbol Member { get; }

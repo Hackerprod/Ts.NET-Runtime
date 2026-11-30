@@ -48,6 +48,7 @@ internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOf
 
 public sealed class BytecodeModule
 {
+    internal const string NativeStringValueOperand = StringValueOperand.Acquire;
     public string Name { get; }
     internal Uint8LengthOrigins? Uint8LengthOrigins { get; }
     internal Uint8SlotOrigins? Uint8SlotOrigins { get; }
