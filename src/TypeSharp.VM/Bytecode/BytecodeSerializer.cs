@@ -19,6 +19,7 @@ public static class BytecodeSerializer
     private const int TaggedReferenceVersion = 12;
     private const int TypedDotTagVersion = 13;
     private const int OrdinaryIndexVersion = 14;
+    private const int OwnDeleteVersion = 15;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -39,6 +40,7 @@ public static class BytecodeSerializer
         // or proof layout. Keep that layout version explicit inside the envelope.
         bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
         // Width-identical instructions only; this envelope adds no section.
+        if (BytecodeVerifier.HasOwnDeleteExtension(module)) writer.Write(OwnDeleteVersion);
         if (BytecodeVerifier.HasOrdinaryIndexExtension(module)) writer.Write(OrdinaryIndexVersion);
         if (module.TypedDotTags != null) writer.Write(TypedDotTagVersion);
         if (taggedReference) writer.Write(TaggedReferenceVersion);
@@ -104,6 +106,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool ownDelete = version == OwnDeleteVersion;
+        if (ownDelete) version = reader.ReadInt32();
         bool ordinaryIndex = version == OrdinaryIndexVersion;
         if (ordinaryIndex) version = reader.ReadInt32();
         bool typedDot = version == TypedDotTagVersion;
@@ -143,6 +147,8 @@ public static class BytecodeSerializer
         if (taggedReference) module.TaggedReferences = ReadTaggedReferenceSection(reader);
         if (typedDot) module.TypedDotTags = ReadTypedDotSection(reader);
         BytecodeVerifier.Verify(module);
+        if (ownDelete != BytecodeVerifier.HasOwnDeleteExtension(module))
+            throw new BytecodeVerificationException("Ordinary own delete instructions require bytecode version 15");
         if (ordinaryIndex != BytecodeVerifier.HasOrdinaryIndexExtension(module))
             throw new BytecodeVerificationException("Ordinary index instructions require bytecode version 14");
         if (taggedReference != BytecodeVerifier.HasTaggedReferenceExtension(module))

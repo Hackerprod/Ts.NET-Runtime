@@ -193,6 +193,7 @@ public sealed class Instruction
     internal bool IsDirectNativeString { get; init; }
     internal bool IsOrdinaryObjectLiteral { get; init; }
     internal bool AllowOrdinaryIndexKey { get; init; }
+    internal bool AllowOrdinaryOwnDelete { get; init; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }

@@ -183,6 +183,8 @@ public static class Opcodes
     internal const byte InvokeTypedDotTag      = 0xD2;
     internal const byte LoadOrdinaryIndex      = 0xD3;
     internal const byte StoreOrdinaryIndex     = 0xD4;
+    internal const byte DeleteOwnField         = 0xD5;
+    internal const byte DeleteOwnIndex         = 0xD6;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -432,6 +434,8 @@ public static class OpcodeFormats
         Reg(Opcodes.InvokeTypedDotTag, OperandKind.Int32);
         Reg(Opcodes.LoadOrdinaryIndex);
         Reg(Opcodes.StoreOrdinaryIndex);
+        Reg(Opcodes.DeleteOwnField, OperandKind.Int32);
+        Reg(Opcodes.DeleteOwnIndex);
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD
         Reg(0xAF);                       // CALL_DYNAMIC_ARRAY

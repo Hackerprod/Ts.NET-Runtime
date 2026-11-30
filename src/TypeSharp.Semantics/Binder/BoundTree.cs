@@ -283,6 +283,8 @@ public sealed class BoundDeleteFieldExpression : BoundNode
     public string FieldName { get; }
     public bool IsNullConditional { get; }
 
+    internal bool AllowOrdinaryOwnDelete { get; init; }
+
     public BoundDeleteFieldExpression(BoundNode obj, string fieldName, bool isNullConditional = false)
         : base(BoundNodeKind.DeleteFieldExpression, TsType.Bool)
     {
@@ -299,6 +301,8 @@ public sealed class BoundDeleteIndexExpression : BoundNode
     public BoundNode Object { get; }
     public BoundNode Index { get; }
     public bool IsNullConditional { get; }
+
+    internal bool AllowOrdinaryOwnDelete { get; init; }
 
     public BoundDeleteIndexExpression(BoundNode obj, BoundNode index, bool isNullConditional = false)
         : base(BoundNodeKind.DeleteIndexExpression, TsType.Bool)

@@ -566,8 +566,9 @@ public static class BytecodeCompiler
 
         // Delete
         Opcode.HasFieldLiteral => 0, // pop receiver, push bool
-        Opcode.DeleteField => -1, // pop obj, push bool
-        Opcode.DeleteIndex => -2, // pop obj + index, push bool
+        // Leave the legacy stack capacity estimate unchanged for A8/A9.
+        Opcode.DeleteField => instr.AllowOrdinaryOwnDelete ? 0 : -1,
+        Opcode.DeleteIndex => instr.AllowOrdinaryOwnDelete ? -1 : -2,
 
         _ => 0,
     };
@@ -951,10 +952,10 @@ public static class BytecodeCompiler
             case Opcode.Pow_F64: writer.Write(Opcodes.PowF64); break;
             case Opcode.TypeOf: writer.Write(Opcodes.TypeOf); break;
             case Opcode.DeleteField:
-                writer.Write(Opcodes.DeleteField);
+                writer.Write(instr.AllowOrdinaryOwnDelete ? Opcodes.DeleteOwnField : Opcodes.DeleteField);
                 writer.WriteInt32(instr.Operand0);
                 break;
-            case Opcode.DeleteIndex: writer.Write(Opcodes.DeleteIndex); break;
+            case Opcode.DeleteIndex: writer.Write(instr.AllowOrdinaryOwnDelete ? Opcodes.DeleteOwnIndex : Opcodes.DeleteIndex); break;
             case Opcode.EnterTry:
                 writer.Write(Opcodes.EnterTry);
                 writer.WriteInt32(instr.Operand0);

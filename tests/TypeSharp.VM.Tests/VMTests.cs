@@ -3745,13 +3745,28 @@ public class InterpreterTests
     [Fact]
     public void Delete_Field_NonExistent_ReturnsFalse()
     {
+        // TSBC v2 from the exact stock compiler (see docs/ordinary-own-delete-fixture.md).
+        using var input = new MemoryStream(Convert.FromBase64String(
+            "VFNCQwIAAAAHPGlucHV0PgEAAAAEbWFpbgAAAAABAAAAAAD/////JAAAAIAAAAAAAAAAAIMBAQAAABUBAAAAEQAAAAAQAAAAAKgCAAAAdQMAAAAZPG9yZGluYXJ5IG9iamVjdCBsaXRlcmFsPgFhAXoAAAAAAAAAAAAAAAA="));
+        var image = BytecodeSerializer.Deserialize(input);
+        Assert.Equal(input.Length, input.Position);
+        using var output = new MemoryStream();
+        BytecodeSerializer.Serialize(output, image);
+        Assert.Equal(input.ToArray(), output.ToArray());
+        var result = new TypeSharp.VM.Interpreter.Interpreter().Execute(image, "main");
+        Assert.False(((TsBoolValue)result!).Value);
+    }
+
+    [Fact]
+    public void Delete_OrdinaryOwnField_NonExistent_ReturnsTrue_FromSameSource()
+    {
         var result = Run(@"
             function main() {
                 const obj = { a: 1 };
                 return delete obj.z;
             }
         ");
-        Assert.False(((TsBoolValue)result!).Value);
+        Assert.True(((TsBoolValue)result!).Value);
     }
 
     [Fact]

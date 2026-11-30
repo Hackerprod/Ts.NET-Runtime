@@ -274,7 +274,7 @@ public static partial class BytecodeVerifier
             Opcodes.ConvF64F32 or Opcodes.ConvF64I32 or Opcodes.ConvF64U64 or Opcodes.ConvI32F32 or
             Opcodes.ConvI32F64 or Opcodes.ConvI32I64 or Opcodes.ConvI32U64 or Opcodes.ConvI64I32 or
             Opcodes.ConvI64U64 or Opcodes.ConvU64F64 or Opcodes.ConvU64I32 or Opcodes.ConvU64I64 or
-            Opcodes.DeleteField or Opcodes.EnumerateKeys or Opcodes.HasFieldLiteral or Opcodes.IterableValues or
+            Opcodes.DeleteField or Opcodes.DeleteOwnField or Opcodes.EnumerateKeys or Opcodes.HasFieldLiteral or Opcodes.IterableValues or
             Opcodes.LoadField or Opcodes.CheckTemplateReceiver or Opcodes.NegDecimal or Opcodes.NegF32 or Opcodes.NegF64 or
             Opcodes.NegI32 or Opcodes.NegI64 or Opcodes.NewGenerator or Opcodes.NotBool or
             Opcodes.NotI32 or Opcodes.NotI64 or Opcodes.NotU64 or Opcodes.TypeOf => (1, 0),
@@ -291,7 +291,7 @@ public static partial class BytecodeVerifier
             Opcodes.CmpLtI64 or Opcodes.CmpLtU64 or Opcodes.CmpNeAny or Opcodes.CmpNeDecimal or
             Opcodes.CmpNeF32 or Opcodes.CmpNeF64 or Opcodes.CmpNeI32 or Opcodes.CmpNeI64 or
             Opcodes.CmpNeU64 or Opcodes.CmpStrictEqAny or Opcodes.CmpStrictNeAny or Opcodes.ConcatString or
-            Opcodes.DeleteIndex or Opcodes.DivDecimal or Opcodes.DivF32 or Opcodes.DivF64 or
+            Opcodes.DeleteIndex or Opcodes.DeleteOwnIndex or Opcodes.DivDecimal or Opcodes.DivF32 or Opcodes.DivF64 or
             Opcodes.DivI32 or Opcodes.DivI64 or Opcodes.DivU64 or Opcodes.LoadElement or Opcodes.LoadOrdinaryIndex or
             Opcodes.ModDecimal or Opcodes.ModF64 or Opcodes.ModI32 or Opcodes.ModI64 or
             Opcodes.ModU64 or Opcodes.MulDecimal or Opcodes.MulF32 or Opcodes.MulF64 or

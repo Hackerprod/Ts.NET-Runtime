@@ -5520,7 +5520,10 @@ public sealed class Binder
             case MemberAccessExpressionSyntax memberAccess:
             {
                 var obj = BindExpression(memberAccess.Object);
-                return new BoundDeleteFieldExpression(obj, memberAccess.MemberName, memberAccess.IsNullConditional);
+                return new BoundDeleteFieldExpression(obj, memberAccess.MemberName, memberAccess.IsNullConditional)
+                {
+                    AllowOrdinaryOwnDelete = true
+                };
             }
             case IndexExpressionSyntax indexExpr:
             {
@@ -5528,7 +5531,8 @@ public sealed class Binder
                 var index = BindExpression(indexExpr.Index);
                 return new BoundDeleteIndexExpression(obj, index, indexExpr.IsNullConditional)
                 {
-                    IsMapStorage = EffectiveIndexReceiver(obj.Type, indexExpr.IsNullConditional) is TsMapType
+                    IsMapStorage = EffectiveIndexReceiver(obj.Type, indexExpr.IsNullConditional) is TsMapType,
+                    AllowOrdinaryOwnDelete = true
                 };
             }
             default:

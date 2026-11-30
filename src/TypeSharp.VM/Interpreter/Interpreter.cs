@@ -1476,11 +1476,19 @@ public sealed partial class Interpreter
                     }));
                     break;
                 }
+                case Opcodes.DeleteOwnField:
                 case Opcodes.DeleteField: // DELETE_FIELD
                 {
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var fieldName = strings[fieldIdx];
                     var obj = frame.Pop();
+                    if (op == Opcodes.DeleteOwnField &&
+                        obj is TsObjectValue literal && CanUseOrdinaryIndexReceiver(literal, module, ctx))
+                    {
+                        literal.Value.Fields.Remove(fieldName);
+                        frame.Push(new TsBoolValue(true));
+                        break;
+                    }
                     if (obj is TsArrayValue { Value.IsTemplateFrozen: true } template)
                     {
                         frame.Push(DeleteTemplateProperty(template.Value, fieldName));
@@ -1504,10 +1512,32 @@ public sealed partial class Interpreter
                     frame.Push(new TsBoolValue(deleted));
                     break;
                 }
+                case Opcodes.DeleteOwnIndex:
                 case Opcodes.DeleteIndex: // DELETE_INDEX
                 {
                     var indexVal = frame.Pop();
                     var obj = frame.Pop();
+                    if (op == Opcodes.DeleteOwnIndex &&
+                        obj is TsObjectValue literal && CanUseOrdinaryIndexReceiver(literal, module, ctx))
+                    {
+                        // Operands are already evaluated. Do not convert a key until
+                        // both the live receiver and this specific key are admitted.
+                        if (IsMathPrimitive(indexVal))
+                        {
+                            using var conversion = NativeString.Conversion.Create(ctx,
+                                static (_, _) => false, static (_, _) => throw new InvalidOperationException());
+                            literal.Value.Fields.Remove(conversion.ToText(indexVal));
+                            frame.Push(new TsBoolValue(true));
+                            break;
+                        }
+                        if (indexVal is TsObjectValue key && IsOrdinaryIndexLiteral(key, module, ctx))
+                        {
+                            using var conversion = NewOrdinaryIndexConversion(key, module, ctx, frame);
+                            literal.Value.Fields.Remove(conversion.ToText(key));
+                            frame.Push(new TsBoolValue(true));
+                            break;
+                        }
+                    }
                     if (obj is TsArrayValue { Value.IsTemplateFrozen: true } template)
                     {
                         frame.Push(DeleteTemplateProperty(template.Value, TemplatePropertyKey(indexVal)));
@@ -3877,14 +3907,17 @@ public sealed partial class Interpreter
         receiver = null!;
         key = null!;
         if (target is not TsObjectValue obj || index is not TsObjectValue selector ||
-            !IsOrdinaryIndexLiteral(obj, module, context) || !IsOrdinaryIndexLiteral(selector, module, context) ||
-            // The old literal sentinel also goes through ordinary ctor lookup.
-            module.FunctionIndex.ContainsKey("Object::.ctor"))
+            !CanUseOrdinaryIndexReceiver(obj, module, context) || !IsOrdinaryIndexLiteral(selector, module, context))
             return false;
         receiver = obj;
         key = selector;
         return true;
     }
+
+    private static bool CanUseOrdinaryIndexReceiver(TsObjectValue value, BytecodeModule module, ExecutionContext context) =>
+        IsOrdinaryIndexLiteral(value, module, context) &&
+        // The old literal sentinel also goes through ordinary ctor lookup.
+        !module.FunctionIndex.ContainsKey("Object::.ctor");
 
     private static bool IsOrdinaryIndexLiteral(TsObjectValue value, BytecodeModule module, ExecutionContext context) =>
         value.Value is { NativeStringBacking: null, NativeDateTimestamp: null, MathHooks: null, Uint8SlotOrigin: null } &&

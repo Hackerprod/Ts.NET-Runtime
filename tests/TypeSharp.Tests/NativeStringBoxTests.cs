@@ -45,6 +45,23 @@ public sealed class NativeStringBoxTests
             Assert.Equal(14, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
             Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8)));
         }
+        else if (name == "hooks.ts")
+        {
+            // This fixture emits a direct delete in a callback. The boxed receiver
+            // still takes the legacy runtime path. Preserve the original envelope
+            // assertion separately on genuine stock bytes of this exact source.
+            Assert.Equal(15, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
+            Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8)));
+            var original = File.ReadAllBytes(Path.ChangeExtension(path, null) + "-legacy.tsc");
+            Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(original.AsSpan(4)));
+            using var stockCache = new MemoryStream(original);
+            var stock = BytecodeSerializer.Deserialize(stockCache);
+            Assert.Equal(stockCache.Length, stockCache.Position);
+            using var rewritten = new MemoryStream();
+            BytecodeSerializer.Serialize(rewritten, stock);
+            Assert.Equal(original, rewritten.ToArray());
+            Assert.Equal(expected, Show(new Interpreter().Execute(stock, "main")));
+        }
         else
             Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
         cache.Position = 0;

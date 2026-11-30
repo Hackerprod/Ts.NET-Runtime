@@ -236,7 +236,7 @@ public static partial class BytecodeVerifier
             if (opcode is >= Opcodes.GBlock and <= Opcodes.GEndFinally && !structured)
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
-                IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode);
+                IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) || IsOwnDeleteOpcode(opcode);
             ValidateOperands(function, opcode, code, ip, branches);
             ip += format.OperandBytes;
             boundaries.Add(ip);
@@ -297,6 +297,18 @@ public static partial class BytecodeVerifier
         foreach (var function in module.Functions)
             for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
                 if (IsOrdinaryIndexOpcode(function.Instructions[at])) return true;
+        return false;
+    }
+
+    private static bool IsOwnDeleteOpcode(byte opcode) =>
+        opcode is Opcodes.DeleteOwnField or Opcodes.DeleteOwnIndex;
+
+    // Called only on verified instruction streams.
+    internal static bool HasOwnDeleteExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (IsOwnDeleteOpcode(function.Instructions[at])) return true;
         return false;
     }
 
@@ -422,6 +434,7 @@ public static partial class BytecodeVerifier
             case Opcodes.LoadConstBool:
                 if (code[offset] > 1) Fail(function, "boolean literal must be 0 or 1");
                 break;
+            case Opcodes.DeleteOwnField:
             case Opcodes.DeleteField:
             {
                 int first = ReadInt32(code, offset);

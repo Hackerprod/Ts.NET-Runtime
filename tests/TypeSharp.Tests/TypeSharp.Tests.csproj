@@ -26,8 +26,10 @@
     <None Update="Fixtures/NativeStringOperands/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeStringReferences/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeStringBoxes/*.ts" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/NativeStringBoxes/hooks-legacy.tsc" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/PublicTemplateCompatibility/*" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/OrdinaryIndex/*.ts" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/OrdinaryOwnDelete/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/TaggedTemplates/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeStringRaw/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\**\*" Link="samples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

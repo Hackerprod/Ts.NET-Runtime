@@ -1743,14 +1743,16 @@ public sealed partial class IRGenerator
 
                     _currentBlock = doDeleteBlock;
                     _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
-                    _currentBlock!.Instructions.Add(new Instruction(Opcode.DeleteField, 0, 0, deleteField.FieldName));
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.DeleteField, 0, 0, deleteField.FieldName)
+                    { AllowOrdinaryOwnDelete = deleteField.AllowOrdinaryOwnDelete });
                     EmitBranch(endBlock.Id);
 
                     _currentBlock = endBlock;
                 }
                 else
                 {
-                    _currentBlock!.Instructions.Add(new Instruction(Opcode.DeleteField, 0, 0, deleteField.FieldName));
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.DeleteField, 0, 0, deleteField.FieldName)
+                    { AllowOrdinaryOwnDelete = deleteField.AllowOrdinaryOwnDelete });
                 }
                 break;
             }
@@ -1760,7 +1762,8 @@ public sealed partial class IRGenerator
                 if (!deleteIndex.IsNullConditional)
                 {
                     GenerateExpression(deleteIndex.Index);
-                    EmitDeleteIndex(deleteIndex.IsMapStorage, IsEligibleErasedMapIndex(deleteIndex.Object.Type, deleteIndex.Index));
+                    EmitDeleteIndex(deleteIndex.IsMapStorage, IsEligibleErasedMapIndex(deleteIndex.Object.Type, deleteIndex.Index),
+                        deleteIndex.AllowOrdinaryOwnDelete);
                     break;
                 }
 
@@ -1781,7 +1784,8 @@ public sealed partial class IRGenerator
 
                 _currentBlock = doDeleteBlock;
                 GenerateExpression(deleteIndex.Index);
-                EmitDeleteIndex(deleteIndex.IsMapStorage, IsEligibleErasedMapIndex(deleteIndex.Object.Type, deleteIndex.Index));
+                EmitDeleteIndex(deleteIndex.IsMapStorage, IsEligibleErasedMapIndex(deleteIndex.Object.Type, deleteIndex.Index),
+                        deleteIndex.AllowOrdinaryOwnDelete);
                 EmitBranch(endBlock.Id);
 
                 _currentBlock = endBlock;
@@ -3331,15 +3335,16 @@ public sealed partial class IRGenerator
         else _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreElement) { AllowOrdinaryIndexKey = ordinaryKey });
     }
 
-    private void EmitDeleteIndex(bool mapStorage, bool erased = false)
+    private void EmitDeleteIndex(bool mapStorage, bool erased, bool ordinaryDelete)
     {
-        if (!mapStorage && erased) EmitGuardedMapIndex(Opcode.DeleteIndex, MapDeleteMember, 2);
+        if (!mapStorage && erased) EmitGuardedMapIndex(Opcode.DeleteIndex, MapDeleteMember, 2, ordinaryDelete: ordinaryDelete);
         else _currentBlock!.Instructions.Add(mapStorage
             ? new Instruction(Opcode.Call, 0, 2, "Map::delete")
-            : new Instruction(Opcode.DeleteIndex));
+            : new Instruction(Opcode.DeleteIndex) { AllowOrdinaryOwnDelete = ordinaryDelete });
     }
 
-    private void EmitGuardedMapIndex(Opcode original, string operation, int arity, bool ordinaryKey = false)
+    private void EmitGuardedMapIndex(Opcode original, string operation, int arity, bool ordinaryKey = false,
+        bool ordinaryDelete = false)
     {
         // The original operation's already-evaluated operands are on the stack.
         int valueSlot = -1;
@@ -3371,7 +3376,8 @@ public sealed partial class IRGenerator
 
         _currentBlock = fallback;
         Reload();
-        _currentBlock.Instructions.Add(new Instruction(original) { AllowOrdinaryIndexKey = ordinaryKey });
+        _currentBlock.Instructions.Add(new Instruction(original)
+        { AllowOrdinaryIndexKey = ordinaryKey, AllowOrdinaryOwnDelete = ordinaryDelete });
         EmitBranch(join.Id);
         _currentBlock = join;
 
