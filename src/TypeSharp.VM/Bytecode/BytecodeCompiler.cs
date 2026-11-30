@@ -55,6 +55,7 @@ internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOf
 
 public sealed class BytecodeModule
 {
+    internal static bool IsNativeDateStaticOperand(string name) => DateStaticOperand.IsAcquisition(name);
     internal const string NativeStringValueOperand = StringValueOperand.Acquire;
     internal const string StringObjectLiteralOperand = StringValueOperand.ObjectLiteral;
     public string Name { get; }

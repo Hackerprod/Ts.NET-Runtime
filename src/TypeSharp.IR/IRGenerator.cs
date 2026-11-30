@@ -2715,7 +2715,8 @@ public sealed partial class IRGenerator
             }
             return;
         }
-        if (call.Callee is BoundMemberAccessExpression { IsNativeStringFactory: true })
+        if (call.Callee is BoundMemberAccessExpression { IsNativeStringFactory: true } or
+            BoundMemberAccessExpression { NativeDateStatic: not DateStaticSelector.None })
         {
             GenerateCallCallee(call.Callee, receiverSlot, keySlot);
             foreach (var argument in call.Arguments)
@@ -3826,6 +3827,19 @@ public sealed partial class IRGenerator
 
     private void GenerateMemberAccess(BoundMemberAccessExpression member, int? objectSlot = null)
     {
+        if (member.NativeDateStatic != DateStaticSelector.None)
+        {
+            var name = member.NativeDateStatic switch
+            {
+                DateStaticSelector.Now => DateStaticOperand.Now,
+                DateStaticSelector.Parse => DateStaticOperand.Parse,
+                DateStaticSelector.Utc => DateStaticOperand.Utc,
+                _ => throw new InvalidOperationException("Unknown native Date static selector"),
+            };
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, name));
+            return;
+        }
+
         // Ciclo 10 (W, W-8, Rev 2 R1): el método como valor es su función.
         // El receptor NO se emite: la llamada por valor antepone el receptor
         // `Void` en `InvokeCallable`. Solo cuando se conoce la clase

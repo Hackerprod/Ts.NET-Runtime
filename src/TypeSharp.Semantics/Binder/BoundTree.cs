@@ -204,12 +204,15 @@ public sealed class BoundRegexLiteralExpression : BoundNode
     }
 }
 
+internal enum DateStaticSelector { None, Now, Parse, Utc }
+
 public sealed class BoundMemberAccessExpression : BoundNode
 {
     internal object? ManagedMethodDefinition { get; init; }
     internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     internal bool IsNativeStringFactory { get; init; }
     internal bool IsNativeDateMutator { get; init; }
+    internal DateStaticSelector NativeDateStatic { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }
     public Symbol Member { get; }

@@ -4375,6 +4375,22 @@ public sealed class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false)
     {
         var obj = BindExpression(member.Object);
+        if (!member.IsNullConditional && member.Object is IdentifierExpressionSyntax &&
+            _builtinDateClass != null && obj is BoundVariableExpression date &&
+            ReferenceEquals(date.Symbol, _builtinDateClass))
+        {
+            var selector = member.MemberName switch
+            {
+                "now" => DateStaticSelector.Now,
+                "parse" => DateStaticSelector.Parse,
+                "UTC" => DateStaticSelector.Utc,
+                _ => DateStaticSelector.None,
+            };
+            if (selector != DateStaticSelector.None)
+                return new BoundMemberAccessExpression(obj, new PropertySymbol(member.MemberName,
+                    new TsFunctionType([], TsType.Number) { HasDynamicSignature = true }, member.Range) { IsReadonly = true })
+                { NativeDateStatic = selector };
+        }
         bool raw = member.MemberName == "raw" && IsProvenNativeStringRawRoot(obj);
         if (raw || (obj is BoundVariableExpression { IsNativeStringRoot: true } &&
             member.MemberName is "fromCharCode" or "fromCodePoint"))

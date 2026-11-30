@@ -1864,7 +1864,7 @@ public sealed partial class Interpreter
                         break;
                     }
                     var reference = name == BytecodeModule.NativeStringValueOperand
-                        ? NativeString.Root : NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
+                        ? NativeString.Root : NativeDate.GetStaticReference(name) ?? NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
                     if (reference == null)
                     {
                         reference = NewStringTrackableCallable(name, null, module, ctx, closure: false);
@@ -3517,7 +3517,8 @@ public sealed partial class Interpreter
         // array nuevo por evaluación, así que dos lambdas distintas no lo son.
         if (TryGeneratorReference(left, out _) || TryGeneratorReference(right, out _) ||
             NativeString.IsIntrinsicReference(left) || NativeString.IsIntrinsicReference(right) ||
-            NativeString.IsFactoryReference(left) || NativeString.IsFactoryReference(right))
+            NativeString.IsFactoryReference(left) || NativeString.IsFactoryReference(right) ||
+            NativeDate.IsStaticReference(left) || NativeDate.IsStaticReference(right))
             return false; // intrinsic identity equality was handled above
         if (left is TsFunctionValue lf && right is TsFunctionValue rf)
             return lf.FunctionName == rf.FunctionName && ReferenceEquals(lf.Captured, rf.Captured);
@@ -4713,6 +4714,9 @@ public sealed partial class Interpreter
     {
         if (calleeValue is not TsFunctionValue fnValue)
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
+
+        if (NativeDate.IsStaticReference(fnValue))
+            return NativeDate.InvokeStatic(fnValue, ctx, args, DateOwnCall(module, ctx, caller));
 
         if (TryInvokeStringCallable(fnValue, args, module, ctx, caller, out var stringResult))
             return stringResult;

@@ -32,6 +32,16 @@ internal static class DateMemberOperand
     };
 }
 
+// Private acquisition names for LOAD_FUNC only, never script/linkage names.
+internal static class DateStaticOperand
+{
+    internal const string Now = "<native Date.now value>";
+    internal const string Parse = "<native Date.parse value>";
+    internal const string Utc = "<native Date.UTC value>";
+
+    internal static bool IsAcquisition(string name) => name is Now or Parse or Utc;
+}
+
 public enum Opcode
 {
     // Arithmetic

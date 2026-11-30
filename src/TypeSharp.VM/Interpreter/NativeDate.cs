@@ -6,7 +6,7 @@ namespace TypeSharp.VM.Interpreter;
 
 // Date conversions are deliberately local. The runtime's shared Number,
 // BigInt, object/operator and CLR interop policies are not Date conversions.
-internal static class NativeDate
+internal static partial class NativeDate
 {
     private const double ClipLimit = 8_640_000_000_000_000d;
     private const long DayMilliseconds = 86_400_000;
@@ -651,7 +651,7 @@ internal static class NativeDate
     // Join only represented arrays; only ordinary/native-Date leaves use hooks.
     // Keep yielded characters in a bounded buffer and parse the span directly:
     // no final copied string, recursion, or unmetered active traversal set.
-    private ref struct DateJoin(ExecutionContext context, InvokeOwnMethod invoke)
+    private ref struct DateJoin(ExecutionContext context, InvokeOwnMethod invoke, bool staticParse)
     {
         private const int AllocationOverhead = 64;
         private const int FrameBytes = 24; // reference + two 32-bit fields (16 bytes with 64-bit alignment), conservatively padded
@@ -669,9 +669,10 @@ internal static class NativeDate
         // old backing arrays awaiting GC remain inside the available budget.
         private long _allocated;
 
-        internal static double Convert(ExecutionContext context, TsValue value, bool component, InvokeOwnMethod invoke)
+        internal static double Convert(ExecutionContext context, TsValue value, bool component, InvokeOwnMethod invoke,
+            bool staticParse = false)
         {
-            var writer = new DateJoin(context, invoke);
+            var writer = new DateJoin(context, invoke, staticParse);
             writer.AppendValue(value);
             while (writer._depth != 0)
             {
@@ -693,7 +694,15 @@ internal static class NativeDate
                 // No frame reference survives a hook or nested frame growth.
                 writer.AppendValue(element);
             }
-            return ReadText(context, writer._chars.AsSpan(0, writer._length), component);
+            var text = writer._chars.AsSpan(0, writer._length);
+            return staticParse ? ParseStaticText(context, text) : ReadText(context, text, component);
+        }
+
+        internal static double ParseScalar(ExecutionContext context, TsValue value, InvokeOwnMethod invoke)
+        {
+            var writer = new DateJoin(context, invoke, staticParse: true);
+            writer.AppendScalar(value);
+            return ParseStaticText(context, writer._chars.AsSpan(0, writer._length));
         }
 
         private void AppendValue(TsValue value)
@@ -813,7 +822,19 @@ internal static class NativeDate
             pos += width;
         }
 
-        private void AppendDouble(double value) => AppendNumber(value == 0d ? 0d : value, "R");
+        private void AppendDouble(double value)
+        {
+            if (staticParse)
+            {
+                // Canonical binary64 formatting has bounded temporary
+                // strings; admit scratch separately from retained join storage.
+                Charge(context, 32);
+                CheckAvailable(1024);
+                Append(Uint8ArrayOperations.CanonicalNumberText(value));
+            }
+            else
+                AppendNumber(value == 0d ? 0d : value, "R");
+        }
 
         private void AppendNumber<T>(T value, string? format = null) where T : ISpanFormattable
         {

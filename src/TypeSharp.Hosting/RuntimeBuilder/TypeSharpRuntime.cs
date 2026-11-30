@@ -779,12 +779,13 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 }
                 var name = stringConstants[index];
                 var reserved = opcode == Opcodes.Call ? callReservedNames : valueReservedNames;
-                bool reservedStringLoad = opcode == Opcodes.LoadFunc && name == BytecodeModule.NativeStringValueOperand;
+                bool reservedNativeLoad = opcode == Opcodes.LoadFunc &&
+                    (name == BytecodeModule.NativeStringValueOperand || BytecodeModule.IsNativeDateStaticOperand(name));
                 // Do not launder a misplaced allocation operand into an executable
                 // target through private-name rewriting; the verifier rejects it.
                 if (name != BytecodeModule.StringObjectLiteralOperand &&
                     renameMap.TryGetValue(name, out var renamed) &&
-                    (opcode is Opcodes.CallTemplateMethod or Opcodes.CheckTemplateReceiver || !reserved.Contains(name)) && !reservedStringLoad)
+                    (opcode is Opcodes.CallTemplateMethod or Opcodes.CheckTemplateReceiver || !reserved.Contains(name)) && !reservedNativeLoad)
                 {
                     patches.Add((ip + 1, index, renamed));
                 }
