@@ -246,6 +246,7 @@ public sealed class TsFunctionValue : TsValue
 
     // Used only by String conversion, not ordinary callable dispatch or equality.
     internal object? TaggedTarget { get; set; }
+    internal (object Context, object Image, object Target)? TypedDotCallable { get; init; }
     internal object? TaggedRealm { get; set; }
     internal object? StringImage { get; }
     internal object? StringContext { get; }
@@ -1085,6 +1086,7 @@ internal sealed class GeneratorRegion(int enterOffset, int catchOffset, int fina
 public sealed class CallFrame
 {
     internal bool IsTaggedGetterLookup { get; set; }
+    internal object? TypedDotGetterImage { get; set; }
     private const int InitialStackSlots = 256;
     private const int MaxStackSlots = 1_048_576;
     private TsValue[] _stack;

@@ -23,6 +23,7 @@ public sealed class ExecutionContext : IDisposable
     private bool _disposed;
 
     internal object MathIdentity { get; } = new();
+    internal object TypedDotContextIdentity { get; } = new();
     // Synchronous, nested native String operations in this execution own
     // separate deltas in this one in-flight scratch ledger.
     internal long PendingNativeStringBytes { get; set; }
@@ -436,6 +437,76 @@ public sealed partial class Interpreter
                             ? receiver : null;
                         frame.Push(InvokeCallableCore(callee, arguments, module, ctx, frame, invocation, false, ordinaryDynamic: true));
                     }
+                    break;
+                }
+
+                case Opcodes.ResolveTypedDotTag:
+                {
+                    var receiver = frame.Peek();
+                    if (receiver is TsNull or TsVoid)
+                        throw Builtins.ArrayScriptError("TypeError", "Cannot read a tag from a nullish receiver");
+                    var dot = module.TypedDotTags!;
+                    var site = dot.AtResolve(frame.Function, instructionOffset);
+                    var plain = PlainTypedDotReceiver(receiver);
+                    TsValue selected;
+                    if (site.Getter)
+                    {
+                        // The same exact declaration selected by the old direct Call.
+                        // A nonplain receiver enters an unmarked frame and remains
+                        // detached when the selected value is invoked later.
+                        selected = InvokeResolvedTaggedMethod(site.Body, receiver, [], null, module, ctx, frame,
+                            typedDotGetter: plain != null && !ctx.IsDisposed ? dot.ImageIdentity : null);
+                    }
+                    else if (plain != null && plain.Fields.TryGetValue(site.Key, out var own))
+                        selected = own;
+                    else
+                        selected = site.Receipt;
+                    frame.Push(selected);
+                    frame.Push(site.Receipt);
+                    break;
+                }
+
+                case Opcodes.InvokeTypedDotTag:
+                {
+                    int count = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    var args = new TsValue[count];
+                    for (int at = count - 1; at >= 0; --at) args[at] = frame.Pop();
+                    var dot = module.TypedDotTags!;
+                    var site = dot.AtInvoke(frame.Function, instructionOffset);
+                    if (!ReferenceEquals(frame.Pop(), site.Receipt))
+                        throw new BytecodeVerificationException("Typed dot tag invocation without its paired resolution");
+                    var selected = frame.Pop();
+                    var receiver = frame.Pop();
+                    if (!site.Getter && ReferenceEquals(selected, site.Receipt))
+                    {
+                        frame.Push(InvokeResolvedTaggedMethod(site.Body, receiver, args, null, module, ctx, frame));
+                        break;
+                    }
+                    if (selected is not TsFunctionValue callable || callable.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal))
+                        throw Builtins.ArrayScriptError("TypeError", "Template tag is not callable");
+
+                    if (PlainTypedDotReceiver(receiver) == null)
+                    {
+                        frame.Push(InvokeCallableCore(callable, args, module, ctx, frame, null, false, ordinaryDynamic: true));
+                        break;
+                    }
+                    if (callable.TypedDotCallable is { } proof)
+                    {
+                        if (ctx.IsDisposed || !ReferenceEquals(proof.Context, ctx.TypedDotContextIdentity) ||
+                            !ReferenceEquals(proof.Image, dot.ImageIdentity) || dot.LiveTarget(proof.Target) is not { } target)
+                            throw Builtins.ArrayScriptError("TypeError", "Managed template tag is not live in this execution");
+                        frame.Push(InvokeResolvedTaggedMethod(target, receiver, args, callable.Captured, module, ctx, frame));
+                        break;
+                    }
+                    bool realNative = NativeString.IsIntrinsicReference(callable) || NativeString.IsBackingReference(callable) ||
+                        NativeSet.IsIntrinsicReference(callable) || NativeMap.IsIntrinsicReference(callable) ||
+                        NativeRegex.IsIntrinsicReference(callable) || NativeDate.GetIntrinsicMethod(callable) != null ||
+                        TryGeneratorReference(callable, out _);
+                    if (!realNative && (NativeString.IsMethod(callable.FunctionName) ||
+                        NativeSet.IsMethod(callable.FunctionName) || NativeMap.IsMethod(callable.FunctionName)))
+                        throw Builtins.ArrayScriptError("TypeError", "Template tag is not a native reference");
+                    frame.Push(InvokeCallableCore(callable, args, module, ctx, frame,
+                        realNative ? null : receiver, false, ordinaryDynamic: true, preserveDeclaredDetachment: true));
                     break;
                 }
 
@@ -1704,6 +1775,17 @@ public sealed partial class Interpreter
                 {
                     int nameIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var name = strings[nameIdx];
+                    if (!ctx.IsDisposed && module.TypedDotTags is { } dot &&
+                        ReferenceEquals(frame.TypedDotGetterImage, dot.ImageIdentity) &&
+                        dot.AtLoad(frame.Function, instructionOffset) is { } dotTarget)
+                    {
+                        ctx.Heap.AccountStringMetadata(3 * IntPtr.Size);
+                        frame.Push(new TsFunctionValue(dotTarget.Name)
+                        {
+                            TypedDotCallable = (ctx.TypedDotContextIdentity, dot.ImageIdentity, dotTarget.TaggedCallableIdentity)
+                        });
+                        break;
+                    }
                     var provedTarget = ctx.IsDisposed ? null : module.TaggedReferences?.AtLoad(frame.Function, instructionOffset);
                     if (frame.IsTaggedGetterLookup && provedTarget != null)
                     {
@@ -4470,8 +4552,11 @@ public sealed partial class Interpreter
         return true;
     }
 
+    private static TsObject? PlainTypedDotReceiver(TsValue value) =>
+        value is TsObjectValue { Value: { NativeStringBacking: null, NativeDateTimestamp: null } obj } ? obj : null;
+
     private TsValue InvokeResolvedTaggedMethod(BytecodeFunction body, TsValue receiver, TsValue[] args, TsValue[]? captured,
-        BytecodeModule module, ExecutionContext ctx, CallFrame caller, bool getter = false)
+        BytecodeModule module, ExecutionContext ctx, CallFrame caller, bool getter = false, object? typedDotGetter = null)
     {
         _profile.RecordCall(module.Name, body.Name);
         var positional = new TsValue[args.Length + 1];
@@ -4479,11 +4564,13 @@ public sealed partial class Interpreter
         Array.Copy(args, 0, positional, 1, args.Length);
         var frame = CreateCallFrame(body, caller, positional, ctx, captured, receiver);
         frame.IsTaggedGetterLookup = getter;
+        frame.TypedDotGetterImage = typedDotGetter;
         return body.IsGenerator ? new TsGeneratorValue(module, frame) : ExecuteManagedFrame(body, frame, module, ctx);
     }
 
     private TsValue InvokeCallableCore(TsValue calleeValue, TsValue[] args, BytecodeModule module,
-        ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver, bool generatorMemberReference, bool ordinaryDynamic)
+        ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver, bool generatorMemberReference, bool ordinaryDynamic,
+        bool preserveDeclaredDetachment = false)
     {
         if (calleeValue is not TsFunctionValue fnValue)
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
@@ -4573,8 +4660,12 @@ public sealed partial class Interpreter
             // (IRGenerator.cs:503, :613), así que toda función "::" tiene
             // `this` en el slot 0 y ParameterCount >= 1; los ctores ya
             // quedaron fuera por el guarda de arriba.
-            var callArgs = calleeFunc.Name.Contains("::", StringComparison.Ordinal)
-                && calleeFunc.ParameterCount > 0
+            bool usesLegacyPhantom = calleeFunc.Name.Contains("::", StringComparison.Ordinal) && calleeFunc.ParameterCount > 0;
+            // A newly scoped ordinary tag reference may bind a plain function,
+            // not rebind a detached declared method picked by legacy dispatch.
+            // The positive managed branch does not reach this helper.
+            if (preserveDeclaredDetachment && usesLegacyPhantom) invocationReceiver = null;
+            var callArgs = usesLegacyPhantom
                 ? new[] { IsLiveStringBox(invocationReceiver ?? TsValue.Void, ctx) ? invocationReceiver! : TsValue.Void }.Concat(args).ToArray()
                 : args;
             var newFrame = CreateCallFrame(calleeFunc, caller, callArgs, ctx, fnValue.Captured, invocationReceiver);

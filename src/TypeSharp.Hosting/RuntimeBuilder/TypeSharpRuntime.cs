@@ -420,6 +420,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var taggedGroups = new List<TaggedGroup>();
         var taggedSelections = new List<TaggedSelection>();
         var taggedLoads = new List<TaggedLoad>();
+        var dotGroups = new List<TaggedGroup>();
+        var dotSites = new List<TypedDotSite>();
+        var dotLoads = new List<TaggedLoad>();
         var lengthGroups = new List<Uint8LengthGroup>();
         var lengthDeclarations = new List<Uint8LengthDeclaration>();
         var lengthSites = new List<Uint8LengthSite>();
@@ -437,7 +440,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             var original = module.Bytecode;
             int[]? destination = null;
             if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 ||
-                original.StringCallSites.Count != 0 || original.TaggedReferences != null || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null)
+                original.StringCallSites.Count != 0 || original.TaggedReferences != null || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null || original.TypedDotTags != null)
             {
                 BytecodeVerifier.Verify(original);
                 destination = new int[original.Functions.Length];
@@ -497,6 +500,32 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     .SequenceEqual(clone.Instructions.AsSpan(site.OpcodeOffset, size)))
                     throw new BytecodeVerificationException("Inconsistent linked String site instruction");
                 stringSites.Add(site with { FunctionOrdinal = ordinal });
+            }
+            if (original.TypedDotTags is { } dot)
+            {
+                string prefix = $"$module_{ToLinkSafeName(module.Name)}_";
+                foreach (var group in dot.Groups)
+                {
+                    if (group.LinkPrefix.Length != 0)
+                        throw new BytecodeVerificationException("Cannot install an already linked typed dot image as a source module");
+                    dotGroups.Add(group with { Start = Translate(group.Start), LinkPrefix = prefix });
+                }
+                TaggedLocation Relocate(TaggedLocation location) => location with { Function = Translate(location.Function) };
+                void CheckClone(TaggedLocation location)
+                {
+                    var sourceCode = original.Functions[location.Function].Instructions;
+                    var cloneCode = functions[Translate(location.Function)].Instructions;
+                    int size = OpcodeFormats.InstructionSize(sourceCode[location.Offset]);
+                    if (!sourceCode.AsSpan(location.Offset, size).SequenceEqual(cloneCode.AsSpan(location.Offset, size)))
+                        throw new BytecodeVerificationException("Inconsistent linked typed dot instruction");
+                }
+                foreach (var row in dot.Sites)
+                {
+                    CheckClone(row.Resolve);
+                    CheckClone(new(row.Resolve.Function, row.InvokeOffset));
+                    dotSites.Add(row with { Resolve = Relocate(row.Resolve), Target = Translate(row.Target) });
+                }
+                foreach (var row in dot.Loads) dotLoads.Add(new(Relocate(row.Site), Translate(row.Target)));
             }
             if (original.TaggedReferences is { } tagged)
             {
@@ -603,6 +632,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             slotSites.Count == 0 ? null : new(slotGroups, slotDeclarations, slotSites));
         if (taggedSelections.Count != 0 || taggedLoads.Count != 0)
             linked.TaggedReferences = new(taggedGroups, taggedSelections, taggedLoads);
+        if (dotSites.Count != 0) linked.TypedDotTags = new(dotGroups, dotSites, dotLoads);
         BytecodeVerifier.Verify(linked);
         linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
         linked.Uint8SlotOrigins?.AttachLinked(slotIdentity!.Token, slotRegistrations);

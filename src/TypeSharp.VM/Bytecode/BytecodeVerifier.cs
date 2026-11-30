@@ -26,6 +26,10 @@ public static partial class BytecodeVerifier
                 Fail(function, "rest parameter must be the last parameter");
             VerifyFunction(function);
         }
+        bool dotOpcodes = module.Functions.Any(f => HasTypedDotOpcode(f.Instructions));
+        if (dotOpcodes != (module.TypedDotTags != null))
+            throw new BytecodeVerificationException("Typed dot instructions require exact site provenance");
+        module.TypedDotTags?.Verify(module);
         VerifyMathHookSites(module);
         VerifyNumberSites(module);
         VerifyStringSites(module);
@@ -37,6 +41,15 @@ public static partial class BytecodeVerifier
                 throw new BytecodeVerificationException("Tagged origins require reference instructions");
             module.TaggedReferences.Verify(module);
         }
+    }
+
+    internal static bool IsTypedDotOpcode(byte op) => op is Opcodes.ResolveTypedDotTag or Opcodes.InvokeTypedDotTag;
+
+    private static bool HasTypedDotOpcode(byte[] code)
+    {
+        for (int at = 0; at < code.Length; at += OpcodeFormats.InstructionSize(code[at]))
+            if (IsTypedDotOpcode(code[at])) return true;
+        return false;
     }
 
     internal const int MaxStringSiteEntries = 1_000_000;
@@ -325,6 +338,10 @@ public static partial class BytecodeVerifier
                     Fail(function, "invalid declared template method argument count");
                 break;
             }
+            case Opcodes.InvokeTypedDotTag:
+                if (ReadInt32(code, offset) is < 1 or > TemplateDescriptor.MaxSlots)
+                    Fail(function, "invalid typed dot tag argument count");
+                break;
             case Opcodes.ResolveTemplateReference:
                 if (ReadInt32(code, offset) is not (0 or 1))
                     Fail(function, "invalid tagged reference kind");

@@ -179,6 +179,8 @@ public static class Opcodes
     public const byte CallTemplateMethod      = 0xCE;
     public const byte ResolveTemplateReference = 0xCF;
     public const byte CallTemplateReference    = 0xD0;
+    internal const byte ResolveTypedDotTag     = 0xD1;
+    internal const byte InvokeTypedDotTag      = 0xD2;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -424,6 +426,8 @@ public static class OpcodeFormats
         Reg(Opcodes.CallTemplateMethod, OperandKind.Int32x2);
         Reg(Opcodes.ResolveTemplateReference, OperandKind.Int32);
         Reg(Opcodes.CallTemplateReference, OperandKind.Int32);
+        Reg(Opcodes.ResolveTypedDotTag);
+        Reg(Opcodes.InvokeTypedDotTag, OperandKind.Int32);
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD
         Reg(0xAF);                       // CALL_DYNAMIC_ARRAY

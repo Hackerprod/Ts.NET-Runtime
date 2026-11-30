@@ -313,6 +313,8 @@ public static partial class BytecodeVerifier
             Opcodes.NewObject => (ins.B, 1 - ins.B),
             Opcodes.NewArray => (ins.A, 1 - ins.A),
             Opcodes.ResolveTemplateReference => (2, 0),
+            Opcodes.ResolveTypedDotTag => (1, 2),
+            Opcodes.InvokeTypedDotTag => (SaturatingPlusOne(SaturatingPlusOne(SaturatingPlusOne(ins.A))), -ins.A - 2),
             Opcodes.CallTemplateReference => (SaturatingPlusOne(SaturatingPlusOne(ins.A)), -ins.A - 1),
             Opcodes.CallTemplateValue or Opcodes.CallDynamic or Opcodes.ObjectRest or Opcodes.ObjectRestComputed => (SaturatingPlusOne(ins.A), -ins.A),
             Opcodes.Branch or Opcodes.EnterTry or Opcodes.LeaveTry or Opcodes.Nop or

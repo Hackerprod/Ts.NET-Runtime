@@ -543,7 +543,10 @@ public sealed class Parser
         var accessor = new AccessorDeclarationSyntax(name, isGetter, parameter, type, body, range,
             mods.Any(m => m.Token.Kind == TokenKind.StaticKeyword),
             mods.Any(m => m.Token.Kind == TokenKind.AbstractKeyword),
-            isPrivateName);
+            isPrivateName)
+        {
+            HasNonPublicAccess = mods.Any(m => m.Token.Kind is TokenKind.PrivateKeyword or TokenKind.ProtectedKeyword)
+        };
         if (decorators != null)
             accessor.Decorators.AddRange(decorators);
         return accessor;

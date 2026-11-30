@@ -84,3 +84,38 @@ receivers, modules, or contexts. A reload/link creates fresh image proof
 state; a different interpreter has a distinct realm. New private seal bytes
 are charged only on a nominated object/callable; old template-cache and
 native-accounting controls are unchanged.
+
+## Typed public dot tags (TSBC v13)
+
+An eligible concrete public instance method selected by the binder is still
+the exact fallback. A tagged **dot** read on a plain actual object first probes
+its own field table for presence, including null, Void, numbers, and ordinary
+functions. A miss does not search a dynamic prototype or use the receiver's
+declared or runtime class name. A selected noncallable throws only after all
+substitutions succeed. Ordinary member accesses remain on their old route.
+
+The separate inactive dot getter lane calls the exact statically selected
+getter once before acquiring the template. On a plain receiver an ordinary
+returned function receives the original invocation receiver; a lexical
+receiver is unchanged. Only a verified instance-method load in the actual
+R13 getter frame can grant the managed phantom argument, with both live
+execution-context and installed-image identity. Unproved detached methods,
+nonplain native receivers, and the existing allocation-backed exact getter
+route retain their previous handling; no runtime property/descriptor search
+or getter-proof recovery is performed. Getter load evidence does not pass to
+ordinary or helper frames. A carried, previously proved value must still
+match its originating live context and image to invoke as an R13 reference.
+
+The private resolve instruction (0xD1) leaves `[base, selected, receipt]`;
+0xD2 consumes these and one or more logical template arguments. The receipt
+is unobservable, does not retain the receiver or selected value, and matches only
+its paired invoke. Sites retain the original frozen template cache identity.
+The new envelope 13 prefixes the old v11 or v12 layout and appends a separate
+bounded section: group, site, and getter-load counts; group ranges and link
+prefixes; exact resolve function/offset, invoke offset, target ordinal, role
+and public key; and exact getter load locations/target ordinals. Text is
+strict UTF-8 with a 7-bit encoded byte length. Template descriptor code units
+continue to use the prior raw UTF-16 encoding. Only real R13 sites emit this
+envelope; loading old bytes does not grant new reference behavior or change
+the original encoding. Linkage remaps each exact member through its source
+module's clone ordinal, never via a global display-name search.

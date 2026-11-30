@@ -645,10 +645,58 @@ public sealed class Binder
     // los diccionarios se sobrescriben con los mismos valores; las firmas de
     // índice se limpian antes de re-añadirlas para no duplicarlas en la
     // segunda llamada.
+    private readonly Dictionary<TsClassType, Dictionary<string, TypedDotDeclaration>> _typedDotDeclarations =
+        new(ReferenceEqualityComparer.Instance);
+
+    private TypedDotDeclaration? FindTypedDot(TsClassType owner, string key) =>
+        _typedDotDeclarations.GetValueOrDefault(owner)?.GetValueOrDefault(key);
+
+    private TypedDotDeclaration? FindTypedDot(TsClassType owner, string key, SyntaxNode source)
+    {
+        var result = FindTypedDot(owner, key);
+        return ReferenceEquals(result?.Source, source) ? result : null;
+    }
+
     private void PreDeclareClassMembers(TsClassType classType, string className,
         IReadOnlyList<SyntaxNode> classMembers)
     {
         classType.IndexSignatures.Clear();
+        // Keep this nomination independent of ordinary type/accessor state, which
+        // is updated in two passes and can merge a setter with its getter.
+        if (classType.TypeParameters.Count == 0 && !_typedDotDeclarations.ContainsKey(classType))
+        {
+            var declarations = new Dictionary<string, TypedDotDeclaration>(StringComparer.Ordinal);
+            var selectors = new List<(string Key, SyntaxNode Source)>();
+            foreach (var syntax in classMembers)
+                switch (syntax)
+                {
+                    case MethodDeclarationSyntax { IsStatic: false } m: selectors.Add((m.Name, m)); break;
+                    case AccessorDeclarationSyntax { IsStatic: false } a: selectors.Add((a.Name, a)); break;
+                    case FieldDeclarationSyntax { IsStatic: false } f: selectors.Add((f.Name, f)); break;
+                    case ConstructorDeclarationSyntax c:
+                        foreach (var p in c.Parameters)
+                            if (p.IsPropertyParameter) selectors.Add((p.Name, p));
+                        break;
+                }
+            foreach (var group in selectors.GroupBy(x => x.Key, StringComparer.Ordinal))
+            {
+                var readers = group.Where(x => x.Source is not AccessorDeclarationSyntax { IsGetter: false }).ToArray();
+                if (readers.Length != 1 || group.Count() > 2 || group.Count() == 2 &&
+                    readers[0].Source is not AccessorDeclarationSyntax) continue;
+                switch (readers[0].Source)
+                {
+                    case MethodDeclarationSyntax { HasNonPublicAccess: false, IsPrivateName: false,
+                        IsAbstract: false, Body: not null, GenericParameters.Count: 0, Decorators.Count: 0 } m:
+                        declarations.Add(group.Key, new(classType, m, group.Key, false));
+                        break;
+                    case AccessorDeclarationSyntax { HasNonPublicAccess: false, IsPrivateName: false,
+                        IsAbstract: false, Body: not null, IsGetter: true, Decorators.Count: 0 } a:
+                        declarations.Add(group.Key, new(classType, a, group.Key, true));
+                        break;
+                }
+            }
+            if (declarations.Count != 0) _typedDotDeclarations.Add(classType, declarations);
+        }
         foreach (var classMember in classMembers)
         {
             switch (classMember)
@@ -1598,6 +1646,7 @@ public sealed class Binder
                     var boundMethod = new BoundMethodDeclaration(classType.Name, methodSym, body!)
                     {
                         Receiver = receiver,
+                        TypedDotDeclaration = FindTypedDot(classType, method.Name, method),
                         IsDeclaredMathHook = receiver.Kind == BoundReceiverKind.InstanceMethod &&
                             methodSym.AccessModifier == TsAccessModifier.Public && !method.HasNonPublicAccess &&
                             !methodSym.IsStatic && !methodSym.IsAsync && !methodSym.IsAbstract &&
@@ -1680,7 +1729,11 @@ public sealed class Binder
                 RestoreReceiver(previousReceiver);
                 _functionDepth--;
                 _symbolTable.PopScope();
-                var boundAccessor = new BoundAccessorDeclaration(classType.Name, propSym, accessor.IsGetter, paramSym, body!) { Receiver = receiver };
+                var boundAccessor = new BoundAccessorDeclaration(classType.Name, propSym, accessor.IsGetter, paramSym, body!)
+                {
+                    Receiver = receiver,
+                    TypedDotDeclaration = FindTypedDot(classType, accessor.Name, accessor)
+                };
                 boundAccessor.Decorators.AddRange(accessor.Decorators.Select(decorator => BindExpression(decorator.Expression)));
                 return boundAccessor;
             }
@@ -4343,6 +4396,7 @@ public sealed class Binder
 
         Symbol? memberSym = null;
         object? managedMethod = null;
+        TypedDotDeclaration? typedDot = null;
 
         var objType = taggedReceiver && !member.IsNullConditional &&
             obj is BoundCallExpression
@@ -4399,7 +4453,12 @@ public sealed class Binder
                     if (!isStaticAccess && !member.IsNullConditional && !method.IsStatic && !method.IsPrivateName &&
                         method.HasManagedBody && method.TypeParameters.Count == 0 && current.TypeParameters.Count == 0 &&
                         genericMap.Count == 0 && ReferenceEquals(current, objType))
+                    {
                         managedMethod = method.ManagedDeclaration;
+                        if (FindTypedDot(current, method.Name) is { Getter: false } nomination &&
+                            ReferenceEquals(nomination.Source, managedMethod))
+                            typedDot = nomination;
+                    }
                     if (originalNumberReceiver && ReferenceEquals(current, obj.Type))
                     {
                         if (ReferenceEquals(method, _builtinNumberParseInt))
@@ -4412,6 +4471,10 @@ public sealed class Binder
                 {
                     if (prop.IsPrivateName && _currentClassType?.Name != current.Name)
                         _diagnostics.Error($"Private accessor '{member.MemberName}' is not accessible here", member.Range.Start);
+                    if (!isStaticAccess && !member.IsNullConditional && !prop.IsStatic && !prop.IsPrivateName &&
+                        prop.HasGetter && genericMap.Count == 0 && ReferenceEquals(current, objType) &&
+                        FindTypedDot(current, prop.Name) is { Getter: true } nomination)
+                        typedDot = nomination;
                     memberSym = new PropertySymbol(member.MemberName, TsType.Substitute(prop.Type, genericMap), member.Range)
                     {
                         IsReadonly = prop.IsReadonly,
@@ -4531,7 +4594,8 @@ public sealed class Binder
         return new BoundMemberAccessExpression(obj, memberSym, member.IsNullConditional, resultType)
         {
             NativeNumberOrigin = numberOrigin,
-            ManagedMethodDefinition = managedMethod
+            ManagedMethodDefinition = managedMethod,
+            TypedDotDeclaration = typedDot
         };
     }
 

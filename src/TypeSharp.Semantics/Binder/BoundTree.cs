@@ -143,6 +143,8 @@ public sealed class BoundUnaryExpression : BoundNode
     }
 }
 
+internal sealed record TypedDotDeclaration(TsClassType Owner, object Source, string Key, bool Getter);
+
 internal sealed class BoundTaggedReference(BoundNode receiver, BoundNode? index, string? name, bool ordinaryLane)
 {
     internal BoundNode Receiver { get; } = receiver;
@@ -203,6 +205,7 @@ public sealed class BoundRegexLiteralExpression : BoundNode
 public sealed class BoundMemberAccessExpression : BoundNode
 {
     internal object? ManagedMethodDefinition { get; init; }
+    internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     internal bool IsNativeStringFactory { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public BoundNode Object { get; }
@@ -814,6 +817,7 @@ public sealed class BoundFunctionDeclaration : BoundNode
 public sealed class BoundMethodDeclaration : BoundNode
 {
     internal bool IsDeclaredMathHook { get; init; }
+    internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     public BoundReceiver? Receiver { get; init; }
     public string ClassName { get; }
     public MethodSymbol Symbol { get; }
@@ -831,6 +835,7 @@ public sealed class BoundMethodDeclaration : BoundNode
 
 public sealed class BoundAccessorDeclaration : BoundNode
 {
+    internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     public BoundReceiver? Receiver { get; init; }
     public string ClassName { get; }
     public PropertySymbol Symbol { get; }

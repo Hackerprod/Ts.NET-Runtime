@@ -61,6 +61,7 @@ public sealed class BytecodeModule
     internal Uint8LengthOrigins? Uint8LengthOrigins { get; }
     internal Uint8SlotOrigins? Uint8SlotOrigins { get; }
     internal TaggedReferenceProofs? TaggedReferences { get; set; }
+    internal TypedDotTagProofs? TypedDotTags { get; set; }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
@@ -204,6 +205,9 @@ public static class BytecodeCompiler
         var taggedPositions = new Dictionary<Instruction, TaggedLocation>(ReferenceEqualityComparer.Instance);
         var taggedLookups = new List<(TaggedLocation Site, TaggedReferenceIR Proof)>();
         var taggedLoads = new List<TaggedLoad>();
+        var dotResolves = new List<(TaggedLocation Site, TypedDotTagIR Proof)>();
+        var dotInvokes = new Dictionary<Instruction, TaggedLocation>(ReferenceEqualityComparer.Instance);
+        var dotLoads = new List<TaggedLoad>();
         var taggedProducers = module.Functions.SelectMany(f => f.Blocks).SelectMany(b => b.Instructions)
             .Select(i => i.TaggedReference?.Allocation).OfType<Instruction>().ToHashSet(ReferenceEqualityComparer.Instance);
         var lengthDeclarations = new List<Uint8LengthDeclaration>();
@@ -214,7 +218,7 @@ public static class BytecodeCompiler
         var slotOrdinals = new Dictionary<Uint8SlotClassIR, int>(ReferenceEqualityComparer.Instance);
         var supportedSlots = new Dictionary<Uint8SlotClassIR, bool>(ReferenceEqualityComparer.Instance);
         Dictionary<FunctionIR, int>? ordinals = null;
-        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null || i.TaggedReference != null || i.TaggedCallableTarget != null))))
+        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null || i.TaggedReference != null || i.TaggedCallableTarget != null || i.TypedDotTag != null))))
         {
             ordinals = new Dictionary<FunctionIR, int>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < module.Functions.Count; i++)
@@ -311,6 +315,10 @@ public static class BytecodeCompiler
             void Record(Instruction instruction, int offset)
             {
                 var location = new TaggedLocation(allocationFunction, offset);
+                if (instruction.TypedDotTag is { } dot) dotResolves.Add((location, dot));
+                if (instruction.Opcode == TaggedIROpcodes.InvokeTypedDotTag) dotInvokes.Add(instruction, location);
+                if (instruction.TypedDotGetterLoad is { } load)
+                    dotLoads.Add(new(location, ordinals![load]));
                 if (taggedProducers.Contains(instruction)) taggedPositions.Add(instruction, location);
                 if (instruction.TaggedReference is { } reference) taggedLookups.Add((location, reference));
                 if (instruction.TaggedCallableTarget is { } callable)
@@ -385,6 +393,10 @@ public static class BytecodeCompiler
             if (selection.Length != 0 || taggedLoads.Count != 0)
                 bytecode.TaggedReferences = new([new(0, functions.Length, "")], selection, taggedLoads);
         }
+        if (dotResolves.Count != 0)
+            bytecode.TypedDotTags = new([new(0, functions.Length, "")],
+                dotResolves.Select(x => new TypedDotSite(x.Site, dotInvokes[x.Proof.Invoke].Offset,
+                    ordinals![x.Proof.Target], x.Proof.Key, x.Proof.Getter)).ToArray(), dotLoads);
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -411,6 +423,8 @@ public static class BytecodeCompiler
                 if (instr.Opcode == Opcode.GEnter)
                     generatorEnters.Add(block.Id, writer.Position);
                 if (instr.Opcode == Opcode.NewObject || instr.TaggedReference != null || instr.TaggedCallableTarget != null ||
+                    instr.TypedDotTag != null || instr.TypedDotGetterLoad != null ||
+                    instr.Opcode == TaggedIROpcodes.InvokeTypedDotTag ||
                     instr.MathHooks != null || instr.Uint8LengthClass != null || instr.Uint8SlotClass != null || instr.NumberSite != TypeSharp.IR.NumberSiteKind.None || instr.IsDirectNativeString)
                     recordSite?.Invoke(instr, writer.Position);
                 EmitInstruction(writer, instr);
@@ -528,6 +542,8 @@ public static class BytecodeCompiler
         Opcode.CallTemplateValue or Opcode.CallDynamic => -(instr.Operand1),
         TaggedIROpcodes.ResolveTemplateReference => 0,
         TaggedIROpcodes.CallTemplateReference => -instr.Operand0 - 1,
+        TaggedIROpcodes.ResolveTypedDotTag => 2,
+        TaggedIROpcodes.InvokeTypedDotTag => -instr.Operand0 - 2,
         Opcode.GCallMember => -2,
         Opcode.GReturn => -1,
         Opcode.CallDynamicArray => -1, // pop callee + args array, push result
@@ -607,6 +623,13 @@ public static class BytecodeCompiler
                 writer.Write(Opcodes.CallTemplateMethod);
                 writer.WriteInt32(instr.Operand0);
                 writer.WriteInt32(instr.Operand1);
+                break;
+            case TaggedIROpcodes.ResolveTypedDotTag:
+                writer.Write(Opcodes.ResolveTypedDotTag);
+                break;
+            case TaggedIROpcodes.InvokeTypedDotTag:
+                writer.Write(Opcodes.InvokeTypedDotTag);
+                writer.WriteInt32(instr.Operand0);
                 break;
             case TaggedIROpcodes.ResolveTemplateReference:
                 writer.Write(Opcodes.ResolveTemplateReference);

@@ -32,6 +32,10 @@ public sealed partial class IRGenerator
     private readonly Dictionary<object, FunctionIR> _taggedMethods = new(ReferenceEqualityComparer.Instance);
     private readonly List<(Instruction Op, object Method)> _taggedLoads = new();
     private readonly List<(Instruction Op, BoundTaggedReference Reference)> _taggedReferences = new();
+    private readonly Dictionary<TypedDotDeclaration, FunctionIR> _dotTargets = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(FunctionIR Owner, Instruction Op, TypedDotDeclaration Target)> _dotLoads = new();
+    private readonly List<(BasicBlock Start, Instruction First, int Width, BasicBlock End, Instruction Last,
+        TypedDotDeclaration Declaration, int Count)> _dotSites = new();
     private readonly List<(Instruction Op, BoundClassDeclaration Declaration)> _uint8LengthAllocations = new();
     private readonly Dictionary<BoundClassDeclaration, FunctionIR?> _uint8EmittedClasses =
         new(ReferenceEqualityComparer.Instance);
@@ -65,6 +69,9 @@ public sealed partial class IRGenerator
         _taggedMethods.Clear();
         _taggedLoads.Clear();
         _taggedReferences.Clear();
+        _dotTargets.Clear();
+        _dotLoads.Clear();
+        _dotSites.Clear();
         _uint8LengthAllocations.Clear();
         _uint8EmittedClasses.Clear();
 
@@ -110,9 +117,46 @@ public sealed partial class IRGenerator
         }
 
         AttachTaggedProofs(module);
+        AttachTypedDotTags(module);
         AttachUint8LengthProofs(module);
         AttachUint8SlotProofs(module);
         return module;
+    }
+
+    private void AttachTypedDotTags(ModuleIR module)
+    {
+        if (_dotSites.Count == 0) return;
+        var counts = module.Functions.GroupBy(f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        var admittedGetters = new HashSet<FunctionIR>(ReferenceEqualityComparer.Instance);
+        bool TryTarget(TypedDotDeclaration declaration, out FunctionIR target)
+        {
+            if (!_dotTargets.TryGetValue(declaration, out target!)) return false;
+            return counts.GetValueOrDefault(target.Name) == 1 && target.Blocks.Count != 0 &&
+                target.Parameters.Count > 0 && target.Parameters[0].Name == "this" &&
+                !target.Parameters[0].IsRest &&
+                (!declaration.Getter || target.Parameters.Count == 1 && !target.IsAsync && !target.IsGenerator);
+        }
+
+        foreach (var (start, first, width, end, last, declaration, count) in _dotSites)
+        {
+            if (System.Text.Encoding.UTF8.GetByteCount(declaration.Key) > 4096 ||
+                !TryTarget(declaration, out var target)) continue;
+            int position = start.Instructions.IndexOf(first);
+            int tail = end.Instructions.IndexOf(last);
+            var invoke = new Instruction(TaggedIROpcodes.InvokeTypedDotTag, count);
+            end.Instructions[tail] = invoke;
+            for (int i = 0; i < width; i++) start.Instructions.RemoveAt(position);
+            start.Instructions.Insert(position, new Instruction(TaggedIROpcodes.ResolveTypedDotTag)
+            {
+                TypedDotTag = new(invoke, target, declaration.Key, declaration.Getter)
+            });
+            if (declaration.Getter) admittedGetters.Add(target);
+        }
+
+        foreach (var (owner, op, declaration) in _dotLoads)
+            if (admittedGetters.Contains(owner) && TryTarget(declaration, out var target))
+                op.TypedDotGetterLoad = target;
     }
 
     private void AttachTaggedProofs(ModuleIR module)
@@ -804,6 +848,8 @@ public sealed partial class IRGenerator
                         _taggedTargets[method] = funcIR;
                         _taggedMethods[identity] = funcIR;
                     }
+                    if (method.TypedDotDeclaration is { } dot && ReferenceEquals(dot.Owner, cls.Symbol.ClassType))
+                        _dotTargets.Add(dot, funcIR);
                     if (ReferenceEquals(method, cls.Uint8ValueSlot.Method) || ReferenceEquals(method, cls.Uint8TextSlot.Method))
                         _uint8SlotMethods.Add(method, funcIR);
                     if (_mathHookClasses.Contains(cls.Symbol) && method.IsDeclaredMathHook)
@@ -819,6 +865,8 @@ public sealed partial class IRGenerator
                     module.AddFunction(funcIR);
                     if (accessor.IsGetter && !accessor.Symbol.IsStatic && !accessor.Symbol.IsPrivateName)
                         _taggedTargets[accessor] = funcIR;
+                    if (accessor.TypedDotDeclaration is { } dot && ReferenceEquals(dot.Owner, cls.Symbol.ClassType))
+                        _dotTargets.Add(dot, funcIR);
                     if (ReferenceEquals(accessor, cls.Uint8LengthOwnGetter)) uint8LengthGetter = funcIR;
                     break;
                 }
@@ -2346,9 +2394,14 @@ public sealed partial class IRGenerator
         {
             string target = $"{owner}::{method.RuntimeName ?? method.Name}";
             GenerateExpression(access.Object);
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.CheckTemplateReceiver, 0, 0, target));
+            var start = _currentBlock!;
+            var check = new Instruction(Opcode.CheckTemplateReceiver, 0, 0, target);
+            start.Instructions.Add(check);
             foreach (var argument in call.Arguments) GenerateExpression(argument);
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.CallTemplateMethod, 0, call.Arguments.Count + 1, target));
+            var tail = new Instruction(Opcode.CallTemplateMethod, 0, call.Arguments.Count + 1, target);
+            _currentBlock!.Instructions.Add(tail);
+            if (!call.IsNullConditional && access.TypedDotDeclaration is { Getter: false } dot)
+                _dotSites.Add((start, check, 1, _currentBlock, tail, dot, call.Arguments.Count));
             return;
         }
 
@@ -2373,6 +2426,9 @@ public sealed partial class IRGenerator
             return;
         }
 
+        BasicBlock? dotStart = null;
+        Instruction? dotFirst = null;
+        int dotWidth = 0;
         switch (call.Callee)
         {
             case BoundMemberAccessExpression
@@ -2383,9 +2439,18 @@ public sealed partial class IRGenerator
             {
                 int slot = _tempCounter++;
                 GenerateExpression(member.Object);
-                _currentBlock!.Instructions.Add(new Instruction(Opcode.CheckTemplateReceiver));
+                var start = _currentBlock!;
+                var check = new Instruction(Opcode.CheckTemplateReceiver);
+                start.Instructions.Add(check);
+                int at = start.Instructions.Count - 1;
                 EmitStoreLocal(slot);
                 GenerateMemberAccess(member, slot);
+                if (!call.IsNullConditional && member.TypedDotDeclaration is { Getter: true })
+                {
+                    dotStart = start;
+                    dotFirst = check;
+                    dotWidth = start.Instructions.Count - at;
+                }
                 break;
             }
             case BoundIndexExpression { IsNullConditional: false } index:
@@ -2404,7 +2469,11 @@ public sealed partial class IRGenerator
             default: GenerateExpression(call.Callee); break;
         }
         foreach (var argument in call.Arguments) GenerateExpression(argument);
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.CallTemplateValue, call.Arguments.Count));
+        var valueTail = new Instruction(Opcode.CallTemplateValue, call.Arguments.Count);
+        _currentBlock!.Instructions.Add(valueTail);
+        if (dotStart != null)
+            _dotSites.Add((dotStart, dotFirst!, dotWidth, _currentBlock, valueTail,
+                ((BoundMemberAccessExpression)call.Callee).TypedDotDeclaration!, call.Arguments.Count));
     }
 
     private void GenerateTaggedErasedMapResolution(BoundNode baseExpression, BoundNode keyExpression, Instruction fallbackRead)
@@ -3619,6 +3688,8 @@ public sealed partial class IRGenerator
             _currentBlock!.Instructions.Add(load);
             if (member.ManagedMethodDefinition is { } managed)
                 _taggedLoads.Add((load, managed));
+            if (member.TypedDotDeclaration is { Getter: false } candidate)
+                _dotLoads.Add((_currentFunction!, load, candidate));
             return;
         }
 

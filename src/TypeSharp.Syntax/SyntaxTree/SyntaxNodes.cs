@@ -1028,6 +1028,7 @@ public sealed class MethodDeclarationSyntax : SyntaxNode
 
 public sealed class AccessorDeclarationSyntax : SyntaxNode
 {
+    internal bool HasNonPublicAccess { get; init; }
     public string Name { get; }
     public bool IsGetter { get; }
     public ParameterSyntax? Parameter { get; }

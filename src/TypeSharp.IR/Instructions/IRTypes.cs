@@ -171,13 +171,19 @@ internal static class TaggedIROpcodes
 {
     internal const Opcode ResolveTemplateReference = (Opcode)((int)Opcode.CallTemplateMethod + 1);
     internal const Opcode CallTemplateReference = (Opcode)((int)Opcode.CallTemplateMethod + 2);
+    internal const Opcode ResolveTypedDotTag = (Opcode)((int)Opcode.CallTemplateMethod + 3);
+    internal const Opcode InvokeTypedDotTag = (Opcode)((int)Opcode.CallTemplateMethod + 4);
 }
 
 internal readonly record struct TaggedMemberIR(string Key, FunctionIR Function, bool Getter);
 internal sealed record TaggedReferenceIR(Instruction Allocation, IReadOnlyList<TaggedMemberIR> Members);
 
+internal sealed record TypedDotTagIR(Instruction Invoke, FunctionIR Target, string Key, bool Getter);
+
 public sealed class Instruction
 {
+    internal TypedDotTagIR? TypedDotTag { get; init; }
+    internal FunctionIR? TypedDotGetterLoad { get; set; }
     internal TaggedReferenceIR? TaggedReference { get; set; }
     internal FunctionIR? TaggedCallableTarget { get; set; }
     internal Uint8LengthClassIR? Uint8LengthClass { get; set; }
@@ -204,6 +210,8 @@ public sealed class Instruction
     {
         if (Opcode == TaggedIROpcodes.ResolveTemplateReference) return $"ResolveTemplateReference kind={Operand0}";
         if (Opcode == TaggedIROpcodes.CallTemplateReference) return $"CallTemplateReference args={Operand0}";
+        if (Opcode == TaggedIROpcodes.ResolveTypedDotTag) return $"ResolveTypedDotTag {TypedDotTag?.Key}";
+        if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         var operands = Opcode switch
         {
             Opcode.LoadConst_String => $"\"{OperandObject}\"",
