@@ -647,8 +647,8 @@ public sealed partial class Interpreter
                             (objVal.Value.NativeStringBacking != null && NativeString.IsVirtualBoxProperty(objVal.Value, fieldName))
                         : receiver is TsSetValue
                             ? NativeSet.HasProperty(fieldName)
-                            : receiver is TsRegexValue
-                                ? NativeRegex.HasProperty(fieldName)
+                            : receiver is TsRegexValue regex
+                                ? NativeRegex.HasProperty(regex, fieldName)
                             : receiver is TsMapValue map
                                 ? NativeMap.HasProperty(map, fieldName)
                                 : receiver is TsArrayValue { Value.IsTemplateFrozen: true } array
@@ -677,8 +677,8 @@ public sealed partial class Interpreter
                         NativeMap.WriteProperty(map, fieldName, value);
                     else if (obj is TsSetValue && fieldName == "size")
                         throw NativeSet.TypeError(NativeSet.ReadonlySizeMessage);
-                    else if (obj is TsRegexValue regex && fieldName == "lastIndex")
-                        regex.ScriptLastIndex = value;
+                    else if (obj is TsRegexValue regex)
+                        NativeRegex.WriteProperty(regex, fieldName, value);
                     else if (obj is TsNull)
                         throw new InvalidOperationException("Cannot index a null value");
                     break;
@@ -1502,8 +1502,11 @@ public sealed partial class Interpreter
                         frame.Push(DeleteTemplateProperty(template.Value, fieldName));
                         break;
                     }
-                    if (obj is TsRegexValue && fieldName == "lastIndex")
-                        throw NativeRegex.RejectCursorDeletion();
+                    if (obj is TsRegexValue regex)
+                    {
+                        frame.Push(TsValue.FromBool(NativeRegex.DeleteProperty(regex, fieldName)));
+                        break;
+                    }
                     bool deleted = obj is TsSetValue && fieldName == "size";
                     if (obj is TsMapValue map)
                     {
@@ -1551,8 +1554,13 @@ public sealed partial class Interpreter
                         frame.Push(DeleteTemplateProperty(template.Value, TemplatePropertyKey(indexVal)));
                         break;
                     }
-                    if (obj is TsRegexValue && NativeRegex.IsCursorKey(indexVal))
-                        throw NativeRegex.RejectCursorDeletion();
+                    if (obj is TsRegexValue regex)
+                    {
+                        // The existing RegExp delete route accepts raw string selectors only.
+                        frame.Push(TsValue.FromBool(indexVal is TsStringValue keyText &&
+                            NativeRegex.DeleteProperty(regex, keyText.Value)));
+                        break;
+                    }
                     bool deleted = false;
                     if (obj is TsArrayValue arrVal && indexVal is TsInt32Value idx)
                     {
@@ -2295,10 +2303,7 @@ public sealed partial class Interpreter
                     else if (target is TsSetValue && NativeSet.IsSizeKey(index))
                         throw NativeSet.TypeError(NativeSet.ReadonlySizeMessage);
                     else if (target is TsRegexValue regex)
-                    {
-                        if (NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame)) == "lastIndex")
-                            regex.ScriptLastIndex = value;
-                    }
+                        NativeRegex.WriteProperty(regex, NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame)), value);
                     else if (target is TsObjectValue { Value.NativeStringBacking: not null } box)
                         NativeString.WriteBox(box.Value, StringBoxPropertyKey(index), value);
                     else if (target is TsObjectValue objectTarget)

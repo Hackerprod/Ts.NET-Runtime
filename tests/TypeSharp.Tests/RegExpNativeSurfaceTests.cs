@@ -129,6 +129,123 @@ public sealed class RegExpNativeSurfaceTests
         finally { Directory.Delete(folder,true); }
     }
 
+    [Theory]
+    [InlineData("source", "a")]
+    [InlineData("flags", "gim")]
+    [InlineData("global", "true")]
+    [InlineData("ignoreCase", "true")]
+    [InlineData("multiline", "true")]
+    [InlineData("dotAll", "false")]
+    [InlineData("unicode", "false")]
+    [InlineData("sticky", "false")]
+    [InlineData("hasIndices", "false")]
+    [InlineData("unicodeSets", "false")]
+    public void MetadataUsesOneReadOnlySurface(string name, string expected)
+    {
+        var values = Array(Run($$"""
+            function main():any {
+                let r:any=/a/mig;
+                let key:string='{{name}}';
+                let dot:any=r.{{name}};
+                let bracket:any=r['{{name}}'];
+                let computed:any=r[key];
+                let dotError:any;
+                let indexError:any;
+                try { r.{{name}}=1; } catch(e) { dotError=e; }
+                try { r[key]=2; } catch(e) { indexError=e; }
+                let dotDelete=delete r.{{name}};
+                let indexDelete=delete r[key];
+                return [dot,bracket,computed,dotError.name,indexError.name,dotError.message,indexError.message,
+                        dotDelete,indexDelete,'{{name}}' in r,r[key],r.lastIndex];
+            }
+            """));
+        foreach (var i in new[] { 0, 1, 2, 10 })
+        {
+            if (bool.TryParse(expected, out var flag))
+                Assert.Equal(flag, Bool(values.Get(i)));
+            else
+                Assert.Equal(expected, Text(values.Get(i)));
+        }
+        Assert.Equal("TypeError", Text(values.Get(3)));
+        Assert.Equal("TypeError", Text(values.Get(4)));
+        Assert.Contains(name, Text(values.Get(5)));
+        Assert.Contains(name, Text(values.Get(6)));
+        Assert.True(Bool(values.Get(7)));
+        Assert.True(Bool(values.Get(8)));
+        Assert.True(Bool(values.Get(9)));
+        Assert.Equal(0d, Number(values.Get(11)));
+    }
+
+    [Fact]
+    public void MetadataStoreRejectsAfterRhsAndKeyConversionAndDeleteDoesNotConvertObjects()
+    {
+        var values = Array(Run("""
+            function main():any {
+                let trace:string='';
+                let r:any=/a/i;
+                let other:any=/x/m;
+                let sentinel:any={tag:'sentinel'};
+                let key:any={toString:()=>{ trace=trace+'C'; return 'source'; }};
+                let throwing:any={toString:()=>{ trace=trace+'T'; throw sentinel; }};
+                function recv():any { trace=trace+'R'; return r; }
+                function selector():any { trace=trace+'K'; return key; }
+                function rhs():any { trace=trace+'V'; return 1; }
+                function abort():any { trace=trace+'A'; throw sentinel; }
+                let rejected:any;
+                let rhsSame=false;
+                let keySame=false;
+                try { recv()[selector()]=rhs(); } catch(e) { let x:any=e; rejected=x.name; }
+                try { recv()[selector()]=abort(); } catch(e) { rhsSame=e===sentinel; }
+                try { recv()[throwing]=rhs(); } catch(e) { keySame=e===sentinel; }
+                let objectDelete=delete recv()[selector()];
+                let primitiveDelete=delete r[false];
+                r.lastIndex='7';
+                let matched=r.test('A');
+                let neighbor:any={source:'old'};
+                neighbor.source='new';
+                return [trace,rejected,rhsSame,keySame,objectDelete,primitiveDelete,matched,r.lastIndex,
+                        r.source,other.source,other.flags,neighbor.source,'Source' in r];
+            }
+            """));
+        Assert.Equal("RKVCRKARVTRK", Text(values.Get(0)));
+        Assert.Equal("TypeError", Text(values.Get(1)));
+        Assert.True(Bool(values.Get(2)));
+        Assert.True(Bool(values.Get(3)));
+        Assert.False(Bool(values.Get(4)));
+        Assert.False(Bool(values.Get(5)));
+        Assert.True(Bool(values.Get(6)));
+        Assert.Equal("7", Text(values.Get(7)));
+        Assert.Equal("a", Text(values.Get(8)));
+        Assert.Equal("x", Text(values.Get(9)));
+        Assert.Equal("m", Text(values.Get(10)));
+        Assert.Equal("new", Text(values.Get(11)));
+        Assert.False(Bool(values.Get(12)));
+    }
+
+    [Fact]
+    public void GeneratorKeepsMetadataAndCursorAcrossSuspension()
+    {
+        var values = Array(Run("""
+            function* values():any {
+                let r:any=/b/ig;
+                yield r.source;
+                yield r.flags;
+                yield 'hasIndices' in r;
+                yield r.test('B');
+                yield r.lastIndex;
+            }
+            function main():any {
+                let g:any=values();
+                return [g.next().value,g.next().value,g.next().value,g.next().value,g.next().value];
+            }
+            """));
+        Assert.Equal("b", Text(values.Get(0)));
+        Assert.Equal("gi", Text(values.Get(1)));
+        Assert.True(Bool(values.Get(2)));
+        Assert.True(Bool(values.Get(3)));
+        Assert.Equal(1d, Number(values.Get(4)));
+    }
+
     private static TsValue? Run(string source)
     {
         var toks=new Lexer(source).Tokenize();

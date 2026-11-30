@@ -19,15 +19,73 @@ internal static class NativeRegex
 
     internal delegate TsValue InvokeOwnMethod(TsFunctionValue method, TsValue receiver);
 
-    internal static bool HasProperty(string name) => name is LastIndex or "test";
-    internal static bool IsCursorKey(TsValue key) => key is TsStringValue { Value: LastIndex };
-    internal static bool IsIntrinsicReference(TsValue? value) => ReferenceEquals(value, TestReference);
-    internal static TsValue ReadProperty(TsRegexValue regex, string name) => name switch
+    private enum Metadata
     {
-        LastIndex => regex.ScriptLastIndex,
-        "test" => TestReference,
-        _ => TsValue.Null,
-    };
+        None, Source, Flags, Global, IgnoreCase, Multiline, DotAll, Unicode, Sticky, HasIndices, UnicodeSets,
+    }
+
+    private static Metadata MetadataProperty(TsRegexValue regex, string name)
+    {
+        var property = name switch
+        {
+            "source" => Metadata.Source,
+            "flags" => Metadata.Flags,
+            "global" => Metadata.Global,
+            "ignoreCase" => Metadata.IgnoreCase,
+            "multiline" => Metadata.Multiline,
+            "dotAll" => Metadata.DotAll,
+            "unicode" => Metadata.Unicode,
+            "sticky" => Metadata.Sticky,
+            "hasIndices" => Metadata.HasIndices,
+            "unicodeSets" => Metadata.UnicodeSets,
+            _ => Metadata.None,
+        };
+        return property != Metadata.None && RepresentedFlags(regex.Flags) ? property : Metadata.None;
+    }
+
+    internal static bool HasProperty(TsRegexValue regex, string name) =>
+        name is LastIndex or "test" || MetadataProperty(regex, name) != Metadata.None;
+
+    internal static bool IsIntrinsicReference(TsValue? value) => ReferenceEquals(value, TestReference);
+
+    internal static TsValue ReadProperty(TsRegexValue regex, string name)
+    {
+        if (name == LastIndex)
+            return regex.ScriptLastIndex;
+        if (name == "test")
+            return TestReference;
+        return MetadataProperty(regex, name) switch
+        {
+            // Use the admitted carrier text, not the source file or the CLR matcher.
+            Metadata.Source => TsValue.FromString(regex.Pattern),
+            Metadata.Flags => TsValue.FromString(CanonicalFlags(regex.Flags)),
+            Metadata.Global => TsValue.FromBool(regex.Flags.Contains('g')),
+            Metadata.IgnoreCase => TsValue.FromBool(regex.Flags.Contains('i')),
+            Metadata.Multiline => TsValue.FromBool(regex.Flags.Contains('m')),
+            Metadata.DotAll => TsValue.FromBool(regex.Flags.Contains('s')),
+            Metadata.Unicode => TsValue.FromBool(regex.Flags.Contains('u')),
+            Metadata.Sticky => TsValue.FromBool(regex.Flags.Contains('y')),
+            Metadata.HasIndices or Metadata.UnicodeSets => TsValue.FromBool(false),
+            _ => TsValue.Null,
+        };
+    }
+
+    internal static void WriteProperty(TsRegexValue regex, string name, TsValue value)
+    {
+        if (name == LastIndex)
+            regex.ScriptLastIndex = value;
+        else if (MetadataProperty(regex, name) != Metadata.None)
+            throw Error($"Cannot assign to read only RegExp property '{name}'");
+    }
+
+    internal static bool DeleteProperty(TsRegexValue regex, string name)
+    {
+        if (name == LastIndex)
+            throw Error("Cannot delete RegExp.lastIndex");
+        // No own metadata slot to remove. This does not model a prototype.
+        return MetadataProperty(regex, name) != Metadata.None;
+    }
+
     internal static TsValue ReadTypedReference(TsValue receiver) =>
         receiver is TsRegexValue ? TestReference : receiver;
 
@@ -158,11 +216,13 @@ internal static class NativeRegex
         return true;
     }
 
+    private static string CanonicalFlags(string flags) => new(FlagOrder.Where(flags.Contains).ToArray());
+
     internal static string ScriptText(TsRegexValue regex)
     {
         if (!RepresentedFlags(regex.Flags))
             return regex.ToString();
-        return $"/{regex.Pattern}/{new string(FlagOrder.Where(regex.Flags.Contains).ToArray())}";
+        return $"/{regex.Pattern}/{CanonicalFlags(regex.Flags)}";
     }
 
     internal static Regex CreateScriptMatcher(TsRegexValue regex)
@@ -282,8 +342,6 @@ internal static class NativeRegex
         lowered = result.ToString();
         return true;
     }
-
-    internal static TsThrownException RejectCursorDeletion() => Error("Cannot delete RegExp.lastIndex");
 
     private static TsThrownException Error(string message)
     {
