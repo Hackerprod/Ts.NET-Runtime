@@ -627,6 +627,14 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.HasOrdinaryIn:
+                {
+                    var receiver = frame.Pop();
+                    var key = frame.Pop();
+                    frame.Push(new TsBoolValue(HasOrdinaryIn(receiver, key, module, ctx, frame)));
+                    break;
+                }
+
                 case Opcodes.HasFieldLiteral:
                 {
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
@@ -3912,6 +3920,41 @@ public sealed partial class Interpreter
         receiver = obj;
         key = selector;
         return true;
+    }
+
+    private bool HasOrdinaryIn(TsValue receiver, TsValue key, BytecodeModule module, ExecutionContext context, CallFrame frame)
+    {
+        if (receiver is not TsObjectValue literal || !CanUseOrdinaryIndexReceiver(literal, module, context))
+            throw OrdinaryInTypeError("The 'in' operator requires a live ordinary object literal receiver");
+
+        using var conversion = key switch
+        {
+            _ when IsMathPrimitive(key) => NativeString.Conversion.Create(context,
+                static (_, _) => false, static (_, _) => throw new InvalidOperationException()),
+            TsObjectValue obj when IsOrdinaryIndexLiteral(obj, module, context) =>
+                NewOrdinaryIndexConversion(obj, module, context, frame),
+            _ => throw OrdinaryInTypeError("The 'in' operator requires a represented property key"),
+        };
+        string name = conversion.ToText(key);
+        if (literal.Value.Fields.ContainsKey(name))
+            return true;
+
+        // There is no modeled prototype chain here. Do not mistake an absent
+        // own property for an absent standard Object.prototype property.
+        if (name is "constructor" or "__proto__" or "toString" or "toLocaleString" or "valueOf" or
+            "hasOwnProperty" or "isPrototypeOf" or "propertyIsEnumerable" or "__defineGetter__" or
+            "__defineSetter__" or "__lookupGetter__" or "__lookupSetter__")
+            throw OrdinaryInTypeError("The 'in' operator does not support inherited Object.prototype properties");
+
+        return false;
+    }
+
+    private static TsThrownException OrdinaryInTypeError(string message)
+    {
+        var error = new TsObject("TypeError");
+        error.SetField("name", TsValue.FromString("TypeError"));
+        error.SetField("message", TsValue.FromString(message));
+        return new TsThrownException(TsValue.FromObject(error));
     }
 
     private static bool CanUseOrdinaryIndexReceiver(TsObjectValue value, BytecodeModule module, ExecutionContext context) =>

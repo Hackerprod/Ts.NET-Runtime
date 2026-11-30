@@ -480,6 +480,9 @@ public class ObjectPropertySyntax : SyntaxNode
     public string Key { get; }
     public ExpressionSyntax Value { get; }
 
+    // Parser provenance; the public node shape alone cannot distinguish textual and numeric names.
+    internal bool IsTextualDataProperty { get; init; }
+
     public ObjectPropertySyntax(string key, ExpressionSyntax value, SourceRange range)
         : base(SyntaxNodeType.PropertyDeclaration, range)
     {

@@ -565,7 +565,7 @@ public static class BytecodeCompiler
         Opcode.TypeCheck => 1, // peek + push
 
         // Delete
-        Opcode.HasFieldLiteral => 0, // pop receiver, push bool
+        Opcode.HasFieldLiteral => instr.IsOrdinaryIn ? -1 : 0,
         // Leave the legacy stack capacity estimate unchanged for A8/A9.
         Opcode.DeleteField => instr.AllowOrdinaryOwnDelete ? 0 : -1,
         Opcode.DeleteIndex => instr.AllowOrdinaryOwnDelete ? -1 : -2,
@@ -681,6 +681,9 @@ public static class BytecodeCompiler
                 break;
             case Opcode.LoadInvocationReceiver:
                 writer.Write(Opcodes.LoadInvocationReceiver);
+                break;
+            case Opcode.HasFieldLiteral when instr.IsOrdinaryIn:
+                writer.Write(Opcodes.HasOrdinaryIn);
                 break;
             case Opcode.HasFieldLiteral:
                 writer.Write(Opcodes.HasFieldLiteral);
@@ -987,7 +990,7 @@ public static class BytecodeCompiler
         {
             foreach (var instr in block.Instructions)
             {
-                if (instr.OperandObject is string s)
+                if (!instr.IsOrdinaryIn && instr.OperandObject is string s)
                 {
                     // Keep ordinary Object visible in public IR. Only the
                     // compiler-authenticated literal site uses the bytecode carrier.

@@ -236,7 +236,8 @@ public static partial class BytecodeVerifier
             if (opcode is >= Opcodes.GBlock and <= Opcodes.GEndFinally && !structured)
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
-                IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) || IsOwnDeleteOpcode(opcode);
+                IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
+                IsOwnDeleteOpcode(opcode) || opcode == Opcodes.HasOrdinaryIn;
             ValidateOperands(function, opcode, code, ip, branches);
             ip += format.OperandBytes;
             boundaries.Add(ip);
@@ -309,6 +310,15 @@ public static partial class BytecodeVerifier
         foreach (var function in module.Functions)
             for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
                 if (IsOwnDeleteOpcode(function.Instructions[at])) return true;
+        return false;
+    }
+
+    // Called only on verified instruction streams.
+    internal static bool HasOrdinaryInExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (function.Instructions[at] == Opcodes.HasOrdinaryIn) return true;
         return false;
     }
 

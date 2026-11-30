@@ -194,6 +194,7 @@ public sealed class Instruction
     internal bool IsOrdinaryObjectLiteral { get; init; }
     internal bool AllowOrdinaryIndexKey { get; init; }
     internal bool AllowOrdinaryOwnDelete { get; init; }
+    internal bool IsOrdinaryIn { get; init; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }
@@ -214,6 +215,7 @@ public sealed class Instruction
         if (Opcode == TaggedIROpcodes.CallTemplateReference) return $"CallTemplateReference args={Operand0}";
         if (Opcode == TaggedIROpcodes.ResolveTypedDotTag) return $"ResolveTypedDotTag {TypedDotTag?.Key}";
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
+        if (IsOrdinaryIn) return "HasOrdinaryIn";
         var operands = Opcode switch
         {
             Opcode.LoadConst_String => $"\"{OperandObject}\"",

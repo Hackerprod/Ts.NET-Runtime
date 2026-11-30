@@ -2505,8 +2505,15 @@ public sealed class Parser
             var keyStart = keyToken.Location;
             int propertyDiagnostics = Diagnostics.Count;
             var key = ExpectObjectPropertyName();
+            bool consumedName = _position > loopStart;
             ExpressionSyntax value;
             bool hasColon = Check(TokenKind.Colon);
+            bool textualDataProperty = consumedName && (hasColon
+                ? IsMemberNameToken(keyToken.Kind) && string.Equals(keyToken.Text, key, StringComparison.Ordinal) ||
+                    keyToken.Kind == TokenKind.StringLiteral && keyToken.Value is string text &&
+                    string.Equals(text, key, StringComparison.Ordinal)
+                : IsObjectShorthandIdentifier(keyToken.Kind) &&
+                    string.Equals(keyToken.Text, key, StringComparison.Ordinal));
             if (hasColon)
             {
                 Advance();
@@ -2517,7 +2524,11 @@ public sealed class Parser
                 value = new IdentifierExpressionSyntax(key, new SourceRange(keyStart, Peek(-1).Location));
             }
             var propRange = new SourceRange(Peek(-1).Location, Peek().Location);
-            properties.Add(new ObjectPropertySyntax(key, value, propRange));
+            properties.Add(new ObjectPropertySyntax(key, value, propRange)
+            {
+                // Preserve historical recovery, but never certify a field without a real delimiter.
+                IsTextualDataProperty = textualDataProperty && Peek().Kind is TokenKind.Comma or TokenKind.CloseBrace,
+            });
 
             bool cleanProperty = _diagnoseLiteralSeparators && keyToken.Kind == TokenKind.Identifier &&
                 hasColon && _position > loopStart && !HasNonSeparatorDiagnostics(propertyDiagnostics);
@@ -2710,6 +2721,12 @@ public sealed class Parser
         TokenKind.OfKeyword or TokenKind.MatchKeyword or TokenKind.DeleteKeyword or
         TokenKind.ReturnKeyword or TokenKind.ThrowKeyword or TokenKind.YieldKeyword or
         TokenKind.GetKeyword or TokenKind.SetKeyword or TokenKind.AbstractKeyword;
+
+    // Contextual names accepted as bindings are also shorthand identifiers.
+    // Member positions additionally allow reserved names only as explicit keys.
+    private static bool IsObjectShorthandIdentifier(TokenKind kind) =>
+        IsMemberNameToken(kind) && kind is not (TokenKind.VoidKeyword or TokenKind.DeleteKeyword or
+            TokenKind.ReturnKeyword or TokenKind.ThrowKeyword or TokenKind.YieldKeyword);
 
     private string ExpectMemberName()
     {

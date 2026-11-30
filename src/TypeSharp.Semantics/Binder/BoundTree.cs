@@ -119,6 +119,8 @@ public sealed class BoundBinaryExpression : BoundNode
     public TokenKind Operator { get; }
     public BoundNode Right { get; }
 
+    internal bool HasOrdinaryInReceiver { get; init; }
+
     public BoundBinaryExpression(BoundNode left, TokenKind op, BoundNode right, TsType resultType)
         : base(BoundNodeKind.BinaryExpression, resultType)
     {

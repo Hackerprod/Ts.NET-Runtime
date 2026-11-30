@@ -3677,7 +3677,14 @@ public sealed class Binder
                 bin.OperatorToken.Location);
         }
 
-        return new BoundBinaryExpression(left, bin.OperatorToken.Kind, right, resultType);
+        return new BoundBinaryExpression(left, bin.OperatorToken.Kind, right, resultType)
+        {
+            // Keep source provenance: bound assertions can otherwise look like direct literals.
+            HasOrdinaryInReceiver = bin.OperatorToken.Kind == TokenKind.InKeyword &&
+                bin.Right is ObjectLiteralExpressionSyntax literal && right is BoundObjectLiteralExpression &&
+                literal.Properties.All(property => property.GetType() == typeof(ObjectPropertySyntax) &&
+                    property.IsTextualDataProperty && !string.Equals(property.Key, "__proto__", StringComparison.Ordinal)),
+        };
     }
 
     private BoundNode BindRightOperand(BinaryExpressionSyntax binary)

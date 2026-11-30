@@ -2083,11 +2083,19 @@ public sealed partial class IRGenerator
 
     private void GenerateInOperator(BoundBinaryExpression bin)
     {
-        if (bin.Left is not BoundLiteralExpression { Value: string propertyName })
+        if (bin.Left is BoundLiteralExpression { Value: string propertyName })
+        {
+            GenerateExpression(bin.Right);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.HasFieldLiteral, 0, 0, propertyName));
+            return;
+        }
+
+        if (!bin.HasOrdinaryInReceiver)
             throw new InvalidOperationException("The 'in' operator currently requires a string literal property name");
 
+        GenerateExpression(bin.Left);
         GenerateExpression(bin.Right);
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.HasFieldLiteral, 0, 0, propertyName));
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.HasFieldLiteral) { IsOrdinaryIn = true });
     }
 
     private static TsType GetRuntimeType(TsType type) =>
