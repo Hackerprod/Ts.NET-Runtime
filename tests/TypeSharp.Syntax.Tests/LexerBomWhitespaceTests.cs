@@ -8,33 +8,42 @@ public sealed class LexerBomWhitespaceTests
     private const string DeclarationWithBom = "\uFEFFlet\uFEFFx=1;\uFEFF";
 
     [Fact(Timeout = 5000)]
-    public void BomIsTriviaWithoutLosingSourceCoordinates()
+    public async Task BomIsTriviaWithoutLosingSourceCoordinates()
     {
-        var tokens = new Lexer(DeclarationWithBom).Tokenize();
+        await Task.Run(() =>
+        {
+            var tokens = new Lexer(DeclarationWithBom).Tokenize();
 
-        Assert.Equal(TokenKind.LetKeyword, tokens[0].Kind);
-        Assert.Equal(6, tokens.Count);
-        AssertToken(tokens[0], TokenKind.LetKeyword, "let", 1, 2, 1);
-        AssertToken(tokens[1], TokenKind.Identifier, "x", 1, 6, 5);
-        AssertToken(tokens[2], TokenKind.Equals, "=", 1, 7, 6);
-        AssertToken(tokens[3], TokenKind.IntegerLiteral, "1", 1, 8, 7);
-        AssertToken(tokens[4], TokenKind.Semicolon, ";", 1, 9, 8);
-        AssertToken(tokens[5], TokenKind.EOF, "", 1, 11, 10);
+            Assert.Equal(TokenKind.LetKeyword, tokens[0].Kind);
+            Assert.Equal(6, tokens.Count);
+            AssertToken(tokens[0], TokenKind.LetKeyword, "let", 1, 2, 1);
+            AssertToken(tokens[1], TokenKind.Identifier, "x", 1, 6, 5);
+            AssertToken(tokens[2], TokenKind.Equals, "=", 1, 7, 6);
+            AssertToken(tokens[3], TokenKind.IntegerLiteral, "1", 1, 8, 7);
+            AssertToken(tokens[4], TokenKind.Semicolon, ";", 1, 9, 8);
+            AssertToken(tokens[5], TokenKind.EOF, "", 1, 11, 10);
+        });
     }
 
     [Fact(Timeout = 5000)]
-    public void MixedBomTriviaAdvancesToEof()
+    public async Task MixedBomTriviaAdvancesToEof()
     {
-        var tokens = new Lexer("\uFEFF \t\u0085\uFEFF\uFEFF").Tokenize();
+        await Task.Run(() =>
+        {
+            var tokens = new Lexer("\uFEFF \t\u0085\uFEFF\uFEFF").Tokenize();
 
-        Assert.Equal(TokenKind.EOF, tokens[0].Kind);
-        AssertToken(Assert.Single(tokens), TokenKind.EOF, "", 1, 7, 6);
+            Assert.Equal(TokenKind.EOF, tokens[0].Kind);
+            AssertToken(Assert.Single(tokens), TokenKind.EOF, "", 1, 7, 6);
+        });
     }
 
     [Fact(Timeout = 5000)]
-    public void DeclarationParsesAcrossBomTrivia()
+    public async Task DeclarationParsesAcrossBomTrivia()
     {
-        AssertDeclaration(DeclarationWithBom, 7);
+        await Task.Run(() =>
+        {
+            AssertDeclaration(DeclarationWithBom, 7);
+        });
     }
 
     [Fact]
