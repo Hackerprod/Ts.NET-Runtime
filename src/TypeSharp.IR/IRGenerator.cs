@@ -2738,15 +2738,19 @@ public sealed partial class IRGenerator
                 union.Types.All(t => t is TsNullType or TsUndefinedType or TsPrimitiveType { Name: "string" }));
     }
 
-    private static bool IsStringMemberCandidate(BoundMemberAccessExpression member) =>
+    private static bool IsStringLiteralReceiver(TsType type) =>
+        type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } };
+
+    private static bool IsStringMemberCandidate(BoundMemberAccessExpression member, bool includeLiteralReceiver = false) =>
         IsStringMethodName(member.Member.Name) &&
-        (IsStringReceiver(member.Object.Type) || member.Object.Type is TsAnyType);
+        (IsStringReceiver(member.Object.Type) || member.Object.Type is TsAnyType ||
+            (includeLiteralReceiver && IsStringLiteralReceiver(member.Object.Type)));
 
     private static BoundNode? GetStringReferenceTarget(BoundCallExpression call, bool hasSpread) => call.Callee switch
     {
-        BoundMemberAccessExpression member when IsStringMemberCandidate(member) && (hasSpread || call.IsNullConditional)
+        BoundMemberAccessExpression member when (hasSpread || call.IsNullConditional) && IsStringMemberCandidate(member, includeLiteralReceiver: true)
             => member.Object,
-        BoundIndexExpression { IsMapStorage: false } index when IsStringReceiver(index.Object.Type)
+        BoundIndexExpression { IsMapStorage: false } index when IsStringReceiver(index.Object.Type) || IsStringLiteralReceiver(index.Object.Type)
             => index.Object,
         BoundIndexExpression { IsMapStorage: false, Object.Type: TsAnyType, Index: BoundLiteralExpression { Value: string key } } index
             when IsStringMethodName(key) => index.Object,
@@ -2821,6 +2825,14 @@ public sealed partial class IRGenerator
         EmitLoadLocal(receiverSlot);
         if (call.Callee is BoundIndexExpression index)
             GenerateIndex(index, receiverSlot, keySlot, allowMapDispatch);
+        else if (helper == InvokeStringMemberReference && call.Callee is BoundMemberAccessExpression member &&
+            IsStringLiteralReceiver(member.Object.Type))
+        {
+            // This call already guarded an optional receiver; look up the
+            // callable on the capture, not via the detached value shortcut.
+            EmitLoadLocal(receiverSlot);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
+        }
         else
             GenerateMemberAccess((BoundMemberAccessExpression)call.Callee, receiverSlot);
 

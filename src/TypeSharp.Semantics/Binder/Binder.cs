@@ -5550,6 +5550,15 @@ public sealed class Binder
             _ => TsType.Any
         };
 
+        // Keep the bound index for runtime evaluation, but a singleton key can
+        // name the same primitive String method as a dotted access.
+        if ((objType == TsType.String || objType is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } }) &&
+            index.Type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" }, Value: string name } &&
+            BindStringMember(name, indexExpr.Index.Range) is MethodSymbol method)
+        {
+            resultType = FunctionTypeOf(method.Parameters, method.Type, method.HasDynamicSignature);
+        }
+
         if ((objType is TsArrayType || objType is TsClassType { Name: "Uint8Array" }) &&
             indexType is not TsPrimitiveType { IsNumericType: true } &&
             indexType is not TsAnyType)

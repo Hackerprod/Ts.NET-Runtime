@@ -14,7 +14,7 @@ namespace TypeSharp.Tests;
 public sealed class NativeStringOperandTests
 {
     // These source bytes also run unchanged in Node TypeScript. The instance
-    // route controls intentionally retain stock typed computed/spread errors;
+    // route controls also cover the inferred primitive computed/spread repair;
     // the exotic legacy pair control intentionally retains VM semantics.
     [Theory]
     [InlineData("alias-routes.ts", "bfccd005a6ef41c6890838a40e5e2b8f8ed09fa31fb35ed8ccb4666a6b151e35", "[\"x\",\"x\",\"x\",\"x\",\"x\",\"x\",\"shadow\",\"function\",true,\"SSSSSS\"]")]
@@ -27,7 +27,7 @@ public sealed class NativeStringOperandTests
     [InlineData("factory-hints-inherited.ts", "591b0da5bc6fc524ad43d80af4abddc49df2d31adbd24241d432328c528df950", "[[1,\"NN\"],[1,\"NN\"],[1,\"N\"],[1,\"N\"]]")]
     [InlineData("factory-hints-override.ts", "c3e262b81fadcf0cc7fc14f02bea6dbfa94743d7fa6de84ee40ec03e721c8a95", "[[2,\"VV\"],[2,\"VV\"],[2,\"V\"],[2,\"V\"]]")]
     [InlineData("factory-hints-own.ts", "9e1f255878e583b2f379590f33d1437e74d2fe5a937c76f01d8cedab24971a48", "[[1,\"nn\"],[1,\"nn\"],[1,\"n\"],[1,\"n\"]]")]
-    [InlineData("instance-routes.ts", "85926584dbed807350542702302d1f6fcaffff698deb4a51f0283f2bc7c41a4b", "[65,65,\"TypeError\",65,\"TypeError\",777,65,777,\"ONNO\"]")]
+    [InlineData("instance-routes.ts", "85926584dbed807350542702302d1f6fcaffff698deb4a51f0283f2bc7c41a4b", "[65,65,65,65,65,777,65,777,\"ONONOO\"]")]
     [InlineData("live-relookup.ts", "78a933cc919aa849e5c033af21cc6b14ef68a7f08b16f543b2e93569d0ab958e", "[\"A\",\"A\",true,\"A\",\"OTMNVF\"]")]
     [InlineData("lookups-exact.ts", "2ba4798f4786d5ebd8ab04b43421c96c8036981ca668dfce2cf6be72b590062a", "[[\"A\",\"S\"],[1,\"N\"],[65,\"N\"],[65,\"N\"],[\"A\",\"N\"],[\"A\",\"N\"],[\"A\",\"N\"],[\"ZA\",\"N\"],[\"ZAA\",\"S\"]]")]
     [InlineData("lookups-inherited.ts", "36fe6cdddca9fb610128ff1c768661a4ee4c97dc4ba00f25dbc5cc34e1e59379", "[[\"A\",\"S\"],[1,\"N\"],[65,\"N\"],[65,\"N\"],[\"A\",\"N\"],[\"A\",\"N\"],[\"A\",\"N\"],[\"ZA\",\"N\"],[\"ZAA\",\"S\"]]")]
