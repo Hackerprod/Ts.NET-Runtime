@@ -244,6 +244,23 @@ public sealed class TsFunctionValue : TsValue
         Captured = captured ?? Array.Empty<TsValue>();
     }
 
+    // Used only by String conversion, not ordinary callable dispatch or equality.
+    internal object? StringImage { get; }
+    internal object? StringContext { get; }
+    internal object? StringTarget { get; }
+    internal int StringTargetOrdinal { get; } = -1;
+    internal bool StringDeclaredReceiver { get; }
+
+    internal TsFunctionValue(string name, TsValue[]? captured, object image, object context, object target, int ordinal, bool declaredReceiver)
+        : this(name, captured)
+    {
+        StringImage = image;
+        StringContext = context;
+        StringTarget = target;
+        StringTargetOrdinal = ordinal;
+        StringDeclaredReceiver = declaredReceiver;
+    }
+
     public override string ToString() => $"[function {FunctionName}]";
 }
 
@@ -396,6 +413,10 @@ public sealed class TsObject
     private int _generationId;
     internal Uint8LengthOrigin? Uint8LengthOrigin { get; set; }
     internal Uint8SlotOrigin? Uint8SlotOrigin { get; set; }
+    // A verified class carries only the extra context seal; its image
+    // provenance remains in Uint8SlotOrigin. A literal carries both seals.
+    internal object? StringAllocationContext { get; set; }
+    internal object? StringLiteralImage { get; set; }
     internal MathObjectHooks? MathHooks { get; private set; }
     internal void AttachMathHooks(MathObjectHooks hooks)
     {
@@ -1117,6 +1138,9 @@ public sealed class TsHeap
     {
         _maxBytes = maxBytes;
     }
+
+    // Charge the retained metadata when a runtime value gets a String seal.
+    internal void AccountStringMetadata(int bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 
     public TsObject AllocateObject(string typeName)
     {

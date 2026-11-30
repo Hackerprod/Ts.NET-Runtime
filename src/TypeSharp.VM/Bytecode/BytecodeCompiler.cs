@@ -5,6 +5,11 @@ namespace TypeSharp.VM.Bytecode;
 public sealed class BytecodeFunction
 {
     public string Name { get; }
+    // Detached identity for genuine managed references consumed by String.
+    private object? _stringCallableIdentity;
+    internal object GetStringCallableIdentity() => LazyInitializer.EnsureInitialized(ref _stringCallableIdentity);
+    internal bool MatchesStringCallableIdentity(object? identity) =>
+        identity != null && ReferenceEquals(identity, Volatile.Read(ref _stringCallableIdentity));
     public byte[] Instructions { get; }
     public int ParameterCount { get; }
     public int LocalCount { get; }
@@ -49,6 +54,7 @@ internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOf
 public sealed class BytecodeModule
 {
     internal const string NativeStringValueOperand = StringValueOperand.Acquire;
+    internal const string StringObjectLiteralOperand = StringValueOperand.ObjectLiteral;
     public string Name { get; }
     internal Uint8LengthOrigins? Uint8LengthOrigins { get; }
     internal Uint8SlotOrigins? Uint8SlotOrigins { get; }
@@ -900,6 +906,14 @@ public static class BytecodeCompiler
             {
                 if (instr.OperandObject is string s)
                 {
+                    // Keep ordinary Object visible in public IR. Only the
+                    // compiler-authenticated literal site uses the bytecode carrier.
+                    if (instr.IsOrdinaryObjectLiteral)
+                    {
+                        if (instr.Opcode != Opcode.NewObject || instr.Operand1 != 0 || s != "Object")
+                            throw new InvalidOperationException("Invalid ordinary object literal IR");
+                        s = BytecodeModule.StringObjectLiteralOperand;
+                    }
                     if (instr.Opcode is Opcode.LoadConst_String or
                         Opcode.LoadConst_Regex or
                         Opcode.LoadConst_BigInt or

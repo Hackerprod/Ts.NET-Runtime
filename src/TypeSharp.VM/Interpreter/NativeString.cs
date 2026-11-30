@@ -157,7 +157,7 @@ internal static class NativeString
     internal static TsValue ConvertValue(TsValue[] args) =>
         TsValue.FromString(args.Length == 0 ? "" : args[0] is TsRegexValue regex ? NativeRegex.ScriptText(regex) : Text(args[0]));
 
-    internal static TsValue ConvertValue(TsValue[] args, Conversion conversion) =>
+    internal static TsValue ConvertValue(ReadOnlySpan<TsValue> args, Conversion conversion) =>
         TsValue.FromString(args.Length == 0 ? "" : args[0] is TsRegexValue regex
             ? NativeRegex.ScriptText(regex) : conversion.ToText(args[0]));
 
@@ -196,12 +196,12 @@ internal static class NativeString
     // conservatively until return, including old+new collector capacity at growth
     // and outer collector storage still live across an ordinary managed hook.
     // Nothing here changes property keys or RegExp's established scalar/array text.
-    internal sealed class Conversion(ExecutionContext context, Func<TsObjectValue, bool> isProven,
+    internal sealed class Conversion(ExecutionContext context, Func<TsObjectValue, bool, bool> isProven,
         Func<TsObjectValue, bool, TsValue> convertObject) : IDisposable
     {
         private long _reserved;
 
-        internal static Conversion Create(ExecutionContext context, Func<TsObjectValue, bool> isProven,
+        internal static Conversion Create(ExecutionContext context, Func<TsObjectValue, bool, bool> isProven,
             Func<TsObjectValue, bool, TsValue> convertObject)
         {
             const int baseline = 256;
@@ -220,6 +220,8 @@ internal static class NativeString
             if (used > limit || pending > limit - used)
                 throw new InvalidOperationException("Memory limit exceeded while coercing String argument");
         }
+
+        internal static void CheckActiveSpace(ExecutionContext context) => CheckSpace(context, context.PendingNativeStringBytes);
 
         internal void Reserve(long bytes)
         {
@@ -253,17 +255,21 @@ internal static class NativeString
             context.InstructionCount = used + work;
         }
 
+        // The caller gates both operands before consuming either. The
+        // paired flag then preserves admission even if an earlier hook
+        // removes the last own selector on the other direct operand. It
+        // does not affect scalar calls or elements found inside an array.
         internal bool IsLiteral(TsValue value) => IsLiteralPrimitive(value) ||
             value is TsArrayValue or TsMapValue or TsSetValue ||
-            value is TsObjectValue receiver && isProven(receiver);
+            value is TsObjectValue receiver && isProven(receiver, false);
 
-        internal string ToText(TsValue value) =>
-            value is TsArrayValue array ? Join(array.Value) : ScalarText(value);
+        internal string ToText(TsValue value, bool admittedPair = false) =>
+            value is TsArrayValue array ? Join(array.Value) : ScalarText(value, admittedPair);
 
-        private string ScalarText(TsValue value)
+        private string ScalarText(TsValue value, bool admittedPair = false)
         {
             Charge(1);
-            if (value is TsObjectValue receiver && isProven(receiver))
+            if (value is TsObjectValue receiver && isProven(receiver, admittedPair))
             {
                 value = convertObject(receiver, true);
                 Reserve(0); // hooks may have allocated in the same live execution heap
@@ -283,10 +289,10 @@ internal static class NativeString
             return Text(value);
         }
 
-        internal double ToNumber(TsValue value)
+        internal double ToNumber(TsValue value, bool admittedPair = false)
         {
             Charge(1);
-            if (value is TsObjectValue receiver && isProven(receiver))
+            if (value is TsObjectValue receiver && isProven(receiver, admittedPair))
             {
                 value = convertObject(receiver, false);
                 Reserve(0);
@@ -623,11 +629,11 @@ internal static class NativeString
         if (conversion != null && (!conversion.IsLiteral(needleValue) || !conversion.IsLiteral(replacementValue)))
             return Replace(args, all); // retain the exact coupled legacy exotic behavior
         bool primitivePair = IsLiteralPrimitive(needleValue) && IsLiteralPrimitive(replacementValue);
-        string needle = conversion != null ? conversion.ToText(needleValue) :
+        string needle = conversion != null ? conversion.ToText(needleValue, admittedPair: true) :
             primitivePair ? Text(needleValue) : Builtins.S(needleValue);
         // For admitted operands, replacement conversion is observable even
         // if the selected needle never occurs. Legacy exotic behavior is separate.
-        string? admittedReplacement = conversion?.ToText(replacementValue);
+        string? admittedReplacement = conversion?.ToText(replacementValue, admittedPair: true);
 
         // Keep both operands on the legacy conversion path when either is
         // outside the primitive pair. replaceAll's old CLR fallback treated
@@ -724,7 +730,7 @@ internal static class NativeString
             return (uint)(remainder < 0m ? remainder + modulus : remainder);
         }
 
-        double number = conversion == null ? Number(value) : conversion.ToNumber(value);
+        double number = conversion == null ? Number(value) : conversion.ToNumber(value, admittedPair: true);
         if (!double.IsFinite(number)) return 0;
         const double range = 4294967296d;
         double reduced = Math.Truncate(number) % range;
@@ -755,7 +761,7 @@ internal static class NativeString
         uint limit = SplitLimit(Slot(args, 2), conversion);
         // Limit then separator, even at zero. Undefined has no observable text hook.
         string? admittedSeparator = conversion != null && separator is not TsVoid
-            ? conversion.ToText(separator) : null;
+            ? conversion.ToText(separator, admittedPair: true) : null;
         if (limit == 0)
         {
             conversion?.Reserve(128);

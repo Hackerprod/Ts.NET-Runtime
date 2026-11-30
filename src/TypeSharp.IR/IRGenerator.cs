@@ -3121,7 +3121,7 @@ public sealed partial class IRGenerator
 
     private void GenerateObjectLiteral(BoundObjectLiteralExpression objLit)
     {
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "Object"));
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "Object") { IsOrdinaryObjectLiteral = true });
 
         foreach (var prop in objLit.Properties)
         {

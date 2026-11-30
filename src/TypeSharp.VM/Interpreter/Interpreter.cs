@@ -1481,8 +1481,7 @@ public sealed class Interpreter
                         if (!ctx.IsDisposed && calleeName == "String" &&
                             module.IsDirectStringCall(frame.Function, instructionOffset))
                         {
-                            using var conversion = NewStringConversion(module, ctx, frame);
-                            frame.Push(NativeString.ConvertValue(builtinArgs, conversion));
+                            frame.Push(InvokeStringValue(builtinArgs, module, ctx, frame));
                             break;
                         }
                         var numberSite = module.GetNumberCallKind(frame.Function, instructionOffset);
@@ -1531,7 +1530,7 @@ public sealed class Interpreter
                         ? NativeString.Root : NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
                     if (reference == null)
                     {
-                        reference = new TsFunctionValue(name);
+                        reference = NewStringTrackableCallable(name, null, module, ctx, closure: false);
                         if (module.GetNumberCallKind(frame.Function, instructionOffset) == NumberSiteKind.LoadNumber &&
                             name == "Number" && Builtins.TryGet(name, out _))
                             ctx.RememberNumberReference(reference, module.NumberIdentity);
@@ -1547,7 +1546,7 @@ public sealed class Interpreter
                     var captured = new TsValue[captureCount];
                     for (int i = captureCount - 1; i >= 0; i--)
                         captured[i] = frame.Pop();
-                    frame.Push(new TsFunctionValue(strings[nameIdx], captured));
+                    frame.Push(NewStringTrackableCallable(strings[nameIdx], captured, module, ctx, closure: true));
                     break;
                 }
 
@@ -1702,10 +1701,9 @@ public sealed class Interpreter
                         // Ordinary fields keep their old ABI.
                         var invocationReceiver = NativeDate.GetIntrinsicMethod(fieldCallable) is not null
                             || NativeMap.IsIntrinsicReference(fieldCallable) ? callArgs[0] : null;
-                        // Genuine factories have no receiver slot. Borrowed or erased
-                        // calls slice the existing argument storage without copying it.
-                        frame.Push(TryInvokeStringFactory(fieldCallable, callArgs.AsSpan(1), module, ctx, frame, out var factoryResult)
-                            ? factoryResult : InvokeCallable(fieldCallable, callArgs[1..], module, ctx, frame, invocationReceiver));
+                        // The canonical String value and factories use positional-only spans.
+                        frame.Push(TryInvokeStringCallable(fieldCallable, callArgs.AsSpan(1), module, ctx, frame, out var stringResult)
+                            ? stringResult : InvokeCallable(fieldCallable, callArgs[1..], module, ctx, frame, invocationReceiver));
                     }
                     // The old bare virtual route already carries a genuine receiver.
                     // Qualified legacy calls still select native entry operations directly.
@@ -1763,6 +1761,8 @@ public sealed class Interpreter
                     int typeIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     int argCount = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var typeName = strings[typeIdx];
+                    bool ordinaryLiteral = typeName == BytecodeModule.StringObjectLiteralOperand;
+                    if (ordinaryLiteral) typeName = "Object"; // retain the stock type/constructor path
 
                     if (typeName == "Uint8Array")
                     {
@@ -1838,7 +1838,15 @@ public sealed class Interpreter
 
                     obj.Uint8LengthOrigin = module.Uint8LengthOrigins?.GetOrigin(frame.Function, instructionOffset);
                     if (!ctx.IsDisposed)
+                    {
                         obj.Uint8SlotOrigin = module.Uint8SlotOrigins?.GetOrigin(frame.Function, instructionOffset);
+                        if (ordinaryLiteral || obj.Uint8SlotOrigin != null)
+                        {
+                            ctx.Heap.AccountStringMetadata(2 * IntPtr.Size);
+                            obj.StringAllocationContext = ctx.MathIdentity;
+                            if (ordinaryLiteral) obj.StringLiteralImage = module.MathIdentity;
+                        }
+                    }
                     if (!ctx.IsDisposed && module.TryGetMathHookSite(frame.Function, instructionOffset, out var hooks))
                         obj.AttachMathHooks(new MathObjectHooks(module.MathIdentity, ctx.MathIdentity, hooks.ValueOfFunction, hooks.ToStringFunction));
 
@@ -3520,23 +3528,80 @@ public sealed class Interpreter
         return NativeString.InvokeContextual(name, args, conversion);
     }
 
-    // This consumes the existing exact nominal allocation proof, not a Number
-    // call site and not a name-based assumption about a host/script object.
     private static bool HasStringAllocationProof(TsObjectValue receiver, BytecodeModule module, ExecutionContext context) =>
         receiver.Value.MathHooks is { } brand && !context.IsDisposed &&
         ReferenceEquals(brand.Image, module.MathIdentity) && ReferenceEquals(brand.Context, context.MathIdentity);
 
+    private static bool IsLiveStringLiteral(TsObjectValue receiver, BytecodeModule module, ExecutionContext context) =>
+        !context.IsDisposed &&
+        ReferenceEquals(receiver.Value.StringAllocationContext, context.MathIdentity) &&
+        ReferenceEquals(receiver.Value.StringLiteralImage, module.MathIdentity);
+
+    private static bool TryGetStringInheritedHooks(TsObjectValue receiver, BytecodeModule module, ExecutionContext context,
+        out BytecodeFunction? value, out BytecodeFunction? text)
+    {
+        value = text = null;
+        return !context.IsDisposed &&
+            ReferenceEquals(receiver.Value.StringAllocationContext, context.MathIdentity) &&
+            module.Uint8SlotOrigins?.TryGetTargets(receiver.Value.Uint8SlotOrigin, out value, out text) == true;
+    }
+
     private NativeString.Conversion NewStringConversion(BytecodeModule module, ExecutionContext context, CallFrame caller) =>
-        NativeString.Conversion.Create(context, receiver => HasStringAllocationProof(receiver, module, context),
+        NativeString.Conversion.Create(context, (receiver, admittedPair) =>
+                HasStringAllocationProof(receiver, module, context) ||
+                TryGetStringInheritedHooks(receiver, module, context, out _, out _) ||
+                IsLiveStringLiteral(receiver, module, context) && (admittedPair ||
+                    receiver.Value.Fields.ContainsKey("toString") || receiver.Value.Fields.ContainsKey("valueOf")),
             (receiver, textHint) => StringObjectPrimitive(receiver, textHint, module, context, caller));
+
+    private static bool IsStringHookTarget(BytecodeFunction target) =>
+        !target.IsAsync && !target.IsGenerator && !target.Name.EndsWith("::.ctor", StringComparison.Ordinal);
+
+    // Record the resolved target only at genuine managed callable creation.
+    // LOAD_FUNC may instead select a builtin; MAKE_CLOSURE names its actual body.
+    private static TsFunctionValue NewStringTrackableCallable(string name, TsValue[]? captured, BytecodeModule module,
+        ExecutionContext context, bool closure)
+    {
+        if (!context.IsDisposed && (closure || !Builtins.TryGet(name, out _)) &&
+            module.FunctionIndex.TryGetValue(name, out int ordinal) &&
+            (uint)ordinal < (uint)module.Functions.Length &&
+            module.Functions[ordinal] is { } target && target.Name == name && IsStringHookTarget(target))
+        {
+            context.Heap.AccountStringMetadata(3 * IntPtr.Size + 8);
+            bool declaredReceiver = !closure && target.ParameterCount > 0 && target.Name.Contains("::", StringComparison.Ordinal);
+            return new TsFunctionValue(name, captured, module.MathIdentity, context.MathIdentity, target.GetStringCallableIdentity(),
+                ordinal, declaredReceiver);
+        }
+        return new TsFunctionValue(name, captured);
+    }
+
+    private static BytecodeFunction? LiveStringCallableTarget(TsFunctionValue method, BytecodeModule module, ExecutionContext context)
+    {
+        int ordinal = method.StringTargetOrdinal;
+        if (context.IsDisposed || !ReferenceEquals(method.StringImage, module.MathIdentity) ||
+            !ReferenceEquals(method.StringContext, context.MathIdentity) ||
+            (uint)ordinal >= (uint)module.Functions.Length)
+            return null;
+        var target = module.Functions[ordinal];
+        return target != null && target.MatchesStringCallableIdentity(method.StringTarget) && IsStringHookTarget(target) ? target : null;
+    }
+
+    private TsValue CallExactStringHook(BytecodeFunction target, TsObjectValue receiver, BytecodeModule module,
+        ExecutionContext context, CallFrame caller, bool declared, TsValue[]? captured = null)
+    {
+        _profile.RecordCall(module.Name, target.Name);
+        var frame = CreateCallFrame(target, caller, declared ? [receiver] : [], context, captured, receiver);
+        return ExecuteManagedFrame(target, frame, module, context);
+    }
 
     private TsValue StringObjectPrimitive(TsObjectValue receiver, bool textHint, BytecodeModule module,
         ExecutionContext context, CallFrame caller)
     {
-        if (!HasStringAllocationProof(receiver, module, context))
-            throw new InvalidOperationException("String hook requires a live nominal allocation proof");
+        var legacy = HasStringAllocationProof(receiver, module, context) ? receiver.Value.MathHooks : null;
+        bool literal = legacy == null && IsLiveStringLiteral(receiver, module, context);
+        if (legacy == null && !literal && !TryGetStringInheritedHooks(receiver, module, context, out _, out _))
+            throw new InvalidOperationException("String hook requires a live allocation proof");
 
-        var brand = receiver.Value.MathHooks!;
         for (int i = 0; i < 2; i++)
         {
             context.CheckCancellation();
@@ -3546,35 +3611,57 @@ public sealed class Interpreter
             TsValue result;
             if (receiver.Value.Fields.TryGetValue(selector, out var own))
             {
-                // A present own slot shadows the matching nominal method even
-                // if undefined, noncallable, a class constructor or unsupported.
-                if (own is not TsFunctionValue method ||
-                    method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) ||
-                    !module.FunctionIndex.TryGetValue(method.FunctionName, out int index) ||
-                    module.Functions[index].IsAsync || module.Functions[index].IsGenerator ||
-                    Builtins.TryGet(method.FunctionName, out _))
-                    continue;
-                result = InvokeCallable(method, [], module, context, caller, receiver);
+                // Presence shadows the matching inherited/default slot even
+                // for undefined, noncallable and unsupported callables.
+                if (own is not TsFunctionValue method) continue;
+                if (legacy != null)
+                {
+                    // Keep the historical own-call rule only for the old exact proof.
+                    if (method.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal) ||
+                        !module.FunctionIndex.TryGetValue(method.FunctionName, out int index) ||
+                        module.Functions[index].IsAsync || module.Functions[index].IsGenerator ||
+                        Builtins.TryGet(method.FunctionName, out _))
+                        continue;
+                    result = InvokeCallable(method, [], module, context, caller, receiver);
+                }
+                else
+                {
+                    if (LiveStringCallableTarget(method, module, context) is not { } target) continue;
+                    // Execute the exact authenticated callable; general dispatch
+                    // could instead reselect a builtin or a host by display name.
+                    result = CallExactStringHook(target, receiver, module, context, caller,
+                        method.StringDeclaredReceiver, method.Captured);
+                }
             }
             else
             {
-                int target = text ? brand.ToStringTarget : brand.ValueOfTarget;
-                if (target < 0)
+                BytecodeFunction? target = null;
+                if (legacy != null)
+                {
+                    int ordinal = text ? legacy.ToStringTarget : legacy.ValueOfTarget;
+                    if (ordinal >= 0)
+                    {
+                        if ((uint)ordinal >= (uint)module.Functions.Length)
+                            throw new BytecodeVerificationException("Invalid proven String hook target");
+                        target = module.Functions[ordinal];
+                    }
+                }
+                else if (!literal)
+                {
+                    if (!TryGetStringInheritedHooks(receiver, module, context, out var inheritedValue, out var inheritedText))
+                        throw new InvalidOperationException("String hook requires a live allocation proof");
+                    target = text ? inheritedText : inheritedValue;
+                }
+                if (target == null)
                 {
                     if (text) return TsValue.FromString("[object Object]");
                     continue; // ordinary default valueOf yields the object, not a primitive
                 }
-                if ((uint)target >= (uint)module.Functions.Length)
-                    throw new BytecodeVerificationException("Invalid proven String hook target");
-                var fn = module.Functions[target];
-                _profile.RecordCall(module.Name, fn.Name);
-                var frame = CreateCallFrame(fn, caller, [receiver], context, invocationReceiver: receiver);
-                result = ExecuteManagedFrame(fn, frame, module, context);
+                result = CallExactStringHook(target, receiver, module, context, caller, declared: true);
             }
 
-            if (result is TsNull or TsVoid or TsBoolValue or TsStringValue or TsInt32Value or TsInt64Value or
-                TsUInt64Value or TsFloat32Value or TsFloat64Value or TsDecimalValue or TsBigIntValue)
-                return result;
+            NativeString.Conversion.CheckActiveSpace(context);
+            if (IsMathPrimitive(result)) return result;
             // A nonprimitive return never starts another conversion of its own.
         }
         throw Builtins.ArrayScriptError("TypeError", "Cannot convert object to primitive value");
@@ -4100,9 +4187,21 @@ public sealed class Interpreter
         ExecutionContext ctx, CallFrame caller, TsValue? invocationReceiver = null, bool generatorMemberReference = false) =>
         InvokeCallableCore(calleeValue, args, module, ctx, caller, invocationReceiver, generatorMemberReference, ordinaryDynamic: false);
 
-    private bool TryInvokeStringFactory(TsValue callable, ReadOnlySpan<TsValue> args, BytecodeModule module,
+    private TsValue InvokeStringValue(ReadOnlySpan<TsValue> args, BytecodeModule module,
+        ExecutionContext context, CallFrame caller)
+    {
+        using var conversion = NewStringConversion(module, context, caller);
+        return NativeString.ConvertValue(args, conversion);
+    }
+
+    private bool TryInvokeStringCallable(TsValue callable, ReadOnlySpan<TsValue> args, BytecodeModule module,
         ExecutionContext context, CallFrame caller, out TsValue result)
     {
+        if (!context.IsDisposed && ReferenceEquals(callable, NativeString.Root))
+        {
+            result = InvokeStringValue(args, module, context, caller);
+            return true;
+        }
         result = TsValue.Void;
         if (!NativeString.IsFactoryReference(callable)) return false;
         using var conversion = NewStringConversion(module, context, caller);
@@ -4116,8 +4215,8 @@ public sealed class Interpreter
         if (calleeValue is not TsFunctionValue fnValue)
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
 
-        if (TryInvokeStringFactory(fnValue, args, module, ctx, caller, out var factoryResult))
-            return factoryResult;
+        if (TryInvokeStringCallable(fnValue, args, module, ctx, caller, out var stringResult))
+            return stringResult;
 
         if (TryGeneratorReference(fnValue, out var generatorMethod))
             return InvokeGeneratorMember(generatorMemberReference ? invocationReceiver : null, generatorMethod, args.Length == 0 ? TsValue.Void : args[0],

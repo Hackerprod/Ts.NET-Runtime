@@ -290,6 +290,10 @@ public static partial class BytecodeVerifier
                 if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)
                     && function.StringConstants[first] == BytecodeModule.NativeStringValueOperand)
                     Fail(function, "native String value operand requires LOAD_FUNC");
+                if (function.StringConstants[first] == BytecodeModule.StringObjectLiteralOperand &&
+                    opcode is Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.LoadFunc or Opcodes.MakeClosure or Opcodes.NewObject &&
+                    (opcode != Opcodes.NewObject || ReadInt32(code, offset + 4) != 0))
+                    Fail(function, "ordinary object literal operand requires zero-arity NEW_OBJECT");
                 if (opcode is Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject && ReadInt32(code, offset + 4) < 0)
                     Fail(function, "negative argument count");
                 break;

@@ -11,6 +11,7 @@ internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumbe
 internal static class StringValueOperand
 {
     internal const string Acquire = "<native String value>";
+    internal const string ObjectLiteral = "<ordinary object literal>";
 }
 
 public enum Opcode
@@ -168,6 +169,7 @@ public sealed class Instruction
     internal MathHookTargets? MathHooks { get; set; }
     internal NumberSiteKind NumberSite { get; init; }
     internal bool IsDirectNativeString { get; init; }
+    internal bool IsOrdinaryObjectLiteral { get; init; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }

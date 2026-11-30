@@ -709,7 +709,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var name = stringConstants[index];
                 var reserved = opcode == Opcodes.Call ? callReservedNames : valueReservedNames;
                 bool reservedStringLoad = opcode == Opcodes.LoadFunc && name == BytecodeModule.NativeStringValueOperand;
-                if (renameMap.TryGetValue(name, out var renamed) && !reserved.Contains(name) && !reservedStringLoad)
+                // Do not launder a misplaced allocation operand into an executable
+                // target through private-name rewriting; the verifier rejects it.
+                if (name != BytecodeModule.StringObjectLiteralOperand &&
+                    renameMap.TryGetValue(name, out var renamed) && !reserved.Contains(name) && !reservedStringLoad)
                 {
                     patches.Add((ip + 1, index, renamed));
                 }
