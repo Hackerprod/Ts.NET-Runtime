@@ -1700,7 +1700,14 @@ public sealed partial class Interpreter
 
                     var calleeName = strings[funcIdx];
 
-                    if (calleeName is NativeMap.IsReceiver or NativeMap.IsErasedMember or
+                    if (ResolveArrayCopyOperand(calleeName) is { } arrayCopy)
+                    {
+                        var args = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--)
+                            args[i] = frame.Pop();
+                        frame.Push(InvokeArrayCopy(arrayCopy, args, module, ctx, frame));
+                    }
+                    else if (calleeName is NativeMap.IsReceiver or NativeMap.IsErasedMember or
                         NativeMap.ReadErasedMember or NativeMap.WriteErasedMember or
                         NativeMap.DeleteErasedMember or NativeMap.InvokeMemberReference)
                     {
@@ -2035,6 +2042,14 @@ public sealed partial class Interpreter
                     var callArgs = new TsValue[argCount];
                     for (int i = argCount - 1; i >= 0; i--)
                         callArgs[i] = frame.Pop();
+                    // Only the bare virtual operand and the real native brand select Array copy.
+                    // Do this before the managed inline cache, without changing its keys.
+                    if (callArgs.Length > 0 && callArgs[0] is TsArrayValue &&
+                        ResolveBareArrayCopy(operand) is { } arrayCopy)
+                    {
+                        frame.Push(InvokeArrayCopy(arrayCopy, callArgs, module, ctx, frame));
+                        break;
+                    }
                     var resolvedName = ResolveVirtualCalleeName(calleeName, callArgs);
 
                     // Native String selection must not be consumed by a warmed managed site.

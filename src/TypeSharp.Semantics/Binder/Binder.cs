@@ -4702,6 +4702,13 @@ public sealed class Binder
                 return BuiltinMethod(name, arrayType, "Array", range);
             case "toReversed":
                 return BuiltinMethod(name, new TsArrayType(arrayType.ElementType), "Array", range);
+            case "toSorted":
+            case "toSpliced":
+            case "with":
+                var copyMethod = BuiltinMethod(name, new TsArrayType(arrayType.ElementType), "Array", range);
+                // Ordinary lexical class Array methods must keep their own qualified names.
+                copyMethod.RuntimeName = $"<copy-{name}>";
+                return copyMethod;
             case "slice":
             case "concat":
                 return BuiltinMethod(name, arrayType, "Array", range);

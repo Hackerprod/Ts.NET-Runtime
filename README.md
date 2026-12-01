@@ -397,3 +397,12 @@ general property descriptors or invoke a declared `raw` or index getter.
 Length is read once, while subsequent indices are read live. The audited UTF-16
 output/intermediate ceiling is 1,073,741,759 code units. Execution, memory and
 cancellation limits generally stop oversized work much sooner.
+
+## Native Array copy methods
+
+For native Arrays, ordinary dot calls to `toSorted`, `toSpliced`, and `with`
+return mutable, shallow copies with holes materialized as `undefined`, including
+when the source is readonly. Default `toSorted` compares represented primitive
+keys in UTF-16 order; an object in a comparison needs an explicit script
+comparator. Positions and comparator results accept Number-compatible primitives,
+not objects or BigInts. These methods are not generic array-like operations.
