@@ -29,12 +29,15 @@ public sealed class Parser
     public SourceFileSyntax Parse(string fileName = "<input>")
     {
         var members = new List<SyntaxNode>();
+        List<ParsedTopLevelExport>? exportSites = null;
         var start = Peek().Location;
 
         while (!IsAtEnd())
         {
             int loopStart = _position;
-            var decl = ParseTopLevelDeclaration();
+            var decl = ParseTopLevelDeclaration(out var exportKeyword);
+            if (exportKeyword is { } keyword)
+                (exportSites ??= []).Add(new ParsedTopLevelExport(keyword, decl));
             if (decl != null)
                 members.Add(decl);
             else
@@ -44,14 +47,19 @@ public sealed class Parser
         }
 
         var end = Previous().Location;
-        return new SourceFileSyntax(fileName, members, new SourceRange(start, end));
+        return new SourceFileSyntax(fileName, members, new SourceRange(start, end))
+        {
+            ParsedTopLevelExports = exportSites is null ? [] : exportSites.AsReadOnly()
+        };
     }
 
-    private SyntaxNode? ParseTopLevelDeclaration()
+    private SyntaxNode? ParseTopLevelDeclaration(out SourceLocation? exportKeyword)
     {
+        exportKeyword = null;
         if (Check(TokenKind.ExportKeyword))
         {
             var exportKw = Advance();
+            exportKeyword = exportKw.Location;
             if (Check(TokenKind.OpenBrace) || Check(TokenKind.Star) ||
                 Check(TokenKind.TypeKeyword) && (Peek(1).Kind == TokenKind.OpenBrace || Peek(1).Kind == TokenKind.Star))
             {
@@ -98,7 +106,7 @@ public sealed class Parser
 
         return Peek().Kind switch
         {
-            TokenKind.FuncKeyword => ParseFunctionDeclaration(modifiers),
+            TokenKind.FuncKeyword => ParseFunctionDeclaration(modifiers, decorators),
             TokenKind.ClassKeyword => ParseClassDeclaration(modifiers, decorators),
             TokenKind.InterfaceKeyword => ParseInterfaceDeclaration(modifiers),
             TokenKind.EnumKeyword => ParseEnumDeclaration(decorators.Count != 0 || modifiers.Count != 0),
@@ -149,7 +157,17 @@ public sealed class Parser
         return decorators;
     }
 
-    private FunctionDeclarationSyntax ParseFunctionDeclaration(List<SyntaxToken> modifiers)
+    private static bool IsPlainIdentifier(Token token) =>
+        token.Kind == TokenKind.Identifier && !token.Text.StartsWith('@');
+
+    private bool WasPlainPrimitiveAnnotation(int start, Token colon, Token atom, TypeSyntax? type, bool allowVoid) =>
+        _position == start + 2 && colon.Kind == TokenKind.Colon &&
+        type is PrimitiveTypeSyntax primitive && primitive.TypeKeyword.Kind == atom.Kind &&
+        (atom.Kind is TokenKind.StringKeyword or TokenKind.NumberKeyword or TokenKind.BoolKeyword ||
+         allowVoid && atom.Kind == TokenKind.VoidKeyword);
+
+    private FunctionDeclarationSyntax ParseFunctionDeclaration(List<SyntaxToken> modifiers,
+        List<DecoratorSyntax>? decorators = null)
     {
         var funcKw = Advance();
         bool isAsync = modifiers.Any(m => m.Token.Kind == TokenKind.AsyncKeyword);
@@ -161,10 +179,17 @@ public sealed class Parser
         }
 
         bool hasName = Check(TokenKind.Identifier);
+        bool plainName = IsPlainIdentifier(Peek());
         var name = ExpectIdentifier();
+        bool hasGenericList = Check(TokenKind.LessThan);
         var genericParams = ParseGenericParameters();
         var parameters = ParseParameterList(allowTerminalInferredOptional: hasName && Check(TokenKind.OpenParen));
+        int returnStart = _position;
+        var returnColon = Peek();
+        var returnAtom = Peek(1);
         var returnType = Check(TokenKind.Colon) ? (TypeSyntax?)ParseTypeAnnotation() : null;
+        bool plainReturn = WasPlainPrimitiveAnnotation(returnStart, returnColon, returnAtom, returnType, allowVoid: true);
+        bool hasBlock = Check(TokenKind.OpenBrace);
 
         SyntaxNode body;
         var isOverloadSignature = false;
@@ -187,7 +212,11 @@ public sealed class Parser
         }
 
         var funcDecl = new FunctionDeclarationSyntax(name, parameters, returnType, body, isAsync,
-            new SourceRange(funcKw.Location, body.Range.End), isGenerator, isOverloadSignature);
+            new SourceRange(funcKw.Location, body.Range.End), isGenerator, isOverloadSignature)
+        {
+            HasPlainPrimitiveExportHeader = plainName && !hasGenericList && modifiers.Count == 0 &&
+                (decorators?.Count ?? 0) == 0 && hasBlock && !isGenerator && plainReturn
+        };
         funcDecl.GenericParameters.AddRange(genericParams);
         return funcDecl;
     }
@@ -195,14 +224,22 @@ public sealed class Parser
     private ClassDeclarationSyntax ParseClassDeclaration(List<SyntaxToken> modifiers, List<DecoratorSyntax>? decorators = null)
     {
         var classKw = Advance();
+        bool plainName = IsPlainIdentifier(Peek());
         var name = ExpectIdentifier();
+        bool hasGenericList = Check(TokenKind.LessThan);
         var genericParams = ParseGenericParameters();
 
         TypeSyntax? baseType = null;
+        bool plainErrorBase = false;
         if (Check(TokenKind.ExtendsKeyword))
         {
             Advance();
+            int baseStart = _position;
+            var baseAtom = Peek();
             baseType = ParseType();
+            plainErrorBase = _position == baseStart + 1 &&
+                baseAtom is { Kind: TokenKind.Identifier, Text: "Error" } &&
+                baseType is NamedTypeSyntax { Name: "Error", TypeArguments.Count: 0 };
         }
         else if (Check(TokenKind.Colon))
         {
@@ -228,6 +265,7 @@ public sealed class Parser
         {
             GenericParameters = genericParams,
             BaseType = baseType,
+            HasPlainErrorHeader = plainName && !hasGenericList && plainErrorBase && modifiers.Count == 0,
             IsAbstract = modifiers.Any(m => m.Token.Kind == TokenKind.AbstractKeyword),
         };
         if (decorators != null)
@@ -499,10 +537,14 @@ public sealed class Parser
 
     private ConstructorDeclarationSyntax ParseConstructor(List<SyntaxToken> mods, List<DecoratorSyntax>? decorators = null)
     {
+        bool plainHeader = Peek() is { Kind: TokenKind.Identifier, Text: "constructor" } && mods.Count == 0;
         var name = ExpectIdentifier();
         var parameters = ParseParameterList();
         var body = ParseBlock();
-        var ctor = new ConstructorDeclarationSyntax(parameters, body, body.Range);
+        var ctor = new ConstructorDeclarationSyntax(parameters, body, body.Range)
+        {
+            HasPlainConstructorHeader = plainHeader
+        };
         if (decorators != null)
             ctor.Decorators.AddRange(decorators);
         return ctor;
@@ -572,7 +614,9 @@ public sealed class Parser
 
     private SyntaxNode ParseMethodOrProperty(List<SyntaxToken> mods, List<DecoratorSyntax>? decorators = null)
     {
+        bool plainName = IsPlainIdentifier(Peek());
         var (name, isPrivateName) = ParseClassMemberName();
+        bool hasGenericList = Check(TokenKind.LessThan);
         var genericParams = ParseGenericParameters();
 
         if (Check(TokenKind.OpenParen))
@@ -632,7 +676,10 @@ public sealed class Parser
         var field = new FieldDeclarationSyntax(name, type ?? AnyType(fieldRange.Start), initializer, fieldRange, isReadonly,
             mods.Any(m => m.Token.Kind == TokenKind.StaticKeyword),
             mods.Any(m => m.Token.Kind == TokenKind.AbstractKeyword),
-            isPrivateName);
+            isPrivateName)
+        {
+            HasPlainFieldHeader = plainName && !hasGenericList && mods.Count == 0
+        };
         if (decorators != null)
             field.Decorators.AddRange(decorators);
         return field;
@@ -660,6 +707,7 @@ public sealed class Parser
                 Advance();
             }
             bool hasIdentifierName = Check(TokenKind.Identifier);
+            bool plainName = IsPlainIdentifier(Peek());
             var name = ExpectMemberName();
             var nameLocation = Peek(-1).Location;
             bool optional = false;
@@ -677,9 +725,13 @@ public sealed class Parser
                 Advance();
             }
             bool typeWasInferred = !Check(TokenKind.Colon);
+            int annotationStart = _position;
+            var annotationColon = Peek();
+            var annotationAtom = Peek(1);
             TypeSyntax type = !typeWasInferred
                 ? ParseTypeAnnotation()
                 : AnyType(nameLocation);
+            bool plainType = WasPlainPrimitiveAnnotation(annotationStart, annotationColon, annotationAtom, type, allowVoid: false);
             if (optional && type is not NullableTypeSyntax)
                 type = new NullableTypeSyntax(type, type.Range);
             ExpressionSyntax? defaultVal = null;
@@ -694,7 +746,9 @@ public sealed class Parser
             var paramRange = new SourceRange(Peek(-1).Location, Peek().Location);
             parameters.Add(new ParameterSyntax(name, type, defaultVal, paramRange, typeWasInferred, isRest)
             {
-                IsPropertyParameter = isPropertyParameter
+                IsPropertyParameter = isPropertyParameter,
+                HasPlainPrimitiveParameter = plainName && plainType && !isPropertyParameter &&
+                    !isRest && !optional && defaultVal == null
             });
             if (isRest && !Check(TokenKind.CloseParen))
                 Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
@@ -1847,12 +1901,19 @@ public sealed class Parser
         if (Check(TokenKind.NewKeyword))
         {
             var newKw = Advance();
+            int typeStart = _position;
+            var typeAtom = Peek();
             var type = ParseType();
+            bool plainNamed = _position == typeStart + 1 && IsPlainIdentifier(typeAtom) &&
+                type is NamedTypeSyntax { TypeArguments.Count: 0 } named && named.Name == typeAtom.Text;
             Expect(TokenKind.OpenParen);
             var args = ParseArguments();
             Expect(TokenKind.CloseParen);
             return ParsePostfixContinuation(
-                new NewExpressionSyntax(type, args, new SourceRange(newKw.Location, Peek(-1).Location)));
+                new NewExpressionSyntax(type, args, new SourceRange(newKw.Location, Peek(-1).Location))
+                {
+                    HasPlainNamedAllocation = plainNamed
+                });
         }
 
         return ParsePostfix();
@@ -1881,7 +1942,10 @@ public sealed class Parser
                 Advance();
                 var args = ParseArguments();
                 Expect(TokenKind.CloseParen);
-                expr = new CallExpressionSyntax(expr, new List<TypeSyntax>(), args, new SourceRange(expr.Range.Start, Peek(-1).Location));
+                expr = new CallExpressionSyntax(expr, new List<TypeSyntax>(), args, new SourceRange(expr.Range.Start, Peek(-1).Location))
+                {
+                    HasPlainSuperCall = expr is SuperExpressionSyntax { WasParenthesized: false }
+                };
             }
             else if (Check(TokenKind.Dot))
             {
@@ -2127,6 +2191,10 @@ public sealed class Parser
             Advance();
             var expr = ParseExpression();
             Expect(TokenKind.CloseParen);
+            if (expr is SuperExpressionSyntax super)
+                super.WasParenthesized = true;
+            else if (expr is CallExpressionSyntax call)
+                call.WasParenthesized = true;
             return expr;
         }
 

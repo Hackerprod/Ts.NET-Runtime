@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using TypeSharp.Hosting.HotReload;
 using TypeSharp.Hosting.Compilation;
 using TypeSharp.Interop.HostExports;
+using TypeSharp.Semantics.Binder;
 using TypeSharp.Runtime.Generations;
 using TypeSharp.Runtime.Modules;
 using TypeSharp.VM.Interpreter;
@@ -436,6 +437,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var slotRegistrations = new List<object>();
         Uint8LengthGenerationIdentity? slotIdentity = null;
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
+        if (duplicateFunctionNames.Any(OrdinaryErrorConstruction.IsPrivateConstructor))
+            throw new InvalidOperationException("Duplicate private Error subclass constructor in linked source images");
         foreach (var module in generation.Modules.Values)
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);

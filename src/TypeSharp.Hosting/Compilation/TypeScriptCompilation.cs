@@ -340,7 +340,7 @@ public sealed class TypeScriptCompilation
 
             try
             {
-                var binder = new Binder();
+                var binder = new Binder { OrdinaryErrorModuleId = unit.ModuleId };
                 if (_globalSymbols != null)
                     binder.AddGlobalSymbols(_globalSymbols);
 

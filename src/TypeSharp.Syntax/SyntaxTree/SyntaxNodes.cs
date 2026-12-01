@@ -145,8 +145,11 @@ public sealed class SyntaxToken
 }
 
 // Source file root
+internal readonly record struct ParsedTopLevelExport(SourceLocation Keyword, SyntaxNode? Declaration);
+
 public sealed class SourceFileSyntax : SyntaxNode
 {
+    internal IReadOnlyList<ParsedTopLevelExport> ParsedTopLevelExports { get; init; } = [];
     public string FileName { get; }
     public List<SyntaxNode> Members { get; }
 
@@ -225,6 +228,8 @@ public sealed class UnaryExpressionSyntax : ExpressionSyntax
 
 public class CallExpressionSyntax : ExpressionSyntax
 {
+    internal bool HasPlainSuperCall { get; init; }
+    internal bool WasParenthesized { get; set; }
     public ExpressionSyntax Callee { get; }
     public List<TypeSyntax> TypeArguments { get; }
     public List<ExpressionSyntax> Arguments { get; }
@@ -350,6 +355,7 @@ public sealed class AssignmentExpressionSyntax : ExpressionSyntax
 
 public sealed class NewExpressionSyntax : ExpressionSyntax
 {
+    internal bool HasPlainNamedAllocation { get; init; }
     public TypeSyntax Type { get; }
     public List<ExpressionSyntax> Arguments { get; }
 
@@ -375,6 +381,7 @@ public sealed class ThisExpressionSyntax : ExpressionSyntax
 
 public sealed class SuperExpressionSyntax : ExpressionSyntax
 {
+    internal bool WasParenthesized { get; set; }
     public SuperExpressionSyntax(SourceRange range) : base(SyntaxNodeType.SuperExpression, range) { }
     public override IEnumerable<SyntaxNode> GetChildren() => Enumerable.Empty<SyntaxNode>();
 }
@@ -818,6 +825,7 @@ public sealed class TryStatementSyntax : StatementSyntax
 // Declarations
 public sealed class FunctionDeclarationSyntax : DeclarationSyntax
 {
+    internal bool HasPlainPrimitiveExportHeader { get; init; }
     public string Name { get; }
     public List<ParameterSyntax> Parameters { get; }
     public TypeSyntax? ReturnType { get; }
@@ -849,6 +857,7 @@ public sealed class FunctionDeclarationSyntax : DeclarationSyntax
 
 public sealed class ClassDeclarationSyntax : DeclarationSyntax
 {
+    internal bool HasPlainErrorHeader { get; init; }
     public string Name { get; }
     public List<GenericParameterSyntax> GenericParameters { get; set; } = new();
     public TypeSyntax? BaseType { get; set; }
@@ -1071,6 +1080,7 @@ public sealed class AccessorDeclarationSyntax : SyntaxNode
 
 public sealed class ConstructorDeclarationSyntax : SyntaxNode
 {
+    internal bool HasPlainConstructorHeader { get; init; }
     public List<ParameterSyntax> Parameters { get; }
     public SyntaxNode Body { get; }
     public List<DecoratorSyntax> Decorators { get; } = new();
@@ -1091,6 +1101,7 @@ public sealed class ConstructorDeclarationSyntax : SyntaxNode
 
 public sealed class FieldDeclarationSyntax : SyntaxNode
 {
+    internal bool HasPlainFieldHeader { get; init; }
     public string Name { get; }
     public TypeSyntax TypeAnnotation { get; }
     public ExpressionSyntax? Initializer { get; }
@@ -1186,6 +1197,7 @@ public sealed class EnumMemberSyntax : SyntaxNode
 // Parameters & Types
 public sealed class ParameterSyntax : SyntaxNode
 {
+    internal bool HasPlainPrimitiveParameter { get; init; }
     public string Name { get; }
     public TypeSyntax TypeAnnotation { get; }
     public bool TypeWasInferred { get; }

@@ -8,6 +8,11 @@ namespace TypeSharp.IR;
 
 public sealed partial class IRGenerator
 {
+    private OrdinaryErrorConstruction? _activeErrorConstruction;
+    private readonly Dictionary<OrdinaryErrorConstruction, FunctionIR> _errorConstructors = new();
+    private readonly HashSet<OrdinaryErrorConstruction> _errorInitializers = new();
+    private readonly HashSet<OrdinaryErrorConstruction> _errorAllocations = new();
+
     private FunctionIR? _currentFunction;
     private BasicBlock? _currentBlock;
     private int _tempCounter;
@@ -63,6 +68,9 @@ public sealed partial class IRGenerator
     {
         var module = new ModuleIR(sourceFile.FileName);
         _moduleConstantInitializers.Clear();
+        _errorConstructors.Clear();
+        _errorInitializers.Clear();
+        _errorAllocations.Clear();
         _mathHookClasses = sourceFile.MathHookClasses;
         _mathTargets.Clear();
         _mathAllocations.Clear();
@@ -123,6 +131,7 @@ public sealed partial class IRGenerator
                     op.MathHooks = pair;
         }
 
+        VerifyErrorConstructions(sourceFile, module);
         AttachTaggedProofs(module);
         AttachTypedDotTags(module);
         AttachUint8LengthProofs(module);
@@ -131,6 +140,25 @@ public sealed partial class IRGenerator
             module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
                 new DeclaredClassIR(symbol.Name, _declaredClassConstructors.GetValueOrDefault(symbol))).ToArray();
         return module;
+    }
+
+    private void VerifyErrorConstructions(BoundSourceFile source, ModuleIR module)
+    {
+        if (source.OrdinaryErrorConstructions.Count == 0 && _errorConstructors.Count == 0 &&
+            _errorAllocations.Count == 0)
+            return;
+        var expected = source.OrdinaryErrorConstructions.ToHashSet();
+        if (expected.Count != source.OrdinaryErrorConstructions.Count ||
+            !_errorInitializers.SetEquals(expected) || !_errorConstructors.Keys.ToHashSet().SetEquals(expected) ||
+            !_errorAllocations.IsSubsetOf(expected))
+            throw new InvalidOperationException("Unpaired ordinary Error subclass construction");
+
+        var counts = module.Functions.GroupBy(f => f.Name, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+        foreach (var (pair, constructor) in _errorConstructors)
+            if (constructor.Name != pair.ConstructorName || counts.GetValueOrDefault(pair.ConstructorName) != 1 ||
+                counts.ContainsKey(pair.Owner.Symbol.Name + "::.ctor"))
+                throw new InvalidOperationException("Ordinary Error subclass constructor does not have one private owner");
     }
 
     private void AttachTypedDotTags(ModuleIR module)
@@ -838,9 +866,26 @@ public sealed partial class IRGenerator
             {
                 case BoundConstructorDeclaration ctor:
                 {
-                    var funcIR = GenerateMethodFunction(
-                        cls.Symbol.Name, ".ctor", TsType.Void,
-                        ctor.Symbol.Parameters, ctor.Body, ctor.Receiver, ctor.Symbol.IsAsync);
+                    var pair = ctor.OrdinaryErrorConstruction;
+                    if (pair != cls.OrdinaryErrorConstruction || pair != null &&
+                        (!ReferenceEquals(pair.Owner, cls) || !ReferenceEquals(pair.Constructor, ctor) ||
+                         _declaredClassRows.ContainsKey(cls.Symbol)))
+                        throw new InvalidOperationException("Invalid ordinary Error subclass constructor owner");
+                    FunctionIR funcIR;
+                    var previous = _activeErrorConstruction;
+                    _activeErrorConstruction = pair;
+                    try
+                    {
+                        funcIR = GenerateMethodFunction(
+                            pair?.Key ?? cls.Symbol.Name, ".ctor", TsType.Void,
+                            ctor.Symbol.Parameters, ctor.Body, ctor.Receiver, ctor.Symbol.IsAsync);
+                    }
+                    finally
+                    {
+                        _activeErrorConstruction = previous;
+                    }
+                    if (pair != null)
+                        _errorConstructors.Add(pair, funcIR);
                     module.AddFunction(funcIR);
                     if (_declaredClassRows.ContainsKey(cls.Symbol))
                         _declaredClassConstructors.Add(cls.Symbol, funcIR);
@@ -1100,6 +1145,16 @@ public sealed partial class IRGenerator
 
             case BoundVariableDeclaration varDecl:
                 GenerateVariableDeclaration(varDecl);
+                break;
+
+            case BoundExpressionStatement
+                { Expression: BoundCallExpression { OrdinaryErrorConstruction: { } pair } initializer }:
+                if (!ReferenceEquals(pair, _activeErrorConstruction) ||
+                    !ReferenceEquals(pair.Initializer, initializer) || !_errorInitializers.Add(pair))
+                    throw new InvalidOperationException("Invalid ordinary Error subclass initialization site");
+                EmitLoadThis();
+                GenerateExpression(initializer.Arguments[0]);
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "message"));
                 break;
 
             case BoundExpressionStatement exprStmt:
@@ -2575,6 +2630,8 @@ public sealed partial class IRGenerator
 
     private void GenerateCall(BoundCallExpression call)
     {
+        if (call.OrdinaryErrorConstruction != null)
+            throw new InvalidOperationException("Ordinary Error subclass super must be a direct statement");
         if (call.IsNativeTextEncode)
         {
             GenerateExpression(((BoundMemberAccessExpression)call.Callee).Object);
@@ -3794,6 +3851,18 @@ public sealed partial class IRGenerator
 
     private void GenerateNew(BoundNewExpression newExpr)
     {
+        if (newExpr.OrdinaryErrorConstruction is { } pair)
+        {
+            if (!ReferenceEquals(newExpr.ConstructedType, pair.Owner.Symbol.ClassType) ||
+                newExpr.DeclaredInstanceofAllocation != null)
+                throw new InvalidOperationException("Invalid ordinary Error subclass allocation");
+            _errorAllocations.Add(pair);
+            foreach (var argument in newExpr.Arguments)
+                GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count, pair.Key));
+            return;
+        }
+
         if (newExpr.IsNativeTextEncoder)
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, TextEncoderOperand.Construct));

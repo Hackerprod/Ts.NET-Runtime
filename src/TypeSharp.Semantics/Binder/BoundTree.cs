@@ -5,8 +5,63 @@ using TypeSharp.Syntax.Diagnostics;
 using TypeSharp.Syntax.SyntaxTree;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.IR")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.Hosting")]
 
 namespace TypeSharp.Semantics.Binder;
+
+// A compiler-only declaration/allocation pair, never a public type or wire tag.
+internal sealed class OrdinaryErrorConstruction(string key, BoundClassDeclaration owner,
+    BoundConstructorDeclaration constructor, BoundCallExpression initializer)
+{
+    private const string Prefix = "\u0001TSNET.GC15/";
+    private const string ConstructorSuffix = "::.ctor";
+    internal string Key { get; } = key;
+    internal string ConstructorName => Key + ConstructorSuffix;
+    internal BoundClassDeclaration Owner { get; } = owner;
+    internal BoundConstructorDeclaration Constructor { get; } = constructor;
+    internal BoundCallExpression Initializer { get; } = initializer;
+
+    internal static string? Digest(string? moduleId)
+    {
+        if (string.IsNullOrEmpty(moduleId) || moduleId.Length > 4096)
+            return null;
+        try
+        {
+            var encoding = new System.Text.UTF8Encoding(false, true);
+            if (encoding.GetByteCount(moduleId) > 4096)
+                return null;
+            return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(encoding.GetBytes(moduleId)));
+        }
+        catch (System.Text.EncoderFallbackException)
+        {
+            return null;
+        }
+    }
+
+    internal static string KeyFor(string digest, int ordinal)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(ordinal);
+        return Prefix + digest + "/" + ordinal.ToString("x8", System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    internal static bool IsPrivateConstructor(string name)
+    {
+        if (name.Length != Prefix.Length + 64 + 1 + 8 + ConstructorSuffix.Length ||
+            !name.StartsWith(Prefix, StringComparison.Ordinal) ||
+            name[Prefix.Length + 64] != '/' ||
+            !name.EndsWith(ConstructorSuffix, StringComparison.Ordinal))
+            return false;
+        return IsHex(name.AsSpan(Prefix.Length, 64)) && IsHex(name.AsSpan(Prefix.Length + 65, 8));
+
+        static bool IsHex(ReadOnlySpan<char> value)
+        {
+            foreach (char c in value)
+                if (c is not (>= '0' and <= '9' or >= 'a' and <= 'f'))
+                    return false;
+            return true;
+        }
+    }
+}
 
 internal enum NumberOrigin { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
 
@@ -164,6 +219,7 @@ internal sealed class BoundTaggedReference(BoundNode receiver, BoundNode? index,
 
 public sealed class BoundCallExpression : BoundNode
 {
+    internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
     internal BoundTaggedReference? TaggedReference { get; set; }
     internal bool IsDirectIdentifierCall { get; init; }
     internal bool IsDirectNativeString { get; init; }
@@ -438,6 +494,7 @@ public sealed class BoundConditionalExpression : BoundNode
 
 public sealed class BoundNewExpression : BoundNode
 {
+    internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
     internal bool IsNativeStringBox { get; init; }
     internal bool IsNativeTextEncoder { get; init; }
     internal bool IsProvenBuiltinDate { get; init; }
@@ -880,6 +937,7 @@ public sealed class BoundAccessorDeclaration : BoundNode
 
 public sealed class BoundConstructorDeclaration : BoundNode
 {
+    internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
     public BoundReceiver? Receiver { get; init; }
     public string ClassName { get; }
     public MethodSymbol Symbol { get; }
@@ -928,6 +986,7 @@ internal readonly record struct Uint8BoundSlot(bool Field, bool Barrier, BoundMe
 
 public sealed class BoundClassDeclaration : BoundNode
 {
+    internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
     internal bool IsUint8LengthOrdinaryClass { get; init; }
     internal bool Uint8LengthHasBaseSyntax { get; init; }
     internal TsClassType? Uint8LengthBaseType { get; init; }
@@ -983,6 +1042,7 @@ public sealed class BoundImportDeclaration : BoundNode
 
 public sealed class BoundSourceFile : BoundNode
 {
+    internal IReadOnlyList<OrdinaryErrorConstruction> OrdinaryErrorConstructions { get; init; } = [];
     internal IReadOnlyList<ClassSymbol> InstanceofDeclarations { get; init; } = [];
     internal IReadOnlySet<ClassSymbol> MathHookClasses { get; init; } = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     public string FileName { get; }

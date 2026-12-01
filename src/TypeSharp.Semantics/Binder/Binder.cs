@@ -11,6 +11,333 @@ public sealed class Binder
 {
     private readonly record struct CallParameter(string Name, TsType Type, bool IsOptional, bool IsRest = false);
 
+    // Only Hosting's source compilation can supply its canonical unit identity.
+    internal string? OrdinaryErrorModuleId { get; init; }
+    private sealed class ErrorOwner(ClassDeclarationSyntax source, TsClassType type, int ordinal)
+    {
+        internal readonly ClassDeclarationSyntax Source = source;
+        internal readonly TsClassType Type = type;
+        internal readonly int Ordinal = ordinal;
+        internal TsClassType? Base;
+        internal ConstructorDeclarationSyntax? ConstructorSyntax;
+        internal CallExpressionSyntax? InitializerSyntax;
+        internal BoundConstructorDeclaration? Constructor;
+        internal BoundClassDeclaration? Declaration;
+        internal BoundCallExpression? BoundInitializerSite;
+        internal BoundCallExpression? Initializer;
+    }
+    private readonly Dictionary<NamedTypeSyntax, ErrorOwner> _errorHeaders = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<TsClassType, ErrorOwner> _errorOwners = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ConstructorDeclarationSyntax, ErrorOwner> _errorConstructors = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<CallExpressionSyntax, ErrorOwner> _errorInitializerSites = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<TypeSyntax> _checkedErrorHeritage = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(TsClassType Owner, TypeSyntax Syntax, TsType Base, bool Known)> _errorHeritage = [];
+    private readonly List<(ErrorOwner Owner, NamedTypeSyntax Syntax, BoundNewExpression Allocation, Symbol? Visible)> _errorAllocations = [];
+    private readonly Stack<HashSet<string>> _errorPendingLexical = new();
+    private HashSet<string> _errorModuleBindings = new(StringComparer.Ordinal);
+    private HashSet<string> _errorOwnerConflicts = new(StringComparer.Ordinal);
+    private bool _errorHeritageRelevant;
+    private bool _hasPreparedErrorOwner;
+
+    private void ErrorSubclass(string message, SyntaxNode site) =>
+        _diagnostics.Error($"Error subclass: {message}", site.Range.Start, DiagnosticCode.TS2001);
+
+    private static IEnumerable<SyntaxNode> ErrorSyntaxTree(SyntaxNode root)
+    {
+        yield return root;
+        foreach (var child in root.GetChildren())
+            foreach (var node in ErrorSyntaxTree(child))
+                yield return node;
+    }
+
+    private static IEnumerable<string> ErrorPatternBindings(ExpressionSyntax pattern) => pattern switch
+    {
+        IdentifierExpressionSyntax id => [id.Name],
+        AssignmentExpressionSyntax assignment => ErrorPatternBindings(assignment.Target),
+        SpreadExpressionSyntax spread => ErrorPatternBindings(spread.Expression),
+        ArrayLiteralExpressionSyntax array => array.Elements.SelectMany(ErrorPatternBindings),
+        ObjectLiteralExpressionSyntax obj => obj.Properties.SelectMany(p => ErrorPatternBindings(p.Value)),
+        _ => []
+    };
+
+    private static IEnumerable<string> ErrorDeclaredBindings(SyntaxNode statement) => statement switch
+    {
+        ClassDeclarationSyntax cls => [cls.Name],
+        InterfaceDeclarationSyntax iface => [iface.Name],
+        TypeAliasDeclarationSyntax alias => [alias.Name],
+        EnumDeclarationSyntax en => [en.Name],
+        FunctionDeclarationSyntax function => [function.Name],
+        VariableDeclarationSyntax variable => [variable.Name],
+        VariableDeclarationListSyntax list => list.Declarations.Select(v => v.Name),
+        DestructuringVariableDeclarationSyntax { Pattern: { } pattern } => ErrorPatternBindings(pattern),
+        DestructuringVariableDeclarationSyntax destructuring => destructuring.Elements.Select(e => e.Name),
+        ImportDeclarationSyntax import => import.NamedImports.Select(n => n.Alias ?? n.Name)
+            .Concat(import.DefaultImport is { } defaultName ? [defaultName] : []),
+        LabelledStatementSyntax labelled => ErrorDeclaredBindings(labelled.Statement),
+        _ => []
+    };
+
+    private void SeedErrorOwners(SourceFileSyntax source)
+    {
+        _hasPreparedErrorOwner = false;
+        _errorHeaders.Clear();
+        _errorOwners.Clear();
+        _errorConstructors.Clear();
+        _errorInitializerSites.Clear();
+        _checkedErrorHeritage.Clear();
+        _errorHeritage.Clear();
+        _errorAllocations.Clear();
+        _errorPendingLexical.Clear();
+        _errorModuleBindings.Clear();
+        _errorOwnerConflicts.Clear();
+        var direct = source.Members.OfType<ClassDeclarationSyntax>().ToArray();
+        _errorHeritageRelevant = direct.Any(cls => cls.BaseType is NamedTypeSyntax { Name: "Error" });
+        if (!_errorHeritageRelevant)
+            return;
+        var counts = source.Members.SelectMany(ErrorDeclaredBindings)
+            .GroupBy(name => name, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        _errorModuleBindings = counts.Keys.ToHashSet(StringComparer.Ordinal);
+        var classCounts = ErrorSyntaxTree(source).Select(node => node switch
+            {
+                ClassDeclarationSyntax cls => cls.Name,
+                ClassExpressionSyntax cls => cls.Name,
+                _ => null
+            }).OfType<string>().GroupBy(name => name, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        for (int ordinal = 0; ordinal < direct.Length; ordinal++)
+        {
+            var cls = direct[ordinal];
+            if (cls.BaseType is not NamedTypeSyntax { Name: "Error" } named)
+                continue;
+            if (counts.GetValueOrDefault(cls.Name) != 1 || classCounts.GetValueOrDefault(cls.Name) != 1)
+            {
+                _errorOwnerConflicts.Add(cls.Name);
+                continue;
+            }
+            var owner = new ErrorOwner(cls, _classTypes[cls.Name], ordinal);
+            _errorHeaders.Add(named, owner);
+            _errorOwners.Add(owner.Type, owner);
+        }
+    }
+
+    private static bool IsOrdinaryErrorOwnerName(string name) =>
+        !name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
+        name is not ("Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or
+            "Array" or "ReadonlyArray" or "ArrayBuffer" or "Uint8Array" or "Uint8ClampedArray" or
+            "Map" or "Set" or "Date" or "RegExp" or "Promise" or "Function" or "Generator" or
+            "Boolean" or "BigInt" or "Symbol" or "Math" or "Number" or "String" or "JSON" or
+            "console" or "Console" or "List" or "TextEncoder" or "Record");
+
+    private static bool IsOrdinaryErrorField(FieldDeclarationSyntax f) =>
+        f.HasPlainFieldHeader && !f.IsStatic && !f.IsAbstract && !f.IsPrivateName &&
+        f.Decorators.Count == 0 &&
+        f.Name is not ("constructor" or "message" or "prototype" or "__proto__" or "hasInstance" or
+            "Symbol.hasInstance" or "valueOf" or "toString");
+
+    private static bool HasErrorConstructorReplacement(SyntaxNode node)
+    {
+        if (node is FunctionDeclarationSyntax or LambdaExpressionSyntax or ClassDeclarationSyntax or ClassExpressionSyntax)
+            return false;
+        return node is ReturnStatementSyntax { Value: not null } ||
+            node.GetChildren().Any(HasErrorConstructorReplacement);
+    }
+
+    private bool ErrorLexicalShadow(string name) => _errorPendingLexical.Any(scope => scope.Contains(name));
+
+    private TsType PrepareErrorHeritage(TsClassType ownerType, TypeSyntax syntax, TsType resolved, bool builtinErrorFallback)
+    {
+        if (_errorHeritageRelevant)
+        {
+            var shell = ErrorClassShell(resolved);
+            bool known = builtinErrorFallback || shell != null &&
+                (_classTypes.Values.Any(type => ReferenceEquals(type, shell)) ||
+                 syntax is NamedTypeSyntax named && _symbolTable.Lookup(named.Name) is
+                     ClassSymbol bound && ReferenceEquals(bound.ClassType, shell));
+            _errorHeritage.Add((ownerType, syntax, resolved, known));
+        }
+        if (!builtinErrorFallback || syntax is not NamedTypeSyntax namedError)
+            return resolved;
+
+        if (!_errorHeaders.TryGetValue(namedError, out var owner) || !ReferenceEquals(owner.Type, ownerType))
+        {
+            if (_checkedErrorHeritage.Add(syntax) &&
+                (_errorOwnerConflicts.Contains(ownerType.Name) || !_errorModuleBindings.Contains("Error")))
+                ErrorSubclass("requires a unique direct ordinary class declaration", syntax);
+            return resolved;
+        }
+        if (!_checkedErrorHeritage.Add(syntax))
+            return owner.Base ?? resolved;
+        if (_errorModuleBindings.Contains("Error") || ErrorLexicalShadow("Error") ||
+            _symbolTable.Lookup("Error") != null)
+        {
+            ErrorSubclass("the built-in Error heritage is shadowed", syntax);
+            return resolved;
+        }
+        var source = owner.Source;
+        if (OrdinaryErrorModuleId == null)
+        {
+            ErrorSubclass("requires a canonical Hosting source compilation unit", source);
+            return resolved;
+        }
+        if (!source.HasPlainErrorHeader || source.GenericParameters.Count != 0 || source.IsAbstract ||
+            source.Decorators.Count != 0 || source.ImplementedInterfaces.Count != 0 || IsExported(source) ||
+            !IsOrdinaryErrorOwnerName(source.Name))
+        {
+            ErrorSubclass("requires a nonexported ordinary class with a bare extends Error header", source);
+            return resolved;
+        }
+        var constructors = source.Members.OfType<ConstructorDeclarationSyntax>().ToArray();
+        if (constructors is not [var ctor] ||
+            source.Members.Any(m => m is not ConstructorDeclarationSyntax &&
+                (m is not FieldDeclarationSyntax f || !IsOrdinaryErrorField(f))) ||
+            !ctor.HasPlainConstructorHeader || ctor.Decorators.Count != 0 ||
+            ctor.Parameters.Count > 1 ||
+            ctor.Parameters.Any(p => !p.HasPlainPrimitiveParameter ||
+                p.TypeAnnotation is not PrimitiveTypeSyntax { TypeKeyword.Kind: TokenKind.StringKeyword }))
+        {
+            ErrorSubclass("requires one ordinary explicit constructor and only ordinary instance fields", source);
+            return resolved;
+        }
+        if (ctor.Body is not BlockStatementSyntax { Statements: [var first, ..] } ||
+            first is not ExpressionStatementSyntax
+            {
+                Expression: CallExpressionSyntax
+                {
+                    HasPlainSuperCall: true, WasParenthesized: false, IsNullConditional: false,
+                    Callee: SuperExpressionSyntax { WasParenthesized: false },
+                    Arguments: [var argument]
+                } call
+            } ||
+            argument is not (IdentifierExpressionSyntax or LiteralExpressionSyntax
+                { Token: { Kind: TokenKind.StringLiteral, Value: string, IsTemplateText: false } }) ||
+            ErrorSyntaxTree(ctor.Body).OfType<SuperExpressionSyntax>().Count() != 1 ||
+            HasErrorConstructorReplacement(ctor.Body))
+        {
+            ErrorSubclass("requires first direct super with one ordinary string literal or own string parameter", ctor);
+            return resolved;
+        }
+        var shape = new TsClassType("Error");
+        shape.Fields.Add("message", new TsField("message", TsType.String));
+        owner.Base = shape;
+        _hasPreparedErrorOwner = true;
+        owner.ConstructorSyntax = ctor;
+        owner.InitializerSyntax = call;
+        _errorConstructors.Add(ctor, owner);
+        _errorInitializerSites.Add(call, owner);
+        return shape;
+    }
+
+    private static TsClassType? ErrorClassShell(TsType type) => type switch
+    {
+        TsClassType shell => shell,
+        TsGenericType generic => ErrorClassShell(generic.Definition),
+        _ => null
+    };
+
+    private static TsType? ErrorPrimitive(TypeSyntax? type) => type is PrimitiveTypeSyntax primitive
+        ? primitive.TypeKeyword.Kind switch
+        {
+            TokenKind.StringKeyword => TsType.String,
+            TokenKind.NumberKeyword => TsType.Number,
+            TokenKind.BoolKeyword => TsType.Bool,
+            TokenKind.VoidKeyword => TsType.Void,
+            _ => null
+        } : null;
+
+    private IReadOnlyList<OrdinaryErrorConstruction> FinishErrorOwners(SourceFileSyntax source,
+        Dictionary<FunctionDeclarationSyntax, FunctionSymbol>? directFunctions)
+    {
+        var owners = _errorHeaders.Values.Where(owner => owner.Base != null).ToArray();
+        if (owners.Length == 0)
+            return [];
+        var pairs = new List<OrdinaryErrorConstruction>();
+
+        var digest = OrdinaryErrorConstruction.Digest(OrdinaryErrorModuleId);
+        bool IsPermittedExport(FunctionDeclarationSyntax function) =>
+            IsExported(function) && !IsDefaultExport(function) && function.HasPlainPrimitiveExportHeader &&
+            !function.IsAsync && !function.IsGenerator && !function.IsOverloadSignature &&
+            ErrorPrimitive(function.ReturnType) is { } result &&
+            directFunctions?.GetValueOrDefault(function) is { IsExported: true } bound &&
+            ReferenceEquals(_exports.GetValueOrDefault(function.Name), bound) &&
+            ReferenceEquals(bound.Type, result) && function.Parameters.Count == bound.Parameters.Count &&
+            function.Parameters.Select((p, i) => p.HasPlainPrimitiveParameter &&
+                ReferenceEquals(ErrorPrimitive(p.TypeAnnotation), bound.Parameters[i].Type)).All(valid => valid);
+
+        bool ExportsSupported(SyntaxNode member)
+        {
+            if (member is ExportDeclarationSyntax)
+                return false;
+            if (member is VariableDeclarationSyntax v)
+                return !v.IsExported;
+            if (member is VariableDeclarationListSyntax list)
+                return list.Declarations.All(v => !v.IsExported);
+            if (member is not DeclarationSyntax declaration || !IsExported(declaration))
+                return true;
+            return declaration is FunctionDeclarationSyntax function && IsPermittedExport(function);
+        }
+
+        const string exportDiagnostic = "participating units can export only ordinary named primitive functions";
+        bool invalidExportSite = false;
+        foreach (var site in source.ParsedTopLevelExports)
+        {
+            // The map contains only actual direct members, keyed by exact AST identity.
+            // A consumed prefix without a declaration cannot certify the fallback statement.
+            if (site.Declaration is FunctionDeclarationSyntax function && IsPermittedExport(function))
+                continue;
+            _diagnostics.Error($"Error subclass: {exportDiagnostic}", site.Keyword, DiagnosticCode.TS2001);
+            invalidExportSite = true;
+        }
+        if (!invalidExportSite && !source.Members.All(ExportsSupported))
+            ErrorSubclass(exportDiagnostic, source);
+        foreach (var (derived, syntax, resolved, known) in _errorHeritage)
+        {
+            if (owners.Any(owner => ReferenceEquals(owner.Source.BaseType, syntax)))
+                continue;
+            var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+            bool reachesOwner = false;
+            for (var current = ErrorClassShell(resolved); current != null && seen.Add(current); current = current.BaseType)
+                reachesOwner |= owners.Any(owner => ReferenceEquals(current, owner.Type));
+            if (reachesOwner || !known || owners.Any(owner => ReferenceEquals(owner.Type, derived)))
+                ErrorSubclass("unsupported descendant or unresolved heritage in participating source unit", syntax);
+        }
+
+        foreach (var owner in owners)
+        {
+            if (digest == null || owner.Declaration is not { } declaration ||
+                owner.Constructor is not { } constructor || owner.Initializer is not { } initializer ||
+                constructor.Receiver?.Symbol is not { IsCaptured: false } ||
+                initializer.Arguments[0] is BoundVariableExpression { Symbol: ParameterSymbol { IsCaptured: true } } ||
+                !ReferenceEquals(declaration.Symbol.ClassType, owner.Type) ||
+                !ReferenceEquals(owner.Type.BaseType, owner.Base) ||
+                !ReferenceEquals(_symbolTable.Lookup(owner.Source.Name), declaration.Symbol) ||
+                _mathClasses.Values.Count(c => ReferenceEquals(c.Symbol.ClassType, owner.Type) ||
+                    c.SourceName == owner.Source.Name) != 1)
+            {
+                ErrorSubclass("could not prove one source-local constructor and canonical unit", owner.Source);
+                continue;
+            }
+            var pair = new OrdinaryErrorConstruction(OrdinaryErrorConstruction.KeyFor(digest, owner.Ordinal),
+                declaration, constructor, initializer);
+            declaration.OrdinaryErrorConstruction = constructor.OrdinaryErrorConstruction =
+                initializer.OrdinaryErrorConstruction = pair;
+            pairs.Add(pair);
+        }
+
+        foreach (var (owner, syntax, allocation, visible) in _errorAllocations)
+        {
+            if (owner.Base == null)
+                continue;
+            if (owner.Declaration?.OrdinaryErrorConstruction is { } pair &&
+                ReferenceEquals(allocation.ConstructedType, owner.Type) &&
+                (visible == null || ReferenceEquals(visible, pair.Owner.Symbol)))
+                allocation.OrdinaryErrorConstruction = pair;
+            else
+                ErrorSubclass("allocation does not bind to the exact ordinary local class", syntax);
+        }
+        return pairs;
+    }
+
     private readonly SymbolTable _symbolTable;
     private readonly DiagnosticBag _diagnostics;
     private ClassSymbol? _builtinNumberNamespace;
@@ -739,6 +1066,7 @@ public sealed class Binder
         // Shells first so members/bases can reference types in any order.
         foreach (var member in sourceFile.Members)
             PreDeclareTypeShell(member);
+        SeedErrorOwners(sourceFile);
         foreach (var member in sourceFile.Members)
             PreDeclareTypeMembers(member);
         foreach (var alias in sourceFile.Members.OfType<TypeAliasDeclarationSyntax>())
@@ -754,6 +1082,9 @@ public sealed class Binder
                 DeclareLambdaSignature(varDecl.Name, lambda, varDecl.IsExported);
         }
 
+        var directErrorExportFunctions = _hasPreparedErrorOwner
+            ? new Dictionary<FunctionDeclarationSyntax, FunctionSymbol>(ReferenceEqualityComparer.Instance)
+            : null;
         foreach (var member in sourceFile.Members)
         {
             if (member is ImportDeclarationSyntax or ExportDeclarationSyntax)
@@ -766,11 +1097,15 @@ public sealed class Binder
             _instanceofOwner = null;
             if (member is ClassDeclarationSyntax syntax && bound is BoundClassDeclaration declaration)
                 _instanceofClasses.Add(declaration.Symbol, syntax);
+            if (directErrorExportFunctions != null && member is FunctionDeclarationSyntax functionSyntax &&
+                bound is BoundFunctionDeclaration boundFunction)
+                directErrorExportFunctions.Add(functionSyntax, boundFunction.Symbol);
             if (bound != null)
                 members.Add(bound);
         }
 
         RegisterTopLevelSymbols(sourceFile);
+        var ordinaryErrorConstructions = FinishErrorOwners(sourceFile, directErrorExportFunctions);
         ReportNeverInitializedLocalReads();
         FinalizeUint8LengthDeclarations();
         FinalizeTaggedReferences(members);
@@ -778,6 +1113,7 @@ public sealed class Binder
         return new BoundSourceFile(sourceFile.FileName, members)
         {
             MathHookClasses = mathHooks,
+            OrdinaryErrorConstructions = ordinaryErrorConstructions,
             InstanceofDeclarations = FinalizeDeclaredInstanceof(sourceFile, namedValueExports, mathHooks)
         };
     }
@@ -939,9 +1275,15 @@ public sealed class Binder
     // (base is not a class, or assigning it would create a cycle).
     // On a cycle, emits exactly one diagnostic and does NOT assign:
     // BaseType stays null and the chain terminates.
-    private bool TrySetBaseType(TsClassType classType, TypeSyntax baseTypeSyntax)
+    private bool TrySetBaseType(TsClassType classType, TypeSyntax baseTypeSyntax, bool preserveExisting = false)
     {
-        if (ResolveType(baseTypeSyntax) is not TsClassType baseClass)
+        bool builtinErrorFallback = false;
+        var resolved = baseTypeSyntax is NamedTypeSyntax named
+            ? ResolveNamedType(named, out _, out _, out builtinErrorFallback)
+            : ResolveType(baseTypeSyntax);
+        if (_errorHeritageRelevant || builtinErrorFallback)
+            resolved = PrepareErrorHeritage(classType, baseTypeSyntax, resolved, builtinErrorFallback);
+        if (preserveExisting || resolved is not TsClassType baseClass)
             return false; // Not a class (interface, primitive, generic TsGenericType, ...):
                           // current behavior preserved: not assigned, no diagnostic.
 
@@ -1650,8 +1992,8 @@ public sealed class Binder
             _classTypes[name] = classType;
         }
 
-        if (baseTypeSyntax != null && classType.BaseType == null)
-            TrySetBaseType(classType, baseTypeSyntax);
+        if (baseTypeSyntax != null && (classType.BaseType == null || _hasPreparedErrorOwner))
+            TrySetBaseType(classType, baseTypeSyntax, preserveExisting: classType.BaseType != null);
 
         var sym = new ClassSymbol(name, classType, range)
         {
@@ -1804,6 +2146,9 @@ public sealed class Binder
                 ? concreteGetters[0] : null
         };
         mathCandidate.Declaration = declaration;
+        if (baseTypeSyntax is NamedTypeSyntax errorHeader && _errorHeaders.TryGetValue(errorHeader, out var errorOwner) &&
+            defineSymbol && ReferenceEquals(errorOwner.Type, classType))
+            errorOwner.Declaration = declaration;
         if (decorators != null)
             declaration.Decorators.AddRange(decorators.Select(decorator => BindExpression(decorator.Expression)));
         ValidateAbstractImplementation(classType, range.Start);
@@ -1849,6 +2194,34 @@ public sealed class Binder
                 _currentFunctionReturnType = TsType.Void;
                 _inConstructor = true;
                 var body = BindBodyWithInt64ReturnProvenance(ctor.Body, null, TsType.Void);
+                BoundCallExpression? errorInitializer = null;
+                if (_errorConstructors.TryGetValue(ctor, out var errorOwner) &&
+                    ReferenceEquals(classType, errorOwner.Type))
+                {
+                    if (body is BoundBlockStatement
+                        {
+                            Statements:
+                            [BoundExpressionStatement { Expression: BoundCallExpression
+                             { Callee: BoundSuperExpression { IsLexicalReceiver: false } boundSuper,
+                               Arguments: [var boundArgument] } candidate }, ..]
+                        } &&
+                        ReferenceEquals(candidate, errorOwner.BoundInitializerSite) &&
+                        ReferenceEquals(boundSuper.Receiver, constructorReceiver) &&
+                        ReferenceEquals(boundSuper.BaseClass, errorOwner.Base) &&
+                        ReferenceEquals(candidate.Type, TsType.Void) &&
+                        (errorOwner.InitializerSyntax!.Arguments[0] switch
+                        {
+                            LiteralExpressionSyntax => boundArgument is BoundLiteralExpression { Value: string },
+                            IdentifierExpressionSyntax => ctorSym.Parameters is [var parameter] &&
+                                ReferenceEquals(parameter.Type, TsType.String) &&
+                                boundArgument is BoundVariableExpression reference &&
+                                ReferenceEquals(reference.Symbol, parameter) && ReferenceEquals(reference.Type, TsType.String),
+                            _ => false
+                        }))
+                        errorInitializer = candidate;
+                    else
+                        ErrorSubclass("super argument must be a plain literal or this constructor's exact string parameter", ctor);
+                }
                 _currentFunctionReturnType = prevReturnType;
                 RestoreReceiver(previousReceiver);
                 _functionDepth--;
@@ -1901,7 +2274,13 @@ public sealed class Binder
                     userBlock.Statements.InsertRange(insertAt, instanceInitializerStatements);
                 }
 
-                return new BoundConstructorDeclaration(classType.Name, ctorSym, body!) { Receiver = constructorReceiver };
+                var boundConstructor = new BoundConstructorDeclaration(classType.Name, ctorSym, body!) { Receiver = constructorReceiver };
+                if (errorInitializer != null)
+                {
+                    errorOwner!.Constructor = boundConstructor;
+                    errorOwner.Initializer = errorInitializer;
+                }
+                return boundConstructor;
             }
 
             case FieldDeclarationSyntax field:
@@ -2494,6 +2873,8 @@ public sealed class Binder
         var originalNarrowedTypes = new Dictionary<Symbol, TsType>();
         bool outerLexicalTextEncoder = _pendingLexicalTextEncoder;
         _pendingLexicalTextEncoder |= block.Statements.Any(DeclaresTextEncoderValue);
+        if (_errorHeritageRelevant)
+            _errorPendingLexical.Push(block.Statements.SelectMany(ErrorDeclaredBindings).ToHashSet(StringComparer.Ordinal));
 
         try
         {
@@ -2526,6 +2907,8 @@ public sealed class Binder
             foreach (var (symbol, type) in originalNarrowedTypes)
                 symbol.Type = type;
             _pendingLexicalTextEncoder = outerLexicalTextEncoder;
+            if (_errorHeritageRelevant)
+                _errorPendingLexical.Pop();
             _blockRecordClasses.RemoveAt(_blockRecordClasses.Count - 1);
             _symbolTable.PopScope();
         }
@@ -3061,6 +3444,9 @@ public sealed class Binder
         // clause; creating a scope per case would not match JavaScript.
         var expression = BindExpression(switchStmt.Expression);
         _symbolTable.PushScope();
+        if (_errorHeritageRelevant)
+            _errorPendingLexical.Push(switchStmt.Clauses.SelectMany(c => c.Statements)
+                .SelectMany(ErrorDeclaredBindings).ToHashSet(StringComparer.Ordinal));
         _breakableDepth++;
         try
         {
@@ -3089,6 +3475,8 @@ public sealed class Binder
         finally
         {
             _breakableDepth--;
+            if (_errorHeritageRelevant)
+                _errorPendingLexical.Pop();
             _symbolTable.PopScope();
         }
     }
@@ -4077,6 +4465,9 @@ public sealed class Binder
                 new LocalSymbol(id.Name, TsType.Void, id.Range));
         }
 
+        if (symbol is ClassSymbol cls && _errorOwners.TryGetValue(cls.ClassType, out var errorOwner) && errorOwner.Base != null)
+            ErrorSubclass("class values are not supported; use an exact direct construction", id);
+
         if (symbol is EnumSymbol)
         {
             _diagnostics.Error($"Unsupported enum value access: '{id.Name}' has no runtime enum object", id.Range.Start);
@@ -4495,7 +4886,7 @@ public sealed class Binder
         var boundReturnType = TsType.Substitute(returnType, genericArguments);
         if (call.IsNullConditional && boundReturnType is not TsNullableType)
             boundReturnType = new TsNullableType(boundReturnType);
-        return new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
+        var boundCall = new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
         {
             IsTagged = tagged,
             TaggedReference = reference,
@@ -4529,6 +4920,10 @@ public sealed class Binder
                 && (method.RuntimeName ?? method.Name) == "from"
                 && boundArgs.Any(arg => arg is BoundSpreadExpression)
         };
+        if (_errorInitializerSites.TryGetValue(call, out var errorOwner) &&
+            _diagnostics.All.Count == firstCallDiagnostic)
+            errorOwner.BoundInitializerSite = boundCall;
+        return boundCall;
     }
 
     private static bool TrySelectOverload(
@@ -5866,6 +6261,18 @@ public sealed class Binder
                 newExpr.Type is NamedTypeSyntax { Name: "Date", TypeArguments.Count: 0 } &&
                 _builtinDateClass != null && ReferenceEquals(_symbolTable.Lookup("Date"), _builtinDateClass)
         };
+        if (ErrorClassShell(type) is { } ownerType && _errorOwners.TryGetValue(ownerType, out var owner) &&
+            owner.Base != null)
+        {
+            if (ordinaryClassBranch && newExpr.HasPlainNamedAllocation &&
+                newExpr.Type is NamedTypeSyntax { TypeArguments.Count: 0 } exact &&
+                exact.Name == owner.Source.Name && !ErrorLexicalShadow(exact.Name) &&
+                !result.IsNativeStringBox && !result.IsProvenBuiltinDate &&
+                args.All(arg => arg is not BoundSpreadExpression))
+                _errorAllocations.Add((owner, exact, result, _symbolTable.Lookup(exact.Name)));
+            else
+                ErrorSubclass("only exact direct ordinary construction of the local class is supported", newExpr);
+        }
         if (ordinaryClassBranch && type is TsClassType localType && newExpr.Type is NamedTypeSyntax nominal &&
             IsUint8LengthLocalClass(nominal, localType))
             _uint8LengthAllocations.Add((result, localType));
@@ -7448,10 +7855,15 @@ public sealed class Binder
 
     private TsType ResolveNamedType(NamedTypeSyntax named) => ResolveNamedType(named, out _, out _);
 
-    private TsType ResolveNamedType(NamedTypeSyntax named, out bool intrinsicArray, out bool ordinaryClassBranch)
+    private TsType ResolveNamedType(NamedTypeSyntax named, out bool intrinsicArray, out bool ordinaryClassBranch) =>
+        ResolveNamedType(named, out intrinsicArray, out ordinaryClassBranch, out _);
+
+    private TsType ResolveNamedType(NamedTypeSyntax named, out bool intrinsicArray, out bool ordinaryClassBranch,
+        out bool builtinErrorFallback)
     {
         intrinsicArray = false;
         ordinaryClassBranch = false;
+        builtinErrorFallback = false;
         if (named.Name == "null")
             return TsType.Null;
         if (named.Name == "undefined")
@@ -7578,7 +7990,10 @@ public sealed class Binder
             return TsStringBoxType.Instance;
 
         if (named.Name == "Error")
+        {
+            builtinErrorFallback = true;
             return new TsClassType("Error");
+        }
 
         return new TsClassType(named.Name);
     }
