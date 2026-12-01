@@ -21,7 +21,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 13 | GC-13 | **Cerrado en este alcance:** `Record<string, number>` | Asignaciones completas validadas y lectura tipada por punto o clave literal; los valores incompatibles se rechazan. No admite mutar campos ni generaliza a otros `Record<K, V>`. |
 | 14 | GC-14 | **Cerrado en este alcance:** `instanceof` para clases locales simples | Comprueba identidad real: `true` para la clase propia y `false` para otra de igual forma. Se admiten construcciones directas y constantes locales con inicialización comprobada; no herencia ni constructores dinámicos. Solo el bytecode con esta operación requiere v18. |
 | 15 | GC-15 | **Cerrado en este alcance:** `class extends Error` | Subclase local simple con constructor explícito y `super("mensaje")` o un parámetro `string`; `.message` tipado y `throw/catch` preservan el mismo objeto. No se exporta la clase ni se cubren subclases indirectas o nuevas capacidades de `Error`. |
-| 16 | GC-16 | API global de `Promise` | `Promise.resolve()` funciona con `await`. Una flecha `async` con tipo `Promise<number>` ya compila y entrega el resultado mediante `InvokeAsync`; no es el mismo pendiente. |
+| 16 | GC-16 | **Cerrado en este alcance:** `await Promise.resolve(...)` | Llamada directa bajo `await`, con cero o un argumento: primitivos y objetos literales ordinarios sin propiedad propia `then`. Las flechas `async` tipadas conservan su comportamiento. No incluye el constructor, asimilación de thenables ni la API completa de `Promise`. |
 
 ## Integración y estado comprobado
 
@@ -49,3 +49,4 @@ Un explorador identifica y reproduce el punto del ciclo. A prepara el plan, B lo
 | GC-13 | GC-13 | [`dead9660`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/dead9660ee60f37658a75347c52a873a535790f8) · Instanciación `Record<string, number>` como tipo, con asignación comprobada y lecturas tipadas (3.888 pruebas) |
 | GC-14 | GC-14 | [`df2f7f4d`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/df2f7f4d494e3118eaed7f9ea0d14eff6ac4a198) · Identidad de clase en `instanceof`; bytecode anterior preservado y v18 solo para la función nueva (3.894 pruebas) |
 | GC-15 | GC-15 | [`dadec9ec`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/dadec9ec09d26632fc10711ba87084aed8dee942) · Error derivado local con mensaje tipado y captura del mismo objeto; lectores anteriores verificados sin añadir formato nuevo (3.901 pruebas) |
+| GC-16 | GC-16 | [`f2103d23`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/f2103d235f44a1c603cdc54d73cf2a6236fc00ae) · `Promise.resolve` directo con `await`; el lector anterior abre el bytecode, pero la llamada nueva requiere el motor actualizado (3.908 pruebas) |
