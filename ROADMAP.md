@@ -14,7 +14,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 6 | GC-06 | **Cerrado:** Parámetros opcionales con tipo explícito en flechas | `(x?: number) => x ?? 5` admite llamadas con y sin argumento y conserva las reglas de tipos de las flechas. |
 | 7 | GC-07 | **Cerrado:** `JSON.parse` para texto JSON ordinario | Parsear objetos, arrays y valores simples; distinguir JSON inválido y preservar `JSON.stringify`. |
 | 8 | GC-08 | **Cerrado:** `Object.keys` para valores ordinarios admitidos | Enumerar las claves propias enumerables de los casos admitidos, con orden comprobado contra Node; no confundir con propiedades heredadas. |
-| 9 | GC-09 | `TextEncoder.encode` | Producir `Uint8Array` con los bytes UTF-8 esperados para casos ASCII y no ASCII. |
+| 9 | GC-09 | **Cerrado:** `TextEncoder.encode` para cadenas ordinarias | Producir `Uint8Array` con los bytes UTF-8 esperados para casos ASCII y no ASCII. |
 | 10 | GC-10 | Superficie de expresión regular | Añadir y verificar `RegExp.exec` con coincidencia, grupos y ausencia de coincidencia; preservar `.test`. Documentar los métodos que sigan fuera. |
 | 11 | GC-11 | Métodos de `Date` aún faltantes | Inventariar primero la superficie que usa el GC; verificar el grupo de métodos que falta, empezando por `setDate`. Conservar los métodos ya probados, como `getFullYear`, `getDate`, `Date.UTC` y `setUTCDate`. |
 | 12 | GC-12 | Acceso a miembros de `enum` | Un enum numérico básico compila y devuelve el valor de un miembro con inicialización implícita; documentar el alcance de otros enums. |
@@ -42,3 +42,4 @@ Un explorador identifica y reproduce el punto del ciclo. A prepara el plan, B lo
 | GC-06 | GC-06 | [`44981ca5`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/44981ca5d143d5892b273119ada15921920f9b18) · Sintaxis `?:` con tipo anotado en flechas; reglas de llamada preservadas (3.845 pruebas) |
 | GC-07 | GC-07 | [`da56a24a`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/da56a24a2c5ba58e553a212aac0ee6c0426bda94) · Objetos, arrays y valores simples; `SyntaxError` en JSON inválido; `JSON.stringify` preservado (3.849 pruebas) |
 | GC-08 | GC-08 | [`cdd6cc88`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/cdd6cc88d5de524e5e68bd2646443e61a62581ad) · Claves propias enumerables en el orden validado; límites previos de la VM preservados (3.853 pruebas) |
+| GC-09 | GC-09 | [`a5892807`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/a5892807d956f94432cda7daec9c8ceface9a67f) · UTF-8 sin BOM en `Uint8Array` nativo; cadena explícita u omitida (3.861 pruebas) |
