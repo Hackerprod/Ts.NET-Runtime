@@ -51,17 +51,17 @@ public static class StandardLibraryManifest
             ["Date_GetTime_ReturnsUnixMilliseconds", "Date_SupportsUtcTimestampIsoAndInvalidSemantics", "GetUtcFullYear_ReturnsNativeUtcYearAndInvalidNaN", "GetUtcMonth_ReturnsZeroBasedUtcMonth", "GetUtcDate_ReturnsOneBasedUtcDayAndInvalidNaN", "GetUtcDay_ReturnsZeroBasedUtcWeekdayAndInvalidNaN", "GetUtcHours_ReturnsHourOfStoredUtcInstant", "GetUtcMinutes_ReturnsMinuteOfStoredUtcInstant", "GetUtcSeconds_ReturnsSecondOfStoredUtcInstant", "GetUtcMilliseconds_ReturnsMillisecondOfStoredUtcInstant", "DateMutators_MatchRepresentedScriptSemantics", "DateMutators_ColdWarmAndReloadKeepReceiverAndLiveSlot", "DateMutators_LoadHistoricalProducersWithoutGuessingOrigin", "DateStatics_MatchSupportedSource", "DateStatics_LinkRoundTripAndSampleSavedClock", "DateStatics_PreserveLexicalScopes", "DateLocalReaders_KeepSelectedReceiverIdentityMaskingAndLiveSlot", "DateLocalReaders_MixedImagesKeepManagedCompetitionInBothSiteOrders", "DateLocalReaders_ReadGenuineHistoricalSlotWithoutMakingItMutable"]),
         new(
             "ArrayStringMathNumberUint8ArrayRegExp",
-            "Existing declared methods, plus literal-backed RegExp.test and lastIndex",
+            "Existing declared methods, plus literal-backed RegExp metadata, test, lastIndex and ordinary exec",
             StandardCapabilityStatus.Partial,
-            "The runtime exposes the existing declared members for these types. RegExp literals support test and a per-value lastIndex; global and sticky tests advance or reset it. Host Regex and Test remain stateless.",
-            "This is not a full lib.es2020 implementation. RegExp construction, exec, metadata properties and full Unicode flag semantics are not supported.",
+            "The runtime exposes the existing declared members for these types. RegExp literals support metadata, test, and ordinary exec with unnamed positional and optional captures. Global and sticky operations share a per-value lastIndex. Exec accepts string or undefined input and scalar cursor conversion. Host Regex and Test remain stateless.",
+            "This is not a full lib.es2020 implementation. RegExp construction, named exec captures, general RegExp reflection and full Unicode flag semantics are not supported.",
             ["Existing conformance tests", "RegExpNativeSurfaceTests"]),
         new(
             "ObjectJsonErrorPromiseProxyReflectWeakIntl",
             "Not declared as a supported standard surface",
             StandardCapabilityStatus.Unsupported,
             "These APIs must not be treated as generally available until semantics, limits and tests are designed.",
-            "Promise microtasks, JSON host-object isolation, RegExp beyond its literal test surface, Proxy/Reflect/Weak collections and Intl remain outside the supported template.",
+            "Promise microtasks, JSON host-object isolation, RegExp beyond supported literal operations, Proxy/Reflect/Weak collections and Intl remain outside the supported template.",
             [])
     ];
 

@@ -3046,8 +3046,33 @@ public sealed partial class IRGenerator
     private static bool IsStructuralRegexTest(BoundMemberAccessExpression access) =>
         access.Member is MethodSymbol { Name: "test", DeclaringClassName: null } && IsRegexInterface(access.Object.Type);
 
+    private static bool IsStructuralRegexExec(TsType type)
+    {
+        if (!IsRegexInterface(type) || type is not TsInterfaceType shape ||
+            !shape.Methods.TryGetValue("exec", out var exec) || exec.IsStatic ||
+            exec.Parameters.Count != 1 || exec.Parameters[0].IsRest ||
+            exec.Parameters[0].Type is not TsNullableType { ElementType: TsPrimitiveType { Name: "string" } } ||
+            exec.ReturnType is not TsUnionType result || result.Types.Count != 2 ||
+            !result.Types.Any(t => t is TsNullType))
+            return false;
+        if (result.Types.First(t => t is not TsNullType) is not
+            TsInterfaceType { Name: "RegExpExecArray", IsStructural: true } array)
+            return false;
+        return HasReadonly("length", TsType.Number) && HasReadonly("index", TsType.Number) &&
+            HasReadonly("input", TsType.String) && HasReadonly("groups", TsType.Undefined);
+
+        bool HasReadonly(string name, TsType expected) => array.Properties.TryGetValue(name, out var slot) &&
+            slot.IsReadonly && slot.Type.Equals(expected);
+    }
+
     private static BoundNode? GetRegexReferenceTarget(BoundCallExpression call, bool hasSpread)
     {
+        if (!hasSpread && !call.IsNullConditional &&
+            call.Callee is BoundIndexExpression { IsMapStorage: false, IsNullConditional: false,
+                Index: BoundLiteralExpression { Value: "exec" } } exec &&
+            (exec.Object.Type is TsAnyType || IsStructuralRegexExec(exec.Object.Type)))
+            return exec.Object;
+
         if (call.Callee is BoundIndexExpression { IsMapStorage: false } index &&
             (index.Object.Type is TsAnyType || IsRegexInterface(index.Object.Type)) &&
             (index.Index is not BoundLiteralExpression literal || literal.Value is "test"))

@@ -29,12 +29,13 @@ public sealed partial class TsArray
         _ordinaryAllocation = _elementCharge = new BufferCharge(owner);
     }
 
-    private TsArray(TsValue[] elements, bool[]? presence, int count, TsHeap owner)
+    private TsArray(TsValue[] elements, bool[]? presence, int count, TsHeap owner, bool ordinaryAllocation = true)
     {
         _elements = elements;
         _presence = presence;
         _count = count;
-        _ordinaryAllocation = _elementCharge = new BufferCharge(owner);
+        _elementCharge = new BufferCharge(owner);
+        if (ordinaryAllocation) _ordinaryAllocation = _elementCharge;
         if (presence != null) _presenceCharge = new BufferCharge(owner);
     }
 
@@ -47,6 +48,10 @@ public sealed partial class TsArray
         heap.AccountRangeArray(bytes);
         return result;
     }
+
+    internal static TsArrayValue CreateOwnedRegexMatch(TsValue[] elements, TsHeap heap,
+        TsValue index, TsStringValue input) =>
+        new(new TsArray(elements, null, elements.Length, heap, ordinaryAllocation: false), index, input);
 
     internal static int CheckRangeLength(long length)
     {

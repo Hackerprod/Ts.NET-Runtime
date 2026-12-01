@@ -15,6 +15,15 @@ interface Number {}
 interface RegExp {
     lastIndex: number;
     test(input?: unknown): boolean;
+    exec(input?: string): RegExpExecArray | null;
+}
+
+interface RegExpExecArray {
+    readonly [n: number]: string | undefined;
+    readonly length: number;
+    readonly index: number;
+    readonly input: string;
+    readonly groups: undefined;
 }
 
 interface ArrayLike<T> {

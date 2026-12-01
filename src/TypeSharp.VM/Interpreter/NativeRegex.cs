@@ -16,6 +16,8 @@ internal static class NativeRegex
     private const string Space = @"\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF";
     private const string Line = @"\r\n\u2028\u2029";
     private static readonly TsFunctionValue TestReference = new(TestName);
+    private static readonly TsFunctionValue ExecReference = new("RegExp::exec");
+    private static readonly TsStringValue UndefinedInput = new("undefined");
 
     internal delegate TsValue InvokeOwnMethod(TsFunctionValue method, TsValue receiver);
 
@@ -44,9 +46,11 @@ internal static class NativeRegex
     }
 
     internal static bool HasProperty(TsRegexValue regex, string name) =>
-        name is LastIndex or "test" || MetadataProperty(regex, name) != Metadata.None;
+        name is LastIndex or "test" || (name == "exec" && RepresentedFlags(regex.Flags)) ||
+        MetadataProperty(regex, name) != Metadata.None;
 
-    internal static bool IsIntrinsicReference(TsValue? value) => ReferenceEquals(value, TestReference);
+    internal static bool IsExecReference(TsValue? value) => ReferenceEquals(value, ExecReference);
+    internal static bool IsIntrinsicReference(TsValue? value) => ReferenceEquals(value, TestReference) || IsExecReference(value);
 
     internal static TsValue ReadProperty(TsRegexValue regex, string name)
     {
@@ -54,6 +58,8 @@ internal static class NativeRegex
             return regex.ScriptLastIndex;
         if (name == "test")
             return TestReference;
+        if (name == "exec" && RepresentedFlags(regex.Flags))
+            return ExecReference;
         return MetadataProperty(regex, name) switch
         {
             // Use the admitted carrier text, not the source file or the CLR matcher.
@@ -115,6 +121,158 @@ internal static class NativeRegex
         if (!sticky && !regex.Flags.Contains('g'))
             return TsValue.FromBool(matcher.IsMatch(input));
         return MatchAtCursor(regex, matcher, input, start, sticky);
+    }
+
+    internal static TsValue Exec(TsValue? receiver, TsValue inputValue, ExecutionContext context)
+    {
+        if (receiver is not TsRegexValue regex || !RepresentedFlags(regex.Flags))
+            throw Error("RegExp.exec requires a native RegExp with supported flags");
+        var subject = inputValue switch
+        {
+            TsStringValue text => text,
+            TsVoid => UndefinedInput,
+            _ => throw Error("RegExp.exec input must be a string or undefined"),
+        };
+
+        long reserved = 0;
+        try
+        {
+            bool sticky = regex.Flags.Contains('y');
+            bool stateful = sticky || regex.Flags.Contains('g');
+            double start = 0;
+            DebitExec(context, 1);
+            if (stateful)
+            {
+                var cursor = regex.ScriptLastIndex;
+                if (!IsPrimitive(cursor))
+                    throw Error("RegExp.exec lastIndex must be a scalar");
+                if (cursor is TsStringValue cursorText)
+                {
+                    // Existing span parsing may scan more than once and use
+                    // bounded radix BigInteger scratch before overflow.
+                    DebitExec(context, checked(4L * cursorText.Value.Length));
+                    Reserve(checked(1024 + 4L * cursorText.Value.Length));
+                }
+                start = ScriptCursor(regex, null);
+                context.CheckCancellation();
+            }
+
+            // This is a conservative allowance, not the CLR's allocation
+            // formula. Account for constant expansion of the existing lowering
+            // and simultaneous builder, parser, compiled representation and group metadata.
+            long patternUnits = regex.Pattern.Length;
+            DebitExec(context, checked(16 + 128 * patternUnits));
+            Reserve(checked(256 + 4096 * patternUnits));
+            var matcher = CreateScriptMatcher(regex);
+            context.CheckCancellation();
+            var numbers = matcher.GetGroupNumbers();
+            context.CheckCancellation();
+            var names = matcher.GetGroupNames();
+            context.CheckCancellation();
+            if (numbers.Length == 0 || names.Length != numbers.Length)
+                throw Error("RegExp.exec only supports unnamed positional captures");
+            for (int i = 0; i < numbers.Length; i++)
+            {
+                DebitExec(context, checked(1L + names[i].Length));
+                if (numbers[i] != i ||
+                    !int.TryParse(names[i], System.Globalization.NumberStyles.None,
+                        System.Globalization.CultureInfo.InvariantCulture, out int number) || number != i)
+                    throw Error("RegExp.exec only supports unnamed positional captures");
+            }
+
+            const long cursorBytes = 32;
+            TsValue Miss()
+            {
+                if (!stateful) return TsValue.Null;
+                Reserve(cursorBytes);
+                var reset = TsValue.FromFloat64(0);
+                context.CheckCancellation();
+                Release(cursorBytes);
+                context.Heap.AccountArrayBuffers(cursorBytes);
+                regex.ScriptLastIndex = reset;
+                return TsValue.Null;
+            }
+            // Admission, including named-capture rejection, precedes even an
+            // oversized g/y reset. Bound the double before narrowing to int.
+            string input = subject.Value;
+            if (start > input.Length) return Miss();
+
+            int count = TsArray.CheckRangeLength(numbers.Length);
+            // Charge before entering CLR; the existing 100 ms Match timeout is
+            // cooperative. VM cancellation cannot interrupt this CLR call.
+            DebitExec(context, checked(1L + input.Length + patternUnits + count));
+            Reserve(checked(256 + 192L * count + 32L * input.Length + 64 * patternUnits));
+            var match = matcher.Match(input, (int)start);
+            context.CheckCancellation();
+            if (!match.Success || (sticky && match.Index != (int)start)) return Miss();
+
+            // Array wrapper, owner, storage header, dense slots and index wrapper.
+            // The retained subject wrapper is aliased, not cloned or charged twice.
+            long retained = checked(192 + 8L * count + (stateful ? cursorBytes : 0));
+            var groups = match.Groups;
+            for (int i = 0; i < count; i++)
+            {
+                var group = groups[i];
+                DebitExec(context, 1);
+                if (group.Success)
+                {
+                    DebitExec(context, group.ValueSpan.Length);
+                    retained = checked(retained + 64 + 2L * group.ValueSpan.Length);
+                }
+            }
+            DebitExec(context, 2L * count);
+            Reserve(retained);
+            var elements = new TsValue[count];
+            for (int i = 0; i < count; i++)
+            {
+                context.CheckCancellation();
+                var group = groups[i];
+                elements[i] = group.Success ? TsValue.FromString(group.ValueSpan.ToString()) : TsValue.Void;
+            }
+            var result = TsArray.CreateOwnedRegexMatch(elements, context.Heap, TsValue.FromInt32(match.Index), subject);
+            var end = stateful ? TsValue.FromFloat64(match.Index + match.Length) : null;
+            context.CheckCancellation();
+            Release(retained);
+            context.Heap.AccountRangeArray(retained);
+            if (end != null) regex.ScriptLastIndex = end;
+            return result;
+        }
+        finally
+        {
+            Release(reserved);
+        }
+
+        void Release(long bytes)
+        {
+            context.PendingNativeStringBytes -= bytes;
+            reserved -= bytes;
+        }
+
+        void Reserve(long extra)
+        {
+            context.CheckCancellation();
+            long live = context.Heap.LogicalBytes;
+            long limit = Math.Min(context.Heap.MaxBytes, context.Limits.MaximumMemoryBytes);
+            long strings = context.PendingNativeStringBytes;
+            long bigInts = context.PendingBigIntBytes;
+            long bytes = context.PendingUint8ArrayBytes;
+            if (live < 0 || strings < 0 || bigInts < 0 || bytes < 0 || extra < 0 || live > limit ||
+                strings > limit - live || bigInts > limit - live - strings ||
+                bytes > limit - live - strings - bigInts || extra > limit - live - strings - bigInts - bytes)
+                throw new InvalidOperationException("Memory limit exceeded while processing RegExp.exec");
+            reserved = checked(reserved + extra);
+            context.PendingNativeStringBytes = checked(strings + extra);
+        }
+    }
+
+    private static void DebitExec(ExecutionContext context, long work)
+    {
+        context.CheckCancellation();
+        long used = context.InstructionCount;
+        long limit = context.Limits.MaximumInstructions;
+        if (used < 0 || work < 0 || used > limit || work > limit - used)
+            throw new InvalidOperationException("Execution limit exceeded while processing RegExp.exec");
+        context.InstructionCount = checked(used + work);
     }
 
     internal static double ScriptCursor(TsRegexValue regex, InvokeOwnMethod? invoke)

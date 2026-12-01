@@ -671,7 +671,8 @@ public sealed partial class Interpreter
                                 ? NativeMap.HasProperty(map, fieldName)
                                 : receiver is TsArrayValue { Value.IsTemplateFrozen: true } array
                                     ? HasTemplateProperty(array.Value, fieldName)
-                                    : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
+                                    : (receiver is TsArrayValue matchArray && matchArray.HasMatchProperty(fieldName))
+                                        || !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
                     frame.Push(new TsBoolValue(hasField));
                     break;
                 }
@@ -2166,6 +2167,13 @@ public sealed partial class Interpreter
                     {
                         frame.Push(NativeRegex.Test(regex, callArgs.Length > 1 ? callArgs[1] : TsValue.Void,
                             RegexOwnCall(module, ctx, frame)));
+                        break;
+                    }
+
+                    if (calleeName == "exec" && callArgs.Length > 0 && callArgs[0] is TsRegexValue execRegex &&
+                        NativeRegex.RepresentedFlags(execRegex.Flags))
+                    {
+                        frame.Push(NativeRegex.Exec(execRegex, callArgs.Length > 1 ? callArgs[1] : TsValue.Void, ctx));
                         break;
                     }
 
@@ -3671,6 +3679,7 @@ public sealed partial class Interpreter
     private static TsValue ReadElementValue(TsValue target, TsValue index) => target switch
     {
         TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, TemplatePropertyKey(index)),
+        TsArrayValue array when index is TsStringValue name && array.ReadMatchProperty(name.Value) is { } property => property,
         TsArrayValue array => array.Value.Get(AsInt32(index)),
         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index),
         TsStringValue text => NativeString.Read(text, index),
@@ -3718,6 +3727,7 @@ public sealed partial class Interpreter
         TsObjectValue { Value.NativeDateTimestamp: not null } date => NativeDate.ReadProperty(date, fieldName),
         TsObjectValue objVal => objVal.Value.GetField(fieldName),
         TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, fieldName),
+        TsArrayValue matchArray when fieldName != "length" && matchArray.ReadMatchProperty(fieldName) is { } property => property,
         TsArrayValue arrVal when fieldName == "length" => TsValue.FromInt32(arrVal.Value.Count),
         TsMapValue mapVal => NativeMap.ReadProperty(mapVal, fieldName),
         TsSetValue setVal => NativeSet.ReadProperty(setVal, fieldName),
@@ -5053,6 +5063,9 @@ public sealed partial class Interpreter
         if (TryGeneratorReference(fnValue, out var generatorMethod))
             return InvokeGeneratorMember(generatorMemberReference ? invocationReceiver : null, generatorMethod, args.Length == 0 ? TsValue.Void : args[0],
                 module, ctx, caller);
+
+        if (NativeRegex.IsExecReference(fnValue))
+            return NativeRegex.Exec(invocationReceiver, args.Length > 0 ? args[0] : TsValue.Void, ctx);
 
         if (NativeRegex.IsIntrinsicReference(fnValue))
             return NativeRegex.TestWithReceiver(invocationReceiver, args, RegexOwnCall(module, ctx, caller));

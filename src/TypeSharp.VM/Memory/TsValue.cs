@@ -137,6 +137,27 @@ public sealed class TsArrayValue : TsValue
     public override TsValueType ValueType => TsValueType.Array;
     public override object? RawValue => Value;
     public TsArrayValue(TsArray value) => Value = value;
+
+    // Only the native matcher can supply the metadata for this array wrapper.
+    internal TsArrayValue(TsArray value, TsValue matchIndex, TsStringValue matchInput) : this(value)
+    {
+        MatchIndex = matchIndex;
+        MatchInput = matchInput;
+    }
+
+    private TsValue? MatchIndex { get; }
+    private TsStringValue? MatchInput { get; }
+
+    internal bool HasMatchProperty(string name) => MatchInput is not null && name is "index" or "input" or "groups" or "length";
+
+    internal TsValue? ReadMatchProperty(string name) => MatchInput is null ? null : name switch
+    {
+        "index" => MatchIndex,
+        "input" => MatchInput,
+        "groups" => Void,
+        "length" => FromInt32(Value.Count),
+        _ => null,
+    };
 }
 
 public sealed class TsUint8ArrayValue : TsValue
