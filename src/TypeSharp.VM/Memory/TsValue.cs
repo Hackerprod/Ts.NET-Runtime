@@ -3,6 +3,7 @@ using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Text.RegularExpressions;
 using TypeSharp.VM.Bytecode;
+using NativeObjectKeys = TypeSharp.VM.Interpreter.NativeObjectKeys;
 
 namespace TypeSharp.VM.Memory;
 
@@ -468,6 +469,39 @@ public sealed class TsObject
 
     public void SetField(string name, TsValue value) =>
         Fields[name] = value;
+
+    internal OrdinaryObjectKeyOrder? OrdinaryObjectKeys { get; private set; }
+
+    internal void AttachOrdinaryObjectKeys(Interpreter.ExecutionContext context) =>
+        OrdinaryObjectKeys = OrdinaryObjectKeyOrder.Create(context);
+
+    internal void DeactivateOrdinaryObjectKeys(Interpreter.ExecutionContext context)
+    {
+        OrdinaryObjectKeyOrder? order = OrdinaryObjectKeys;
+        OrdinaryObjectKeys = null;
+        order?.Release(context);
+    }
+
+    internal void SetField(string name, TsValue value, Interpreter.ExecutionContext context)
+    {
+        if (OrdinaryObjectKeys is { } order && order.IsCurrent(context))
+        {
+            NativeObjectKeys.Debit(context, 1L + name.Length); // additional dictionary hash
+            if (!Fields.ContainsKey(name)) order.Append(name, context);
+        }
+        Fields[name] = value;
+    }
+
+    internal bool RemoveField(string name, Interpreter.ExecutionContext context)
+    {
+        if (OrdinaryObjectKeys is { } order && order.IsCurrent(context))
+        {
+            NativeObjectKeys.Debit(context, 1L + name.Length); // additional dictionary hash
+            if (Fields.ContainsKey(name)) order.Remove(name, context);
+        }
+        return Fields.Remove(name);
+    }
+
 }
 
 public sealed partial class TsArray
@@ -1221,6 +1255,7 @@ public sealed class TsHeap
     internal void AccountStringMetadata(int bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 
     internal void AccountJsonParsePayload(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
+    internal void AccountObjectKeys(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 
     public TsObject AllocateObject(string typeName)
     {

@@ -24,7 +24,7 @@ internal static class NativeJsonParse
         return Parse(args, context);
     }
 
-    internal static TsValue Parse(TsValue[] args, ExecutionContext context)
+    internal static TsValue Parse(TsValue[] args, ExecutionContext context, bool trackObjectKeys = false)
     {
         context.CheckCancellation();
         if (args.Length == 0 || args[0] is not TsStringValue input)
@@ -32,7 +32,7 @@ internal static class NativeJsonParse
         if (input.Value.Length > MaxInputUnits)
             throw Limit();
 
-        using var parser = new Parser(context);
+        using var parser = new Parser(context, trackObjectKeys);
         parser.Reserve(512); // Reader/options, root frame, and bounded reader depth bookkeeping.
         parser.ChargeInput(input.Value.Length);
         int byteCount;
@@ -63,7 +63,7 @@ internal static class NativeJsonParse
     private static TsThrownException Limit() =>
         Builtins.ArrayScriptError("RangeError", "JSON.parse exceeds supported limits");
 
-    private sealed class Parser(ExecutionContext context) : IDisposable
+    private sealed class Parser(ExecutionContext context, bool trackObjectKeys) : IDisposable
     {
         private long _reserved;
         private int[] _arrayCounts = [];
@@ -239,6 +239,7 @@ internal static class NativeJsonParse
                         CheckSpace(128 + 24);
                         TsObject obj = context.Heap.AllocateObject("Object");
                         Retain(24);
+                        if (trackObjectKeys) obj.AttachOrdinaryObjectKeys(context);
                         while (Read(ref reader) && reader.TokenType != JsonTokenType.EndObject)
                         {
                             string key = Decode(ref reader);
@@ -257,7 +258,7 @@ internal static class NativeJsonParse
                                     Retain(192);
                                     context.Heap.AccountJsonParsePayload(keyBytes);
                                 }
-                                obj.SetField(key, value);
+                                obj.SetField(key, value, context);
                             }
                             finally { Release(keyBytes); }
                         }

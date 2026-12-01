@@ -10,9 +10,15 @@ public sealed class BytecodeVerificationException : Exception
 
 public static partial class BytecodeVerifier
 {
-    public static void Verify(BytecodeModule module)
+    public static void Verify(BytecodeModule module) => VerifyCore(module, collectObjectKeys: false);
+
+    internal static bool VerifyAndSelectObjectKeys(BytecodeModule module) =>
+        VerifyCore(module, collectObjectKeys: true);
+
+    private static bool VerifyCore(BytecodeModule module, bool collectObjectKeys)
     {
         ArgumentNullException.ThrowIfNull(module);
+        bool objectKeys = false;
         var names = new HashSet<string>(StringComparer.Ordinal);
         foreach (var function in module.Functions)
         {
@@ -24,7 +30,7 @@ public static partial class BytecodeVerifier
                 Fail(function, "invalid rest parameter index");
             if (function.RestParameterIndex >= 0 && function.RestParameterIndex != function.ParameterCount - 1)
                 Fail(function, "rest parameter must be the last parameter");
-            VerifyFunction(function);
+            VerifyFunctionCore(function, collectObjectKeys, ref objectKeys);
         }
         bool dotOpcodes = module.Functions.Any(f => HasTypedDotOpcode(f.Instructions));
         if (dotOpcodes != (module.TypedDotTags != null))
@@ -41,6 +47,7 @@ public static partial class BytecodeVerifier
                 throw new BytecodeVerificationException("Tagged origins require reference instructions");
             module.TaggedReferences.Verify(module);
         }
+        return objectKeys;
     }
 
     internal static bool IsTypedDotOpcode(byte op) => op is Opcodes.ResolveTypedDotTag or Opcodes.InvokeTypedDotTag;
@@ -214,6 +221,12 @@ public static partial class BytecodeVerifier
 
     public static void VerifyFunction(BytecodeFunction function)
     {
+        bool unused = false;
+        VerifyFunctionCore(function, collectObjectKeys: false, ref unused);
+    }
+
+    private static void VerifyFunctionCore(BytecodeFunction function, bool collectObjectKeys, ref bool objectKeys)
+    {
         ArgumentNullException.ThrowIfNull(function);
         var code = function.Instructions;
         var boundaries = new HashSet<int> { 0 };
@@ -239,6 +252,8 @@ public static partial class BytecodeVerifier
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
                 IsOwnDeleteOpcode(opcode) || opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus;
             ValidateOperands(function, opcode, code, ip, branches);
+            if (collectObjectKeys && !objectKeys && opcode is (Opcodes.Call or Opcodes.LoadFunc))
+                objectKeys = function.StringConstants[ReadInt32(code, ip)] == Interpreter.NativeObjectKeys.Name;
             ip += format.OperandBytes;
             boundaries.Add(ip);
         }

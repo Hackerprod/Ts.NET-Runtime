@@ -21,6 +21,11 @@ public sealed class Binder
     private FunctionSymbol? _builtinBigInt;
     private FunctionSymbol? _builtinStringConversion;
     private ClassSymbol? _builtinDateClass;
+    // Value binding only; the shell has no source-visible method map or type entry.
+    private readonly ClassSymbol _builtinObjectNamespace = new("<object-keys>", new TsClassType("Object"), default);
+    private readonly HashSet<LocalSymbol> _objectNamespaceAliases = new(ReferenceEqualityComparer.Instance);
+    private HashSet<VariableDeclarationSyntax>? _objectAliasesWithNamedExports;
+
     private readonly HashSet<TsMethod> _builtinDateLocalReaders = new(ReferenceEqualityComparer.Instance);
     private readonly HashSet<TsMethod> _builtinDateMutators = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, TsClassType> _classTypes = new();
@@ -464,6 +469,8 @@ public sealed class Binder
         _mathClasses.Clear();
         _taggedReferences.Clear();
         _taggedLocals.Clear();
+        _objectNamespaceAliases.Clear();
+        _objectAliasesWithNamedExports = FindNamedValueExportDeclarations(sourceFile);
         _currentSourceFileName = sourceFile.FileName;
         var members = new List<BoundNode>();
 
@@ -561,6 +568,37 @@ public sealed class Binder
                 eligible.Add(entry.Symbol);
         }
         return eligible;
+    }
+
+    // Hosting can export a top-level local through a separate export list.
+    // Keep the syntax identity so a same-named const in a nested scope is
+    // not confused with that module declaration. External/type-only lists
+    // do not export a local value.
+    private static HashSet<VariableDeclarationSyntax>? FindNamedValueExportDeclarations(SourceFileSyntax file)
+    {
+        HashSet<string>? names = null;
+        foreach (var member in file.Members)
+        {
+            if (member is not ExportDeclarationSyntax
+                { ExportKind: ExportDeclarationKind.Named, ModulePath: null, IsTypeOnly: false } list)
+                continue;
+            foreach (var specifier in list.Specifiers)
+                (names ??= new(StringComparer.Ordinal)).Add(specifier.Name);
+        }
+        if (names == null) return null;
+
+        var result = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+        foreach (var member in file.Members)
+        {
+            if (member is VariableDeclarationSyntax variable && names.Contains(variable.Name))
+                result.Add(variable);
+            else if (member is VariableDeclarationListSyntax declarations)
+            {
+                foreach (var entry in declarations.Declarations)
+                    if (names.Contains(entry.Name)) result.Add(entry);
+            }
+        }
+        return result;
     }
 
     private void RegisterTopLevelSymbols(SourceFileSyntax sourceFile)
@@ -2341,11 +2379,21 @@ public sealed class Binder
         // (`let C = class {...}`) o de una clase declarada (`let K = C`), los
         // accesos a miembro sobre ella son estáticos (AG-D5). El tercer brazo
         // propaga el valor-clase en alias de alias (`let K2 = K`).
-        if (initializer is BoundClassExpression classExpr)
+        if (varDecl.IsConst && !varDecl.IsExported && varDecl.TypeAnnotation == null &&
+            _objectAliasesWithNamedExports?.Contains(varDecl) != true &&
+            varDecl.Initializer is IdentifierExpressionSyntax &&
+            initializer is BoundVariableExpression alias && IsProvenObjectNamespace(alias.Symbol))
+        {
+            _objectNamespaceAliases.Add(symbol);
+            symbol.ClassValue = _builtinObjectNamespace; // IR representation, not proof.
+        }
+        else if (initializer is BoundClassExpression classExpr)
             symbol.ClassValue = classExpr.Declaration.Symbol;
-        else if (initializer is BoundVariableExpression { Symbol: ClassSymbol classSym })
+        else if (initializer is BoundVariableExpression { Symbol: ClassSymbol classSym } &&
+            !ReferenceEquals(classSym, _builtinObjectNamespace))
             symbol.ClassValue = classSym;
-        else if (initializer is BoundVariableExpression { Symbol: LocalSymbol { ClassValue: { } classValue } })
+        else if (initializer is BoundVariableExpression { Symbol: LocalSymbol { ClassValue: { } classValue } } &&
+            !ReferenceEquals(classValue, _builtinObjectNamespace))
             symbol.ClassValue = classValue;
         if (symbol.IsConst && initializer != null &&
             (IsCompileTimeConstant(initializer) || IsModuleConstantExpression(initializer)))
@@ -3675,6 +3723,10 @@ public sealed class Binder
         return new BoundLiteralExpression(value, type) { IsTemplateText = lit.Token.IsTemplateText };
     }
 
+    private bool IsProvenObjectNamespace(Symbol symbol) =>
+        ReferenceEquals(symbol, _builtinObjectNamespace) ||
+        symbol is LocalSymbol local && _objectNamespaceAliases.Contains(local);
+
     private BoundNode BindIdentifier(IdentifierExpressionSyntax id)
     {
         var symbol = _symbolTable.Lookup(id.Name);
@@ -3682,6 +3734,8 @@ public sealed class Binder
         {
             switch (id.Name)
             {
+                case "Object":
+                    return new BoundVariableExpression(_builtinObjectNamespace);
                 case "undefined":
                     return new BoundLiteralExpression(null, TsType.Undefined);
                 case "Infinity":
@@ -4407,6 +4461,16 @@ public sealed class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false)
     {
         var obj = BindExpression(member.Object);
+        if (!member.IsNullConditional && constantUse != NumberConstantUse.Write &&
+            member.MemberName == "keys" && member.Object is IdentifierExpressionSyntax &&
+            obj is BoundVariableExpression objectNamespace && IsProvenObjectNamespace(objectNamespace.Symbol))
+        {
+            // No parameters in the signature: this uses the existing receiverless ABI.
+            var keys = BuiltinMethod("keys", new TsArrayType(TsType.String), "<object-keys>", member.Range);
+            keys.IsStatic = true;
+            return new BoundMemberAccessExpression(obj, keys, false,
+                FunctionTypeOf(keys.Parameters, keys.Type, keys.HasDynamicSignature));
+        }
         if (!member.IsNullConditional && member.Object is IdentifierExpressionSyntax &&
             _builtinDateClass != null && obj is BoundVariableExpression date &&
             ReferenceEquals(date.Symbol, _builtinDateClass))
@@ -4959,9 +5023,11 @@ public sealed class Binder
             // limpia, que es lo correcto.
             if (value is BoundClassExpression assignedClassExpr)
                 assignedLocal.ClassValue = assignedClassExpr.Declaration.Symbol;
-            else if (value is BoundVariableExpression { Symbol: ClassSymbol assignedClassSym })
+            else if (value is BoundVariableExpression { Symbol: ClassSymbol assignedClassSym } &&
+                !ReferenceEquals(assignedClassSym, _builtinObjectNamespace))
                 assignedLocal.ClassValue = assignedClassSym;
-            else if (value is BoundVariableExpression { Symbol: LocalSymbol { ClassValue: { } assignedClassValue } })
+            else if (value is BoundVariableExpression { Symbol: LocalSymbol { ClassValue: { } assignedClassValue } } &&
+                !ReferenceEquals(assignedClassValue, _builtinObjectNamespace))
                 assignedLocal.ClassValue = assignedClassValue;
             else
                 assignedLocal.ClassValue = null;

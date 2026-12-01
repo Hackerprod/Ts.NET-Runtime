@@ -20,10 +20,13 @@ public sealed partial class TsArray
 
     private BufferCharge _elementCharge;
     private BufferCharge _presenceCharge;
+    // Allocation provenance must survive legacy growth clearing BufferCharge.
+    // Subsequent initialization or range mutation must never mint it.
+    private readonly BufferCharge _ordinaryAllocation;
 
     internal TsArray(int capacity, TsHeap owner) : this(capacity)
     {
-        _elementCharge = new BufferCharge(owner);
+        _ordinaryAllocation = _elementCharge = new BufferCharge(owner);
     }
 
     private TsArray(TsValue[] elements, bool[]? presence, int count, TsHeap owner)
@@ -31,8 +34,18 @@ public sealed partial class TsArray
         _elements = elements;
         _presence = presence;
         _count = count;
-        _elementCharge = new BufferCharge(owner);
+        _ordinaryAllocation = _elementCharge = new BufferCharge(owner);
         if (presence != null) _presenceCharge = new BufferCharge(owner);
+    }
+
+    internal bool IsLiveOrdinaryArray(TsHeap heap) =>
+        !IsTemplateFrozen && _ordinaryAllocation.IsCurrent(heap);
+
+    internal static TsArrayValue CreateOwnedObjectKeys(TsValue[] elements, TsHeap heap, long bytes)
+    {
+        var result = new TsArrayValue(new TsArray(elements, null, elements.Length, heap));
+        heap.AccountRangeArray(bytes);
+        return result;
     }
 
     internal static int CheckRangeLength(long length)

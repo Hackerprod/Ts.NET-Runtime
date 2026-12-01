@@ -25,6 +25,11 @@ public sealed class ExecutionContext : IDisposable
     private bool _disposed;
 
     internal object MathIdentity { get; } = new();
+    // Only an active Execute scope publishes a verified, capability-bearing image.
+    // Resume paths may execute a different defining module; they cannot borrow this.
+    internal BytecodeModule? ObjectKeysImage { get; set; }
+    internal bool CanSelectObjectKeys(BytecodeModule module) =>
+        !_disposed && ReferenceEquals(module, ObjectKeysImage);
     internal object TypedDotContextIdentity { get; } = new();
     // Synchronous, nested native String operations in this execution own
     // separate deltas in this one in-flight scratch ledger.
@@ -183,10 +188,11 @@ public sealed partial class Interpreter
 
     public TsValue? Execute(BytecodeModule module, string entryPoint, TsValue[]? args = null, ExecutionContext? context = null)
     {
-        BytecodeVerifier.Verify(module);
+        bool selectsObjectKeys = BytecodeVerifier.VerifyAndSelectObjectKeys(module);
         bool ownsContext = context == null;
         var ctx = context ?? CreateContext();
-
+        var previousKeysImage = ctx.ObjectKeysImage;
+        ctx.ObjectKeysImage = selectsObjectKeys ? module : null;
         try
         {
             if (!module.FunctionIndex.TryGetValue(entryPoint, out int funcIdx))
@@ -217,6 +223,7 @@ public sealed partial class Interpreter
         }
         finally
         {
+            ctx.ObjectKeysImage = previousKeysImage;
             if (ownsContext)
                 ctx.Dispose();
         }
@@ -678,7 +685,7 @@ public sealed partial class Interpreter
                     else if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
                         NativeString.WriteBox(box.Value, fieldName, value);
                     else if (obj is TsObjectValue objVal)
-                        objVal.Value.SetField(fieldName, value);
+                        objVal.Value.SetField(fieldName, value, ctx);
                     // AI: la escritura por punto sobre `null` lanza, como el
                     // camino de índice (`StoreElement`); los demás receptores
                     // no-objeto conservan el no-op silencioso de hoy.
@@ -698,7 +705,10 @@ public sealed partial class Interpreter
                     var source = frame.Pop();
                     var target = frame.Pop();
                     if (target is TsObjectValue targetObject)
+                    {
+                        targetObject.Value.DeactivateOrdinaryObjectKeys(ctx);
                         CopyOwnObjectFields(source, targetObject.Value);
+                    }
                     break;
                 }
 
@@ -1511,7 +1521,7 @@ public sealed partial class Interpreter
                     if (op == Opcodes.DeleteOwnField &&
                         obj is TsObjectValue literal && CanUseOrdinaryIndexReceiver(literal, module, ctx))
                     {
-                        literal.Value.Fields.Remove(fieldName);
+                        literal.Value.RemoveField(fieldName, ctx);
                         frame.Push(new TsBoolValue(true));
                         break;
                     }
@@ -1537,7 +1547,7 @@ public sealed partial class Interpreter
                         break;
                     }
                     if (obj is TsObjectValue objVal)
-                        deleted = objVal.Value.Fields.Remove(fieldName) || objVal.Value.NativeDateTimestamp.HasValue;
+                        deleted = objVal.Value.RemoveField(fieldName, ctx) || objVal.Value.NativeDateTimestamp.HasValue;
                     frame.Push(new TsBoolValue(deleted));
                     break;
                 }
@@ -1555,14 +1565,14 @@ public sealed partial class Interpreter
                         {
                             using var conversion = NativeString.Conversion.Create(ctx,
                                 static (_, _) => false, static (_, _) => throw new InvalidOperationException());
-                            literal.Value.Fields.Remove(conversion.ToText(indexVal));
+                            literal.Value.RemoveField(conversion.ToText(indexVal), ctx);
                             frame.Push(new TsBoolValue(true));
                             break;
                         }
                         if (indexVal is TsObjectValue key && IsOrdinaryIndexLiteral(key, module, ctx))
                         {
                             using var conversion = NewOrdinaryIndexConversion(key, module, ctx, frame);
-                            literal.Value.Fields.Remove(conversion.ToText(key));
+                            literal.Value.RemoveField(conversion.ToText(key), ctx);
                             frame.Push(new TsBoolValue(true));
                             break;
                         }
@@ -2350,6 +2360,8 @@ public sealed partial class Interpreter
                     else
                     {
                         for (int i = 0; i < argCount; i++) frame.Pop();
+                        if (ordinaryLiteral && ctx.CanSelectObjectKeys(module))
+                            obj.AttachOrdinaryObjectKeys(ctx);
                     }
 
                     frame.Push(TsValue.FromObject(obj));
@@ -2437,7 +2449,7 @@ public sealed partial class Interpreter
                         TryOrdinaryIndexPair(target, index, module, ctx, out var receiver, out var key))
                     {
                         using var conversion = NewOrdinaryIndexConversion(key, module, ctx, frame);
-                        receiver.Value.SetField(conversion.ToText(key), value);
+                        receiver.Value.SetField(conversion.ToText(key), value, ctx);
                         break;
                     }
                     if (target is TsArrayValue arrVal)
@@ -2457,7 +2469,7 @@ public sealed partial class Interpreter
                     else if (target is TsObjectValue { Value.NativeStringBacking: not null } box)
                         NativeString.WriteBox(box.Value, StringBoxPropertyKey(index), value);
                     else if (target is TsObjectValue objectTarget)
-                        objectTarget.Value.SetField(ToPropertyKey(index), value);
+                        objectTarget.Value.SetField(ToPropertyKey(index), value, ctx);
                     else if (target is TsNull)
                         throw new InvalidOperationException("Cannot index a null value");
                     break;
@@ -4085,7 +4097,11 @@ public sealed partial class Interpreter
             return InvokeBigInt(NativeBigInt.Root, args, module, context, caller);
 
         if (name == NativeJsonParse.Name)
-            return NativeJsonParse.Parse(args, context);
+            return NativeJsonParse.Parse(args, context, context.CanSelectObjectKeys(module));
+        if (name == NativeObjectKeys.Name)
+            return context.CanSelectObjectKeys(module)
+                ? NativeObjectKeys.Invoke(args, context)
+                : NativeObjectKeys.Standalone(args);
 
         if (name == NativeRegex.TestName)
             return NativeRegex.TestBuiltin(args, RegexOwnCall(module, context, caller));
