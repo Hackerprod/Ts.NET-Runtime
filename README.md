@@ -63,9 +63,9 @@ The developer-facing API is intended to use familiar TypeScript types:
 
 | TypeScript type | Host boundary |
 | --- | --- |
-| `number` | Standard numeric values |
+| `number` | `int`, `long`, `float`, `double`, `decimal` (any width; `long` is exact) |
 | `boolean` | `bool` |
-| `bigint` | 64-bit integer values |
+| `bigint` | `ulong`, `BigInteger` |
 | `string` | `string` |
 | `Uint8Array` | `byte[]` |
 | `Promise<T>` | `Task<T>` / `ValueTask<T>` |

@@ -250,6 +250,18 @@ internal static class OrdinaryPlusIR
     internal const Opcode Add = (Opcode)((int)Opcode.CallTemplateMethod + 5);
 }
 
+
+internal static class DynNumericIR
+{
+    internal const Opcode Binary = (Opcode)((int)Opcode.CallTemplateMethod + 8);
+    internal const Opcode Unary = (Opcode)((int)Opcode.CallTemplateMethod + 9);
+    // Pseudo IR id used by IncrementAddOp for `any` slots; rewritten by AddStep.
+    internal const Opcode StepAdd = (Opcode)((int)Opcode.CallTemplateMethod + 10);
+    internal const Opcode StepSub = (Opcode)((int)Opcode.CallTemplateMethod + 11);
+}
+
+internal enum DynBinaryKind : byte { AddPlus = 0, Sub = 1, Mul = 2, Div = 3, Mod = 4, Lt = 5, Le = 6, Gt = 7, Ge = 8, StepAdd = 9, StepSub = 10 }
+internal enum DynUnaryKind : byte { Neg = 0, CoerceBigInt = 1 }
 internal enum OrdinaryPlusFallback : byte
 {
     Int64 = 0,
@@ -318,6 +330,8 @@ public sealed class Instruction
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         if (IsOrdinaryIn) return "HasOrdinaryIn";
         if (Opcode == OrdinaryPlusIR.Add) return $"AddOrdinaryPlus fallback={(OrdinaryPlusFallback)Operand0}";
+        if (Opcode == DynNumericIR.Binary) return $"DynBinary {(DynBinaryKind)Operand0}";
+        if (Opcode == DynNumericIR.Unary) return $"DynUnary {(DynUnaryKind)Operand0}";
         var operands = Opcode switch
         {
             Opcode.LoadConst_String => $"\"{OperandObject}\"",

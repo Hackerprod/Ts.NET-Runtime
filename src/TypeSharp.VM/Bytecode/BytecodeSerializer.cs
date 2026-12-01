@@ -23,6 +23,7 @@ public static class BytecodeSerializer
     private const int OrdinaryInVersion = 16;
     private const int OrdinaryPlusVersion = 17;
     private const int DeclaredClassVersion = 18;
+    private const int DynNumericVersion = 19;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -43,6 +44,7 @@ public static class BytecodeSerializer
         // or proof layout. Keep that layout version explicit inside the envelope.
         bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
         // Width-identical instructions only; this envelope adds no section.
+        if (BytecodeVerifier.HasDynNumericExtension(module)) writer.Write(DynNumericVersion);
         if (module.DeclaredClasses != null) writer.Write(DeclaredClassVersion);
         if (BytecodeVerifier.HasOrdinaryPlusExtension(module)) writer.Write(OrdinaryPlusVersion);
         if (BytecodeVerifier.HasOrdinaryInExtension(module)) writer.Write(OrdinaryInVersion);
@@ -123,6 +125,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool dynNumeric = version == DynNumericVersion;
+        if (dynNumeric) version = reader.ReadInt32();
         bool declaredClasses = version == DeclaredClassVersion;
         if (declaredClasses) version = reader.ReadInt32();
         bool ordinaryPlus = version == OrdinaryPlusVersion;
@@ -171,6 +175,8 @@ public static class BytecodeSerializer
         if (typedDot) module.TypedDotTags = ReadTypedDotSection(reader);
         if (declaredClasses) module.SetDeclaredClasses(ReadDeclaredClasses(reader));
         BytecodeVerifier.Verify(module);
+        if (dynNumeric != BytecodeVerifier.HasDynNumericExtension(module))
+            throw new BytecodeVerificationException("Dynamic numeric instructions require bytecode version 19");
         if (ordinaryPlus != BytecodeVerifier.HasOrdinaryPlusExtension(module))
             throw new BytecodeVerificationException("Ordinary plus instructions require bytecode version 17");
         if (ordinaryIn != BytecodeVerifier.HasOrdinaryInExtension(module))

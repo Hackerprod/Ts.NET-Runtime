@@ -237,7 +237,7 @@ public sealed class NativeOwnKeysTests
                 Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(wire.AsSpan(4)));
             if (id == "wire-v2-i32-r4")
             {
-                Gc01Wire.AssertMarkers(wire, 17, version);
+                Gc01Wire.AssertMarkers(wire, 19, 17, version);
                 Gc01Wire.AssertPlus(raw, 1, "main");
                 var stock = Gc01Wire.ReadStock(id, File.ReadAllBytes(path), version);
                 var vm = new TypeSharp.VM.Interpreter.Interpreter();

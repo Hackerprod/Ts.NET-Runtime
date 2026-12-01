@@ -274,6 +274,8 @@ internal static class NativeJsonParse
                 }
                 case JsonTokenType.Number:
                     Retain(24);
+                    if (reader.TryGetInt64(out var exact) && (exact > 9007199254740992L || exact < -9007199254740992L))
+                        return TsValue.FromInt64(exact);
                     return TsValue.FromFloat64(reader.GetDouble());
                 case JsonTokenType.True:
                 case JsonTokenType.False:

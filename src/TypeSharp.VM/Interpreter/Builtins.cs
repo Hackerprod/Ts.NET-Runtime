@@ -165,14 +165,14 @@ public static class Builtins
             // ── Number ──
             ["Number::isInteger"] = args => Bool(NumberSlot(args) switch
             {
-                TsInt32Value => true,
+                TsInt32Value or TsInt64Value => true,
                 TsFloat32Value f => float.IsFinite(f.Value) && f.Value == MathF.Truncate(f.Value),
                 TsFloat64Value d => double.IsFinite(d.Value) && d.Value == Math.Truncate(d.Value),
                 _ => false
             }),
             ["Number::isFinite"] = args => Bool(NumberSlot(args) switch
             {
-                TsInt32Value or TsDecimalValue => true,
+                TsInt32Value or TsInt64Value or TsDecimalValue => true,
                 TsFloat64Value d => double.IsFinite(d.Value),
                 TsFloat32Value f => float.IsFinite(f.Value),
                 _ => false
@@ -191,6 +191,7 @@ public static class Builtins
                 return Bool(NumberSlot(args) switch
                 {
                     TsInt32Value => true,
+                    TsInt64Value l => l.Value >= -9007199254740991L && l.Value <= 9007199254740991L,
                     TsFloat32Value f => IsSafeBinary64((double)f.Value),
                     TsFloat64Value d => IsSafeBinary64(d.Value),
                     TsDecimalValue m => m.Value >= -9007199254740991m && m.Value <= 9007199254740991m

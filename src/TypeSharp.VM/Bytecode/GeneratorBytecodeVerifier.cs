@@ -276,10 +276,10 @@ public static partial class BytecodeVerifier
             Opcodes.ConvI64U64 or Opcodes.ConvU64F64 or Opcodes.ConvU64I32 or Opcodes.ConvU64I64 or
             Opcodes.DeleteField or Opcodes.DeleteOwnField or Opcodes.EnumerateKeys or Opcodes.HasFieldLiteral or Opcodes.IterableValues or
             Opcodes.LoadField or Opcodes.CheckTemplateReceiver or Opcodes.NegDecimal or Opcodes.NegF32 or Opcodes.NegF64 or
-            Opcodes.NegI32 or Opcodes.NegI64 or Opcodes.NewGenerator or Opcodes.NotBool or
+            Opcodes.NegI32 or Opcodes.NegI64 or Opcodes.DynUnary or Opcodes.NewGenerator or Opcodes.NotBool or
             Opcodes.NotI32 or Opcodes.NotI64 or Opcodes.NotU64 or Opcodes.TypeOf => (1, 0),
             Opcodes.AddDecimal or Opcodes.AddF32 or Opcodes.AddF64 or Opcodes.AddI32 or
-            Opcodes.AddI64 or Opcodes.AddOrdinaryPlus or Opcodes.AddU64 or Opcodes.AndBool or Opcodes.AndI32 or
+            Opcodes.AddI64 or Opcodes.AddOrdinaryPlus or Opcodes.DynBinary or Opcodes.AddU64 or Opcodes.AndBool or Opcodes.AndI32 or
             Opcodes.AndI64 or Opcodes.AndU64 or Opcodes.CallDynamicArray or Opcodes.CmpEqAny or
             Opcodes.CmpEqDecimal or Opcodes.CmpEqF32 or Opcodes.CmpEqF64 or Opcodes.CmpEqI32 or
             Opcodes.CmpEqI64 or Opcodes.CmpEqU64 or Opcodes.CmpGeDecimal or Opcodes.CmpGeF32 or

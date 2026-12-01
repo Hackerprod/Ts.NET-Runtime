@@ -2128,6 +2128,7 @@ public sealed class Binder
                 _diagnostics.Error(
                     $"Type mismatch: cannot assign {boundInitializer.Type} to {fieldType}",
                     field.Range.Start);
+            boundInitializer = CoerceForBigInt(boundInitializer, fieldType);
             boundInitializers[field.Name] = boundInitializer;
             if (!field.IsStatic)
             {
@@ -3196,6 +3197,7 @@ public sealed class Binder
         if (symbol.IsExported)
             _exports[varDecl.ExportName ?? symbol.Name] = symbol;
 
+        if (initializer != null && symbol.Type == TsType.BigInt && varDecl.TypeAnnotation != null) initializer = CoerceForBigInt(initializer, TsType.BigInt);
         var bound = new BoundVariableDeclaration(symbol, initializer)
         {
             IsLet = varDecl.IsLet
@@ -3261,6 +3263,15 @@ public sealed class Binder
         finally { _currentFunctionHasExplicitInt64Return = previous; }
     }
 
+    // GC-04 D4: a value of static type any/int32/int64 entering a bigint slot becomes a BigInt at runtime.
+    private static BoundNode CoerceForBigInt(BoundNode? value, TsType target)
+    {
+        if (value is null || target != TsType.BigInt) return value!;
+        return value.Type is TsAnyType || value.Type == TsType.Int32 || value.Type == TsType.Int64
+            ? new BoundCastExpression(value, target) { CoercesToBigInt = true }
+            : value;
+    }
+
     private BoundReturnStatement BindReturn(ReturnStatementSyntax ret)
     {
         var expectedReturnType = _currentFunctionReturnType is { } functionReturnType && functionReturnType != TsType.Void
@@ -3294,6 +3305,7 @@ public sealed class Binder
                 ret.Range.Start, DiagnosticCode.TS2011);
         }
 
+        if (value != null && expectedReturnType == TsType.BigInt) value = CoerceForBigInt(value, TsType.BigInt);
         return new BoundReturnStatement(value)
         {
             HasExplicitInt64Return = _currentFunctionHasExplicitInt64Return && expectedReturnType == TsType.Int64
@@ -5998,6 +6010,7 @@ public sealed class Binder
                 assignedLocal.ClassValue = null;
         }
 
+        if (compoundOp == null) value = CoerceForBigInt(value, target.Type);
         return new BoundAssignmentExpression(target, value)
         {
             IsSourceSimpleIndexWrite = assign.OperatorToken.Kind == TokenKind.Equals &&
@@ -6548,7 +6561,7 @@ public sealed class Binder
                         $"Property '{prop.Key}': cannot assign '{value.Type}' to '{expectedPropertyType}'",
                         prop.Range.Start);
                 }
-                properties.Add(new BoundObjectPropertyNode(prop.Key, value, expectedPropertyType));
+                properties.Add(new BoundObjectPropertyNode(prop.Key, CoerceForBigInt(value, expectedPropertyType), expectedPropertyType));
             }
 
             foreach (var required in ifaceType.Properties.Values)
@@ -7106,7 +7119,7 @@ public sealed class Binder
                 && arrLit.Elements[i] is ArrayLiteralExpressionSyntax nested)
                 elements.Add(BindArrayLiteral(nested, legacyTuple, constContext: false, legacyWholeTupleContext: true));
             else if (expectedElementType != null)
-                elements.Add(BindExpressionWithExpectedType(arrLit.Elements[i], expectedElementType));
+                elements.Add(CoerceForBigInt(BindExpressionWithExpectedType(arrLit.Elements[i], expectedElementType), expectedElementType));
             else if (constContext)
                 elements.Add(BindExpressionForConstInference(arrLit.Elements[i]));
             else

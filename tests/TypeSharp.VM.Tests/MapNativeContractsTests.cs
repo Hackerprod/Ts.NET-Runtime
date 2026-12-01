@@ -49,7 +49,8 @@ public sealed class MapNativeContractsTests
         map.Set(bigint, TsValue.FromString("bigint"));
         Assert.Equal(3, map.Count);
         Assert.Same(signed, map.GetEntryAt(0).Key);
-        Text("updated", map.Get(exactDouble));
+        Text("first", map.Get(exactDouble));
+        Text("bigint", map.Get(unsigned));
         Text("neighbor", map.Get(neighbor));
         Text("bigint", map.Get(bigint));
         var set = new TsSet();

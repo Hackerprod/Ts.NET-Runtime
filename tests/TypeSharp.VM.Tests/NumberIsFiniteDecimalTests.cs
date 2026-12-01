@@ -80,7 +80,7 @@ public sealed class NumberIsFiniteDecimalTests(ITestOutputHelper output)
             ("float64-nan", TsValue.FromFloat64(double.NaN), typeof(TsFloat64Value), TsValueType.Float64, false),
             ("float32-infinity", TsValue.FromFloat32(float.PositiveInfinity), typeof(TsFloat32Value), TsValueType.Float32, false),
             ("numeric-string", TsValue.FromString("12.50"), typeof(TsStringValue), TsValueType.String, false),
-            ("int64", TsValue.FromInt64(12L), typeof(TsInt64Value), TsValueType.Int64, false),
+            ("int64", TsValue.FromInt64(12L), typeof(TsInt64Value), TsValueType.Int64, true),
             ("decimal-fraction", TsValue.FromDecimal(12.50m), typeof(TsDecimalValue), TsValueType.Decimal, true)
         ];
         foreach (var row in rows)

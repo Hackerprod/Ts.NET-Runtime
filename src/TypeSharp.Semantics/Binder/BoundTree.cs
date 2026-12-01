@@ -397,6 +397,7 @@ public sealed class BoundDeleteNonReferenceExpression : BoundNode
 // `expr as T` — pure static retype; no runtime conversion is emitted.
 public sealed class BoundCastExpression : BoundNode
 {
+    public bool CoercesToBigInt { get; init; }
     public BoundNode Operand { get; }
 
     public BoundCastExpression(BoundNode operand, TsType type)

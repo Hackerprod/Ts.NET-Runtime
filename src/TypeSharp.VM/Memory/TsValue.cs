@@ -950,10 +950,10 @@ internal sealed class TsSetKeyComparer : IEqualityComparer<TsValue>
     {
         TsInt32Value v => Key.Number(new BigInteger(v.Value)),
         TsInt64Value v => Key.Number(new BigInteger(v.Value)),
-        TsUInt64Value v => Key.Number(new BigInteger(v.Value)),
+        TsUInt64Value v => new(Domain.BigInt, new BigInteger(v.Value), default),
         TsFloat32Value v => Key.Number((double)v.Value),
         TsFloat64Value v => Key.Number(v.Value),
-        TsDecimalValue v => Key.Number((double)v.Value),
+        TsDecimalValue v => decimal.Truncate(v.Value) == v.Value ? Key.Number(new BigInteger(v.Value)) : Key.Number((double)v.Value),
         TsBigIntValue v => new(Domain.BigInt, v.Value, default),
         _ => default,
     };
@@ -1008,10 +1008,10 @@ internal sealed class TsMapKeyComparer : IEqualityComparer<TsValue>
     {
         TsInt32Value v => Key.IntegerNumber(v.Value),
         TsInt64Value v => Key.IntegerNumber(v.Value),
-        TsUInt64Value v => Key.IntegerNumber(v.Value),
+        TsUInt64Value v => new Key(Domain.BigInt, v.Value, 0),
         TsFloat32Value v => Key.Number(v.Value),
         TsFloat64Value v => Key.Number(v.Value),
-        TsDecimalValue v => Key.Number((double)v.Value),
+        TsDecimalValue v => decimal.Truncate(v.Value) == v.Value ? Key.IntegerNumber(new BigInteger(v.Value)) : Key.Number((double)v.Value),
         TsBigIntValue v => new Key(Domain.BigInt, v.Value, 0),
         _ => default,
     };

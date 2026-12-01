@@ -1250,6 +1250,16 @@ public sealed partial class IRGenerator
                 EmitBranch(nextBlock.Id);
             _currentBlock = nextBlock;
         }
+        for (int i = 0; i < parameters.Count; i++)
+        {
+            if (parameters[i].Type == TsType.BigInt && !parameters[i].IsRest)
+            {
+                EmitLoadArg(i + argumentOffset);
+                _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary, (int)DynUnaryKind.CoerceBigInt));
+                EmitStoreLocal(i + argumentOffset);
+            }
+        }
+
     }
 
     private void GenerateYield(BoundYieldStatement yield)
@@ -1772,6 +1782,8 @@ public sealed partial class IRGenerator
                 break;
             case BoundCastExpression cast:
                 GenerateExpression(cast.Operand);
+                if (cast.CoercesToBigInt)
+                    _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary, (int)DynUnaryKind.CoerceBigInt));
                 break;
             case BoundTypeofExpression typeofExpr:
                 GenerateExpression(typeofExpr.Operand);
@@ -2135,21 +2147,37 @@ public sealed partial class IRGenerator
         var leftType = GetRuntimeType(bin.Left.Type);
         var rightType = GetRuntimeType(bin.Right.Type);
         var operandType = leftType is TsAnyType ? rightType : leftType;
+        bool dynAny = false;
         if (bin.Operator == TokenKind.Plus && (leftType == TsType.String || rightType == TsType.String))
         {
             operandType = TsType.String;
+        }
+        else if (bin.Operator is TokenKind.TripleEquals or TokenKind.StrictNotEquals &&
+            ((leftType == TsType.BigInt) != (rightType == TsType.BigInt)) && leftType.IsNumeric && rightType.IsNumeric)
+        {
+            // strict equality between a bigint and a number is never true
+            operandType = TsType.Any;
         }
         else if (bin.Operator is TokenKind.TripleEquals or TokenKind.StrictNotEquals &&
             (leftType is TsAnyType || rightType is TsAnyType))
         {
             operandType = TsType.Any;
         }
+        else if (bin.Operator is TokenKind.DoubleEquals or TokenKind.NotEquals &&
+            (leftType is TsAnyType || rightType is TsAnyType) &&
+            ((leftType is TsAnyType || leftType.IsNumeric || leftType == TsType.BigInt) &&
+             (rightType is TsAnyType || rightType.IsNumeric || rightType == TsType.BigInt)))
+        {
+            operandType = TsType.Any;
+        }
         // Dynamic (host) operands carry their width at runtime; compute in the
         // widest integer form so an int64 payload never truncates through i32 ops.
         else if ((leftType is TsAnyType || rightType is TsAnyType) &&
-            (operandType == TsType.Int32 || operandType is TsAnyType))
+            (operandType == TsType.Int32 || operandType is TsAnyType || operandType == TsType.BigInt || operandType == TsType.UInt64 ||
+             ((operandType == TsType.Float64 || operandType == TsType.Number || operandType == TsType.Float32) && (bin.Operator != TokenKind.Plus || !bin.IsOrdinarySourcePlus))))
         {
             operandType = TsType.Int64;
+            dynAny = true;
         }
         else if (leftType.IsNumeric && rightType.IsNumeric)
         {
@@ -2178,6 +2206,27 @@ public sealed partial class IRGenerator
             if (fallback is { } mode)
             {
                 _currentBlock!.Instructions.Add(new Instruction(OrdinaryPlusIR.Add, (int)mode));
+                return;
+            }
+        }
+        if (dynAny)
+        {
+            DynBinaryKind? dk = opcode switch
+            {
+                Opcode.Sub_I64 => DynBinaryKind.Sub,
+                Opcode.Mul_I64 => DynBinaryKind.Mul,
+                Opcode.Div_I64 => DynBinaryKind.Div,
+                Opcode.Mod_I64 => DynBinaryKind.Mod,
+                Opcode.CmpLt_I64 => DynBinaryKind.Lt,
+                Opcode.CmpLe_I64 => DynBinaryKind.Le,
+                Opcode.CmpGt_I64 => DynBinaryKind.Gt,
+                Opcode.CmpGe_I64 => DynBinaryKind.Ge,
+                Opcode.Add_I64 when !preserveExplicitInt64Return => DynBinaryKind.AddPlus,
+                _ => null
+            };
+            if (dk is { } kind)
+            {
+                _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Binary, (int)kind));
                 return;
             }
         }
@@ -2244,6 +2293,12 @@ public sealed partial class IRGenerator
 
         GenerateExpression(unary.Operand);
 
+        if (unary.Operator == TokenKind.Minus && GetRuntimeType(unary.Operand.Type) is TsAnyType)
+        {
+            _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary, (int)DynUnaryKind.Neg));
+            return;
+        }
+
         var opcode = unary.Operator switch
         {
             TokenKind.Minus => unary.Operand.Type == TsType.Int32 ? Opcode.Neg_I32 :
@@ -2283,14 +2338,14 @@ public sealed partial class IRGenerator
                 if (unary.IsPrefix)
                 {
                     EmitConstOne(globalIsInt64, globalIsFloat);
-                    _currentBlock!.Instructions.Add(new Instruction(globalAddOp));
+                    _currentBlock!.Instructions.Add(AddStep(globalAddOp));
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
                 }
                 else
                 {
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
                     EmitConstOne(globalIsInt64, globalIsFloat);
-                    _currentBlock!.Instructions.Add(new Instruction(globalAddOp));
+                    _currentBlock!.Instructions.Add(AddStep(globalAddOp));
                 }
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreGlobal, 0, 0, key));
                 return;
@@ -2315,7 +2370,7 @@ public sealed partial class IRGenerator
             if (unary.IsPrefix)
             {
                 EmitConstOne(isInt64, isFloat);
-                _currentBlock!.Instructions.Add(new Instruction(addOp));
+                _currentBlock!.Instructions.Add(AddStep(addOp));
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
                 EmitStoreLocal(slot);
             }
@@ -2323,7 +2378,7 @@ public sealed partial class IRGenerator
             {
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
                 EmitConstOne(isInt64, isFloat);
-                _currentBlock!.Instructions.Add(new Instruction(addOp));
+                _currentBlock!.Instructions.Add(AddStep(addOp));
                 EmitStoreLocal(slot);
             }
             return;
@@ -2363,7 +2418,21 @@ public sealed partial class IRGenerator
     // Same opcode selection as the local/parameter path: int64 -> I64,
     // float64/number/float32 -> F64, everything else (including decimal,
     // bigint, uint32, uint64, int16, any) -> I32.
+    private static Instruction AddStep(Opcode op) => op switch
+    {
+        DynNumericIR.StepAdd => new Instruction(DynNumericIR.Binary, (int)DynBinaryKind.StepAdd),
+        DynNumericIR.StepSub => new Instruction(DynNumericIR.Binary, (int)DynBinaryKind.StepSub),
+        _ => new Instruction(op)
+    };
+
     private static Opcode IncrementAddOp(TsType operandType, TokenKind op)
+    {
+        if (operandType is TsAnyType)
+            return op == TokenKind.PlusPlus ? DynNumericIR.StepAdd : DynNumericIR.StepSub;
+        return IncrementAddOpCore(operandType, op);
+    }
+
+    private static Opcode IncrementAddOpCore(TsType operandType, TokenKind op)
     {
         bool isInt64 = operandType == TsType.Int64;
         bool isFloat = operandType == TsType.Float64 || operandType == TsType.Number || operandType == TsType.Float32;
@@ -2386,14 +2455,14 @@ public sealed partial class IRGenerator
             if (unary.IsPrefix)
             {
                 EmitConstOne(isInt64, isFloat);
-                _currentBlock!.Instructions.Add(new Instruction(addOp));
+                _currentBlock!.Instructions.Add(AddStep(addOp));
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
             }
             else
             {
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
                 EmitConstOne(isInt64, isFloat);
-                _currentBlock!.Instructions.Add(new Instruction(addOp));
+                _currentBlock!.Instructions.Add(AddStep(addOp));
             }
             _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreGlobal, 0, 0, globalName));
             return;
@@ -2410,14 +2479,14 @@ public sealed partial class IRGenerator
         if (unary.IsPrefix)
         {
             EmitConstOne(isInt64, isFloat);
-            _currentBlock!.Instructions.Add(new Instruction(addOp));
+            _currentBlock!.Instructions.Add(AddStep(addOp));
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
         }
         else
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
             EmitConstOne(isInt64, isFloat);
-            _currentBlock!.Instructions.Add(new Instruction(addOp));
+            _currentBlock!.Instructions.Add(AddStep(addOp));
         }
         EmitStoreLocal(tmpVal);
         EmitLoadLocal(tmpObj);
@@ -2446,14 +2515,14 @@ public sealed partial class IRGenerator
         if (unary.IsPrefix)
         {
             EmitConstOne(isInt64, isFloat);
-            _currentBlock!.Instructions.Add(new Instruction(addOp));
+            _currentBlock!.Instructions.Add(AddStep(addOp));
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
         }
         else
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
             EmitConstOne(isInt64, isFloat);
-            _currentBlock!.Instructions.Add(new Instruction(addOp));
+            _currentBlock!.Instructions.Add(AddStep(addOp));
         }
         EmitStoreLocal(tmpVal);
         EmitLoadLocal(tmpObj);
@@ -2468,9 +2537,7 @@ public sealed partial class IRGenerator
         var slotType = symbol.Type;
         bool isInt64 = slotType == TsType.Int64;
         bool isFloat = slotType == TsType.Float64 || slotType == TsType.Number || slotType == TsType.Float32;
-        var addOp = unary.Operator == TokenKind.PlusPlus
-            ? (isInt64 ? Opcode.Add_I64 : isFloat ? Opcode.Add_F64 : Opcode.Add_I32)
-            : (isInt64 ? Opcode.Sub_I64 : isFloat ? Opcode.Sub_F64 : Opcode.Sub_I32);
+        var addOp = IncrementAddOp(slotType, unary.Operator);
 
         if (!unary.IsPrefix)
         {
@@ -2483,7 +2550,7 @@ public sealed partial class IRGenerator
         _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
         _currentBlock.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, "v"));
         EmitConstOne(isInt64, isFloat);
-        _currentBlock.Instructions.Add(new Instruction(addOp));
+        _currentBlock.Instructions.Add(AddStep(addOp));
         _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
 
         if (unary.IsPrefix)

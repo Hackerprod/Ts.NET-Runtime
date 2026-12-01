@@ -349,7 +349,7 @@ public static partial class BytecodeVerifier
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
                 IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) ||
-                opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus;
+                opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus or Opcodes.DynBinary or Opcodes.DynUnary;
             ValidateOperands(function, opcode, code, ip, branches);
             if (opcode is Opcodes.Call or Opcodes.NewObject)
                 needsScopedStackCheck |= function.StringConstants[ReadInt32(code, ip)] is
@@ -440,6 +440,14 @@ public static partial class BytecodeVerifier
     }
 
     // Called only on verified instruction streams.
+    internal static bool HasDynNumericExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (function.Instructions[at] is Opcodes.DynBinary or Opcodes.DynUnary) return true;
+        return false;
+    }
+
     internal static bool HasOrdinaryPlusExtension(BytecodeModule module)
     {
         foreach (var function in module.Functions)
@@ -477,6 +485,12 @@ public static partial class BytecodeVerifier
 
         switch (opcode)
         {
+            case Opcodes.DynBinary:
+                if (code[offset] > (byte)DynBinaryKind.StepSub) Fail(function, $"invalid dynamic binary kind at {offset}");
+                break;
+            case Opcodes.DynUnary:
+                if (code[offset] > (byte)DynUnaryKind.CoerceBigInt) Fail(function, $"invalid dynamic unary kind at {offset}");
+                break;
             case Opcodes.AddOrdinaryPlus:
                 if ((OrdinaryPlusFallback)code[offset] is not
                     (OrdinaryPlusFallback.Int64 or OrdinaryPlusFallback.Float64 or OrdinaryPlusFallback.Concat))

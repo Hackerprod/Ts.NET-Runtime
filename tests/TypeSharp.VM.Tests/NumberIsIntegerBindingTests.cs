@@ -84,7 +84,7 @@ public sealed class NumberIsIntegerBindingTests(ITestOutputHelper output)
             new("boolean", TsValue.FromBool(true), typeof(TsBoolValue), TsValueType.Bool, "true", false),
             new("null", TsValue.Null, typeof(TsNull), TsValueType.Null, null, false),
             new("void", TsValue.Void, typeof(TsVoid), TsValueType.Void, null, false),
-            new("int64", TsValue.FromInt64(42L), typeof(TsInt64Value), TsValueType.Int64, "42", false),
+            new("int64", TsValue.FromInt64(42L), typeof(TsInt64Value), TsValueType.Int64, "42", true),
             new("uint64", TsValue.FromUInt64(42UL), typeof(TsUInt64Value), TsValueType.UInt64, "42", false),
             new("bigint", TsValue.FromBigInt(new BigInteger(42)), typeof(TsBigIntValue), TsValueType.BigInt, "42", false),
             new("decimal-legacy-fallback", TsValue.FromDecimal(42m), typeof(TsDecimalValue), TsValueType.Decimal, "42", false)

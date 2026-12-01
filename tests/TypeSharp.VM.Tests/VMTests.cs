@@ -3113,6 +3113,7 @@ public class InterpreterTests
         {
             TsInt32Value intValue => intValue.Value,
             TsInt64Value longValue => (int)longValue.Value,
+            TsFloat64Value doubleValue => (int)doubleValue.Value,
             _ => throw new Xunit.Sdk.XunitException($"Expected a numeric result, got {result.GetType().Name}.")
         };
         Assert.Equal(235, value);

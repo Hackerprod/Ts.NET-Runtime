@@ -889,6 +889,35 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.DynBinary:
+                {
+                    var kind = (TypeSharp.IR.DynBinaryKind)bytecode[frame.InstructionPointer++];
+                    var right = frame.Pop();
+                    var left = frame.Pop();
+                    frame.Push(kind switch
+                    {
+                        TypeSharp.IR.DynBinaryKind.AddPlus => NumericOps.Plus(left, right),
+                        TypeSharp.IR.DynBinaryKind.Sub => NumericOps.Arith(NumericOps.DynKind.Sub, left, right),
+                        TypeSharp.IR.DynBinaryKind.Mul => NumericOps.Arith(NumericOps.DynKind.Mul, left, right),
+                        TypeSharp.IR.DynBinaryKind.Div => NumericOps.Arith(NumericOps.DynKind.Div, left, right),
+                        TypeSharp.IR.DynBinaryKind.Mod => NumericOps.Arith(NumericOps.DynKind.Mod, left, right),
+                        TypeSharp.IR.DynBinaryKind.Lt => new TsBoolValue(NumericOps.Lt(left, right)),
+                        TypeSharp.IR.DynBinaryKind.Le => new TsBoolValue(NumericOps.Le(left, right)),
+                        TypeSharp.IR.DynBinaryKind.Gt => new TsBoolValue(NumericOps.Gt(left, right)),
+                        TypeSharp.IR.DynBinaryKind.Ge => new TsBoolValue(NumericOps.Ge(left, right)),
+                        TypeSharp.IR.DynBinaryKind.StepAdd => NumericOps.Step(left, 1),
+                        _ => NumericOps.Step(left, -1),
+                    });
+                    break;
+                }
+                case Opcodes.DynUnary:
+                {
+                    var kind = (TypeSharp.IR.DynUnaryKind)bytecode[frame.InstructionPointer++];
+                    var value = frame.Pop();
+                    frame.Push(kind == TypeSharp.IR.DynUnaryKind.Neg ? NumericOps.Neg(value) : NumericOps.Coerce(value));
+                    break;
+                }
+
                 case Opcodes.AddOrdinaryPlus:
                 {
                     var fallback = (OrdinaryPlusFallback)bytecode[frame.InstructionPointer++];
@@ -904,6 +933,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(NumericOps.Arith(NumericOps.DynKind.Add, left, right)); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) + AsInt64(right)));
                     break;
                 }
@@ -911,6 +941,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(NumericOps.Arith(NumericOps.DynKind.Sub, left, right)); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) - AsInt64(right)));
                     break;
                 }
@@ -918,6 +949,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(NumericOps.Arith(NumericOps.DynKind.Mul, left, right)); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) * AsInt64(right)));
                     break;
                 }
@@ -925,6 +957,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(NumericOps.Arith(NumericOps.DynKind.Div, left, right)); break; }
                     long r = AsInt64(right);
                     if (r == 0) throw new InvalidOperationException("Division by zero");
                     frame.Push(TsValue.FromInt64(AsInt64(left) / r));
@@ -934,6 +967,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(NumericOps.Arith(NumericOps.DynKind.Mod, left, right)); break; }
                     long r = AsInt64(right);
                     if (r == 0) throw new InvalidOperationException("Division by zero");
                     frame.Push(TsValue.FromInt64(AsInt64(left) % r));
@@ -942,6 +976,7 @@ public sealed partial class Interpreter
                 case Opcodes.NegI64: // NEG_I64
                 {
                     var val = frame.Pop();
+                    if (NumericOps.IsBig(val)) { frame.Push(NumericOps.Neg(val)); break; }
                     frame.Push(TsValue.FromInt64(-AsInt64(val)));
                     break;
                 }
@@ -1236,6 +1271,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(new TsBoolValue(NumericOps.Eq(left, right))); break; }
                     frame.Push(new TsBoolValue(AsInt64(left) == AsInt64(right)));
                     break;
                 }
@@ -1243,6 +1279,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(new TsBoolValue(!NumericOps.Eq(left, right))); break; }
                     frame.Push(new TsBoolValue(AsInt64(left) != AsInt64(right)));
                     break;
                 }
@@ -1250,6 +1287,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(new TsBoolValue(NumericOps.Lt(left, right))); break; }
                     frame.Push(new TsBoolValue(AsInt64(left) < AsInt64(right)));
                     break;
                 }
@@ -1257,6 +1295,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(new TsBoolValue(NumericOps.Le(left, right))); break; }
                     frame.Push(new TsBoolValue(AsInt64(left) <= AsInt64(right)));
                     break;
                 }
@@ -1264,6 +1303,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(new TsBoolValue(NumericOps.Gt(left, right))); break; }
                     frame.Push(new TsBoolValue(AsInt64(left) > AsInt64(right)));
                     break;
                 }
@@ -1271,6 +1311,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(new TsBoolValue(NumericOps.Ge(left, right))); break; }
                     frame.Push(new TsBoolValue(AsInt64(left) >= AsInt64(right)));
                     break;
                 }
@@ -1505,8 +1546,8 @@ public sealed partial class Interpreter
                     {
                         TsStringValue => "string",
                         TsBoolValue => "boolean",
-                        TsInt64Value or TsUInt64Value or TsBigIntValue => "bigint",
-                        TsInt32Value or TsFloat32Value or
+                        TsUInt64Value or TsBigIntValue => "bigint",
+                        TsInt32Value or TsInt64Value or TsFloat32Value or
                         TsFloat64Value or TsDecimalValue => "number",
                         TsFunctionValue => "function",
                         TsNull => "object",
@@ -1630,6 +1671,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) & NumericOps.BigOf(right))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) & AsInt64(right)));
                     break;
                 }
@@ -1637,6 +1679,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) | NumericOps.BigOf(right))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) | AsInt64(right)));
                     break;
                 }
@@ -1644,12 +1687,14 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) ^ NumericOps.BigOf(right))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) ^ AsInt64(right)));
                     break;
                 }
                 case Opcodes.NotI64: // NOT_I64
                 {
                     var val = frame.Pop();
+                    if (NumericOps.IsBig(val)) { frame.Push(TsValue.FromBigInt(-NumericOps.BigOf(val) - 1)); break; }
                     frame.Push(TsValue.FromInt64(~AsInt64(val)));
                     break;
                 }
@@ -1679,6 +1724,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) << (int)NumericOps.BigOf(right))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) << AsInt32(right)));
                     break;
                 }
@@ -1686,6 +1732,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) >> (int)NumericOps.BigOf(right))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) >> AsInt32(right)));
                     break;
                 }
@@ -2615,7 +2662,7 @@ public sealed partial class Interpreter
                         TsUint8ArrayValue => typeName == "Uint8Array" || typeName == "Uint8ClampedArray",
                         TsStringValue => typeName == "string",
                         TsInt32Value => typeName == "int32",
-                        TsInt64Value => typeName == "int64" || typeName == "bigint",
+                        TsInt64Value => typeName == "int64",
                         TsUInt64Value => typeName == "uint64" || typeName == "bigint",
                         TsBigIntValue => typeName == "bigint",
                         TsFloat32Value => typeName == "float32",
@@ -3623,8 +3670,8 @@ public sealed partial class Interpreter
         if (left is TsObjectValue lo && right is TsObjectValue ro) return ReferenceEquals(lo.Value, ro.Value);
         if (left is TsArrayValue la && right is TsArrayValue ra) return ReferenceEquals(la.Value, ra.Value);
         if (left is TsUint8ArrayValue && right is TsUint8ArrayValue) return ReferenceEquals(left, right);
-        if (IsBigIntValue(left) || IsBigIntValue(right)) return AsBigInteger(left) == AsBigInteger(right);
-        if (IsNumericValue(left) && IsNumericValue(right)) return AsFloat64(left) == AsFloat64(right);
+        if ((IsBigIntValue(left) || IsBigIntValue(right)) && (IsBigIntValue(left) || IsNumericValue(left)) && (IsBigIntValue(right) || IsNumericValue(right))) return NumericOps.Eq(left, right);
+        if (IsNumericValue(left) && IsNumericValue(right)) return NumericOps.Eq(left, right);
         // Ciclo 10 (W, W-11): el `==` no estricto entre una función y otra
         // cosa es `false` vía StrictEquals.
         if (left is TsFunctionValue || right is TsFunctionValue)
@@ -3810,8 +3857,8 @@ public sealed partial class Interpreter
         if (left is TsObjectValue lo && right is TsObjectValue ro) return ReferenceEquals(lo.Value, ro.Value);
         if (left is TsArrayValue la && right is TsArrayValue ra) return ReferenceEquals(la.Value, ra.Value);
         if (left is TsUint8ArrayValue && right is TsUint8ArrayValue) return ReferenceEquals(left, right);
-        if (IsBigIntValue(left) || IsBigIntValue(right)) return IsBigIntValue(left) && IsBigIntValue(right) && AsBigInteger(left) == AsBigInteger(right);
-        if (IsNumericValue(left) && IsNumericValue(right)) return AsFloat64(left) == AsFloat64(right);
+        if (IsBigIntValue(left) || IsBigIntValue(right)) return IsBigIntValue(left) && IsBigIntValue(right) && NumericOps.Eq(left, right);
+        if (IsNumericValue(left) && IsNumericValue(right)) return NumericOps.Eq(left, right);
         // Ciclo 10 (W, W-11): dos valores-función son iguales si tienen el
         // mismo nombre y comparten la misma instancia de capturas. LoadFunc
         // pasa captured: null -> el singleton Array.Empty compartido, así
@@ -3830,10 +3877,10 @@ public sealed partial class Interpreter
     }
 
     private static bool IsNumericValue(TsValue value) =>
-        value is TsInt32Value or TsFloat32Value or TsFloat64Value or TsDecimalValue;
+        value is TsInt32Value or TsInt64Value or TsFloat32Value or TsFloat64Value or TsDecimalValue;
 
     private static bool IsBigIntValue(TsValue value) =>
-        value is TsInt64Value or TsUInt64Value or TsBigIntValue;
+        value is TsUInt64Value or TsBigIntValue;
 
     private void PopulateMap(TsMap map, TsValue[] args, BytecodeModule module, ExecutionContext ctx, CallFrame caller)
     {
@@ -4731,12 +4778,16 @@ public sealed partial class Interpreter
 
     private static TsValue AddOrdinaryPlus(TsValue left, TsValue right, OrdinaryPlusFallback fallback)
     {
+        // String + bigint-class concatenates with the bigint's decimal text ("a" + 5n === "a5").
+        if ((left is TsStringValue && NumericOps.IsBig(right)) || (NumericOps.IsBig(left) && right is TsStringValue))
+            return TsValue.FromString(BigText(left) + BigText(right));
+        if (fallback != OrdinaryPlusFallback.Concat && (NumericOps.IsBig(left) || NumericOps.IsBig(right)) && !(left is TsStringValue || right is TsStringValue) && (NumericOps.IsNumber(left) || NumericOps.IsBig(left)) && (NumericOps.IsNumber(right) || NumericOps.IsBig(right)))
+            return NumericOps.Arith(NumericOps.DynKind.Add, left, right);
         if (IsOrdinaryPlusPrimitive(left) && IsOrdinaryPlusPrimitive(right))
         {
             if (left is TsStringValue || right is TsStringValue)
                 return TsValue.FromString(PrimitiveText(left) + PrimitiveText(right));
-            return TsValue.FromFloat64(
-                Builtins.ConvertNumberPrimitive(left) + Builtins.ConvertNumberPrimitive(right));
+            return NumericOps.Arith(NumericOps.DynKind.Add, left, right);
         }
 
         // Exact legacy expressions: do not apply new coercions to objects,
@@ -4750,9 +4801,11 @@ public sealed partial class Interpreter
         };
 
         static bool IsOrdinaryPlusPrimitive(TsValue value) =>
-            value is TsStringValue or TsInt32Value or TsFloat32Value or TsFloat64Value;
+            value is TsStringValue or TsInt32Value or TsInt64Value or TsFloat32Value or TsFloat64Value or TsDecimalValue;
         static string PrimitiveText(TsValue value) =>
             value is TsStringValue text ? text.Value : Builtins.FormatNumberPrimitiveText(value);
+        static string BigText(TsValue value) =>
+            value is TsStringValue text ? text.Value : NumericOps.BigOf(value).ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
     private TsValue InvokeNumberBuiltin(NumberSiteKind kind, TsValue[] args, BytecodeModule module,
