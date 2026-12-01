@@ -8362,11 +8362,24 @@ public sealed class Binder
         _ => 0
     };
 
+    private static bool IsBigIntClass(TsType t) =>
+        (t is TsLiteralType l ? l.BaseType : t) is TsPrimitiveType { Name: "bigint" or "uint64" };
+
+    private static bool UnionHasBigIntClass(TsType t) => t switch
+    {
+        TsUnionType u => u.Types.Any(m => IsBigIntClass(m) || UnionHasBigIntClass(m)),
+        TsNullableType n => IsBigIntClass(n.ElementType) || UnionHasBigIntClass(n.ElementType),
+        _ => false
+    };
+
     private static TsType InferUnaryResultType(TsType operand, TokenKind op)
     {
         return op switch
         {
+            TokenKind.Minus when UnionHasBigIntClass(operand) => operand,
             TokenKind.Bang => TsType.Bool,
+            TokenKind.Minus when IsBigIntClass(operand) => TsType.BigInt,
+            TokenKind.Tilde when IsBigIntClass(operand) && !(operand is TsPrimitiveType { Name: "uint64" }) => TsType.BigInt,
             TokenKind.Minus or TokenKind.Plus when operand.IsNumeric => operand,
             _ => operand
         };

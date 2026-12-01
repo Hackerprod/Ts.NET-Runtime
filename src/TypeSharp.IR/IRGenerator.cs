@@ -2254,6 +2254,14 @@ public sealed partial class IRGenerator
         _currentBlock!.Instructions.Add(new Instruction(Opcode.HasFieldLiteral) { IsOrdinaryIn = true });
     }
 
+    // RT-26: a union/nullable containing bigint or uint64 negates dynamically (carrier decides), never via Neg_F64.
+    private static bool UnionHasBigIntClass(TsType type) => type switch
+    {
+        TsUnionType u => u.Types.Any(t => GetRuntimeType(t) is TsPrimitiveType { Name: "bigint" or "uint64" } || UnionHasBigIntClass(t)),
+        TsNullableType n => GetRuntimeType(n.ElementType) is TsPrimitiveType { Name: "bigint" or "uint64" } || UnionHasBigIntClass(n.ElementType),
+        _ => false
+    };
+
     private static TsType GetRuntimeType(TsType type) =>
         type is TsLiteralType literal ? literal.BaseType : type;
 
@@ -2293,21 +2301,25 @@ public sealed partial class IRGenerator
 
         GenerateExpression(unary.Operand);
 
-        if (unary.Operator == TokenKind.Minus && GetRuntimeType(unary.Operand.Type) is TsAnyType)
+        if (unary.Operator == TokenKind.Minus &&
+            (GetRuntimeType(unary.Operand.Type) is TsAnyType || UnionHasBigIntClass(unary.Operand.Type)))
         {
             _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary, (int)DynUnaryKind.Neg));
             return;
         }
 
+        var operandRt = GetRuntimeType(unary.Operand.Type);
+        bool bigClass = operandRt == TsType.BigInt || operandRt == TsType.UInt64;
         var opcode = unary.Operator switch
         {
+            TokenKind.Minus when bigClass => Opcode.Neg_I64,
             TokenKind.Minus => unary.Operand.Type == TsType.Int32 ? Opcode.Neg_I32 :
                               unary.Operand.Type == TsType.Int64 ? Opcode.Neg_I64 :
                               unary.Operand.Type == TsType.Float32 ? Opcode.Neg_F32 :
                               unary.Operand.Type == TsType.Decimal ? Opcode.Neg_Decimal : Opcode.Neg_F64,
             TokenKind.Bang => Opcode.Not_Bool,
             TokenKind.Tilde => unary.Operand.Type == TsType.Int64 ? Opcode.Not_I64 :
-                               unary.Operand.Type == TsType.UInt64 || unary.Operand.Type == TsType.BigInt
+                               bigClass
                                    ? Opcode.Not_U64
                                    : Opcode.Not_I32,
             TokenKind.Plus => Opcode.Nop,
@@ -2427,7 +2439,7 @@ public sealed partial class IRGenerator
 
     private static Opcode IncrementAddOp(TsType operandType, TokenKind op)
     {
-        if (operandType is TsAnyType)
+        if (operandType is TsAnyType || GetRuntimeType(operandType) == TsType.BigInt)
             return op == TokenKind.PlusPlus ? DynNumericIR.StepAdd : DynNumericIR.StepSub;
         return IncrementAddOpCore(operandType, op);
     }

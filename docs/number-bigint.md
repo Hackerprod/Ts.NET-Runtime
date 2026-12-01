@@ -82,6 +82,19 @@ compound assignments, destructuring, `for..of` bindings, `as bigint` casts and
 generic, union or `Promise<bigint>` slots keep the carrier (an Int64 stays a
 number outside the covered sites).
 
+## Unary operators on bigint (RT-26)
+
+Unary `-` on a bigint-class operand (`bigint`, `uint64`, a bigint literal, or a
+union containing one) yields a real `bigint`: `-5n` is `bigint` -5, `-0n` is `0n`,
+`-5u64` is the bigint -5 and `-18446744073709551615n` is exact. `-uint64` is
+therefore a `bigint`, never a `uint64` (`const y: uint64 = -x` is a compile
+error). `~` on a `bigint` is a `bigint` (`~5n` is `-6n`). Asymmetry: `~uint64`
+keeps the fixed-width 64-bit wrap (`~5u64` is 18446744073709551610) like the other
+static `uint64` operators. `++`/`--` on a bigint slot (locals, globals, members,
+array elements) stay bigint; this emits `DynBinary` step ops, so such modules
+are written as v19. Not covered: `+x` on a bigint (JS throws `TypeError`, tracked
+as RT-26c), `**` on bigint (RT-26b) and `~x` on `any` holding a bigint.
+
 ## Out of scope
 
 Bitwise and shift operators on number-class `any` stay 64-bit (not JS ToInt32);
