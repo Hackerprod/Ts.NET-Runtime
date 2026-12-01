@@ -4699,6 +4699,16 @@ public sealed class Binder
         {
             case "length":
                 return new PropertySymbol("length", TsType.Int32, range) { IsReadonly = true };
+            case "at":
+            case "copyWithin":
+                if (name == "copyWithin" && arrayType.IsReadonly)
+                    return null;
+                var relativeMethod = BuiltinMethod(name, name == "at"
+                    ? new TsUnionType([arrayType.ElementType, TsType.Undefined])
+                    : arrayType, "Array", range);
+                // Keep native aliases separate from ordinary lexical Array methods.
+                relativeMethod.RuntimeName = $"<relative-{name}>";
+                return relativeMethod;
             case "push":
             case "unshift":
                 if (arrayType.IsReadonly)

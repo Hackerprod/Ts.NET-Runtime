@@ -1710,6 +1710,13 @@ public sealed partial class Interpreter
                         for (int i = argCount - 1; i >= 0; i--) values[i] = frame.Pop();
                         frame.Push(InvokeBigInt(NativeBigInt.Root, values, module, ctx, frame));
                     }
+                    else if (ResolveArrayRelative(calleeName, direct: true) is { } arrayRelative)
+                    {
+                        var args = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--)
+                            args[i] = frame.Pop();
+                        frame.Push(InvokeArrayRelative(arrayRelative, args, module, ctx, frame));
+                    }
                     else if (ResolveArrayCopyOperand(calleeName) is { } arrayCopy)
                     {
                         var args = new TsValue[argCount];
@@ -2080,6 +2087,13 @@ public sealed partial class Interpreter
                     var callArgs = new TsValue[argCount];
                     for (int i = argCount - 1; i >= 0; i--)
                         callArgs[i] = frame.Pop();
+                    // A bare native Array call must not read or write the managed inline cache.
+                    if (callArgs.Length > 0 && callArgs[0] is TsArrayValue &&
+                        ResolveArrayRelative(operand, direct: false) is { } arrayRelative)
+                    {
+                        frame.Push(InvokeArrayRelative(arrayRelative, callArgs, module, ctx, frame));
+                        break;
+                    }
                     // Only the bare virtual operand and the real native brand select Array copy.
                     // Do this before the managed inline cache, without changing its keys.
                     if (callArgs.Length > 0 && callArgs[0] is TsArrayValue &&
