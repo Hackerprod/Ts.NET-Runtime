@@ -1898,7 +1898,7 @@ public sealed partial class Interpreter
                         var hostArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             hostArgs[i] = frame.Pop();
-                        var result = hostFunc(calleeName, hostArgs);
+                        var result = InvokeRegisteredHost(hostFunc, calleeName, hostArgs);
                         frame.Push(result ?? TsValue.Null);
                     }
                     else if (TryResolveCachedCallee(frame.Function, instructionOffset, calleeName, module, out int calleeIdx))
@@ -2021,7 +2021,7 @@ public sealed partial class Interpreter
                         hostArgs[i] = frame.Pop();
                     if (TryGetHostFunction(hostName, out var hostFunc))
                     {
-                        var result = hostFunc(hostName, hostArgs);
+                        var result = InvokeRegisteredHost(hostFunc, hostName, hostArgs);
                         frame.Push(result ?? TsValue.Null);
                     }
                     else
@@ -2215,7 +2215,7 @@ public sealed partial class Interpreter
                     else if (TryGetHostFunction(resolvedName, out var hostFunc)
                         || (resolvedName == calleeName && TryGetHostFunction(calleeName, out hostFunc)))
                     {
-                        var result = hostFunc(resolvedName, callArgs);
+                        var result = InvokeRegisteredHost(hostFunc, resolvedName, callArgs);
                         frame.Push(result ?? TsValue.Null);
                     }
                     else if (lateDateSelector != null && callArgs.Length > 0 &&
@@ -5119,7 +5119,7 @@ public sealed partial class Interpreter
         }
 
         if (TryGetHostFunction(fnValue.FunctionName, out var host))
-            return host(fnValue.FunctionName, args) ?? TsValue.Null;
+            return InvokeRegisteredHost(host, fnValue.FunctionName, args) ?? TsValue.Null;
 
         throw new InvalidOperationException($"Function '{fnValue.FunctionName}' not found");
     }
@@ -5581,6 +5581,18 @@ public sealed partial class Interpreter
             return false;
         cache.TryAdd(instructionOffset, calleeIndex);
         return true;
+    }
+
+    private static TsValue? InvokeRegisteredHost(HostFunctionDelegate function, string name, TsValue[] args)
+    {
+        try
+        {
+            return function(name, args);
+        }
+        catch (TsRecoverableHostException)
+        {
+            throw Builtins.ArrayScriptError("Error", "Host function failed");
+        }
     }
 
     private bool TryGetHostFunction(string name, out HostFunctionDelegate function)

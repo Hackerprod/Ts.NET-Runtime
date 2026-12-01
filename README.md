@@ -172,6 +172,14 @@ The script can call `findProfile` directly because its name is unique among the
 registered host exports. `profiles` is the registration name, not a script object
 or an import.
 
+A registered host callback (including a synchronous `[TsExport]` method) can
+throw `TypeSharp.VM.Interpreter.TsRecoverableHostException` at the origin of a
+known recoverable domain failure. Script `try/catch` receives an `Error` with
+the fixed message `Host function failed` and no managed exception details.
+Do not wrap arbitrary failures, nested VM calls, cancellation, or execution
+limits in this marker. Unmarked exceptions and faults from returned tasks
+retain their existing behavior.
+
 ### Canonical module IDs and .NET invocation
 
 With one `AddSourceDirectory("./scripts")`, that directory is the source root.
