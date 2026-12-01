@@ -77,6 +77,71 @@ public sealed class Binder
         _ => []
     };
 
+    // This flag only controls eligibility for an immediate await operand.
+    // SymbolScope can hide a value behind a type-only declaration. Do not
+    // change its lookup, hoisting, or diagnostics to recover that value.
+    private const string PromiseValueName = "Promise";
+    private bool _hostHasPromiseValue;
+    private bool _hasLexicalPromiseValue;
+    private readonly FunctionSymbol _immediatePromiseResolveCallee =
+        new("$immediate_promise_resolve", TsType.Any, default);
+
+    private readonly struct PromiseValueMask : IDisposable
+    {
+        private readonly Binder _binder;
+        private readonly bool _previous;
+
+        public PromiseValueMask(Binder binder, bool present)
+        {
+            _binder = binder;
+            _previous = binder._hasLexicalPromiseValue;
+            binder._hasLexicalPromiseValue |= present;
+        }
+
+        public void Dispose() => _binder._hasLexicalPromiseValue = _previous;
+    }
+
+    private static bool IsPromiseValueSymbol(Symbol? symbol) =>
+        symbol is not (null or InterfaceSymbol or TypeAliasSymbol or TypeParameterSymbol);
+
+    // Inspect immediate scope ownership, not descendants. These four
+    // transparent controls reuse the surrounding binder SymbolScope.
+    private bool OwnsPromiseValue(SyntaxNode? statement) => statement switch
+    {
+        ClassDeclarationSyntax cls => cls.Name == PromiseValueName,
+        EnumDeclarationSyntax en => en.Name == PromiseValueName,
+        FunctionDeclarationSyntax function => function.Name == PromiseValueName,
+        VariableDeclarationSyntax variable => variable.Name == PromiseValueName,
+        VariableDeclarationListSyntax list => list.Declarations.Any(v => v.Name == PromiseValueName),
+        DestructuringVariableDeclarationSyntax { Pattern: { } pattern } =>
+            ErrorPatternBindings(pattern).Contains(PromiseValueName),
+        DestructuringVariableDeclarationSyntax destructuring =>
+            destructuring.Elements.Any(e => e.Name == PromiseValueName),
+        ImportDeclarationSyntax import => OwnsImportedPromiseValue(import),
+        LabelledStatementSyntax label => OwnsPromiseValue(label.Statement),
+        IfStatementSyntax branch => OwnsPromiseValue(branch.ThenBranch) || OwnsPromiseValue(branch.ElseBranch),
+        WhileStatementSyntax loop => OwnsPromiseValue(loop.Body),
+        DoWhileStatementSyntax loop => OwnsPromiseValue(loop.Body),
+        _ => false
+    };
+
+    private bool OwnsImportedPromiseValue(ImportDeclarationSyntax import)
+    {
+        if (import.IsTypeOnly)
+            return false;
+        _importedSymbols.TryGetValue(import.ModulePath, out var exports);
+        bool IsValueOrUnresolved(string name) =>
+            exports == null || !exports.TryGetValue(name, out var symbol) || IsPromiseValueSymbol(symbol);
+
+        // A combined clause retains both specifiers even though BindImport
+        // processes only the namespace. Classify each one independently.
+        if (import.DefaultImport == PromiseValueName && IsValueOrUnresolved("default"))
+            return true;
+        if (import.IsWildcard)
+            return import.NamedImports.FirstOrDefault()?.Alias == PromiseValueName;
+        return import.NamedImports.Any(n => (n.Alias ?? n.Name) == PromiseValueName && IsValueOrUnresolved(n.Name));
+    }
+
     private void SeedErrorOwners(SourceFileSyntax source)
     {
         _hasPreparedErrorOwner = false;
@@ -510,7 +575,10 @@ public sealed class Binder
     public void AddGlobalSymbols(IReadOnlyDictionary<string, Symbol> symbols)
     {
         foreach (var symbol in symbols.Values)
+        {
+            _hostHasPromiseValue |= symbol.Name == PromiseValueName && IsPromiseValueSymbol(symbol);
             _symbolTable.Define(symbol);
+        }
     }
 
     private void RegisterBuiltins()
@@ -1029,6 +1097,7 @@ public sealed class Binder
 
     public BoundSourceFile Bind(SourceFileSyntax sourceFile)
     {
+        using var promiseMask = new PromiseValueMask(this, sourceFile.Members.Any(OwnsPromiseValue));
         _mathClasses.Clear();
         _instanceofOwner = null;
         _instanceofClasses.Clear();
@@ -1572,6 +1641,7 @@ public sealed class Binder
             BoundReceiverKind.OrdinaryInvocation, TsType.Any, func.Range, _functionDepth);
         var previousReceiver = EnterReceiver(ownedReceiver);
 
+        using var promiseMask = new PromiseValueMask(this, sym.Parameters.Any(p => p.Name == PromiseValueName));
         foreach (var p in sym.Parameters)
             DefineWithDepth(p);
         BindParameterDefaultValues(func.Parameters, sym.Parameters);
@@ -1676,6 +1746,8 @@ public sealed class Binder
             BoundReceiverKind.OrdinaryInvocation, TsType.Any, lambda.Range, _functionDepth);
         var previousReceiver = ownedReceiver != null ? EnterReceiver(ownedReceiver) : default;
 
+        using var promiseMask = new PromiseValueMask(this,
+            lambda.OrdinarySelfName == PromiseValueName || sym.Parameters.Any(p => p.Name == PromiseValueName));
         foreach (var p in sym.Parameters)
             DefineWithDepth(p);
         BindParameterDefaultValues(lambda.Parameters, sym.Parameters);
@@ -1968,6 +2040,7 @@ public sealed class Binder
 
     private BoundClassExpression BindClassExpression(ClassExpressionSyntax cls)
     {
+        using var promiseMask = new PromiseValueMask(this, cls.Name == PromiseValueName);
         var name = cls.Name ?? $"$class_expr_{_lambdaCounter++}";
         var declaration = BindClassCore(name, cls.GenericParameters, cls.BaseType, cls.Members, cls.Range,
             defineSymbol: false, isExported: false, isAbstract: false, decorators: Array.Empty<DecoratorSyntax>());
@@ -2187,6 +2260,7 @@ public sealed class Binder
                 _symbolTable.PushScope();
                 _functionDepth++;
                 var previousReceiver = EnterReceiver(constructorReceiver);
+                using var promiseMask = new PromiseValueMask(this, ctorSym.Parameters.Any(p => p.Name == PromiseValueName));
                 foreach (var p in ctorSym.Parameters)
                     DefineWithDepth(p);
                 BindParameterDefaultValues(ctor.Parameters, ctorSym.Parameters);
@@ -2361,16 +2435,20 @@ public sealed class Binder
                     var receiver = NewReceiver(method.IsStatic ? BoundReceiverKind.ClassPhantom : BoundReceiverKind.InstanceMethod,
                         classType, method.Range, _functionDepth);
                     var previousReceiver = EnterReceiver(receiver);
-                    foreach (var p in methodSym.Parameters)
-                        DefineWithDepth(p);
-                    BindParameterDefaultValues(method.Parameters, methodSym.Parameters);
-                    var prevReturnType = _currentFunctionReturnType;
-                    var prevIsAsync = _currentFunctionIsAsync;
-                    _currentFunctionIsAsync = method.IsAsync;
-                    _currentFunctionReturnType = BodyReturnType(methodType, method.IsAsync);
-                    var body = BindBodyWithInt64ReturnProvenance(method.Body, method.ReturnType, methodType);
-                    _currentFunctionReturnType = prevReturnType;
-                    _currentFunctionIsAsync = prevIsAsync;
+                    BoundNode? body;
+                    using (new PromiseValueMask(this, methodSym.Parameters.Any(p => p.Name == PromiseValueName)))
+                    {
+                        foreach (var p in methodSym.Parameters)
+                            DefineWithDepth(p);
+                        BindParameterDefaultValues(method.Parameters, methodSym.Parameters);
+                        var prevReturnType = _currentFunctionReturnType;
+                        var prevIsAsync = _currentFunctionIsAsync;
+                        _currentFunctionIsAsync = method.IsAsync;
+                        _currentFunctionReturnType = BodyReturnType(methodType, method.IsAsync);
+                        body = BindBodyWithInt64ReturnProvenance(method.Body, method.ReturnType, methodType);
+                        _currentFunctionReturnType = prevReturnType;
+                        _currentFunctionIsAsync = prevIsAsync;
+                    }
                     RestoreReceiver(previousReceiver);
                     _functionDepth--;
                     _symbolTable.PopScope();
@@ -2448,17 +2526,21 @@ public sealed class Binder
                 var receiver = NewReceiver(BoundReceiverKind.ClassPhantom, classType, accessor.Range, _functionDepth);
                 var previousReceiver = EnterReceiver(receiver);
                 ParameterSymbol? paramSym = null;
-                if (!accessor.IsGetter && accessor.Parameter != null)
+                BoundNode? body;
+                using (new PromiseValueMask(this, !accessor.IsGetter && accessor.Parameter?.Name == PromiseValueName))
                 {
-                    paramSym = CreateParameterSymbol(accessor.Parameter);
-                    DefineWithDepth(paramSym);
-                    BindParameterDefaultValues([accessor.Parameter], [paramSym]);
+                    if (!accessor.IsGetter && accessor.Parameter != null)
+                    {
+                        paramSym = CreateParameterSymbol(accessor.Parameter);
+                        DefineWithDepth(paramSym);
+                        BindParameterDefaultValues([accessor.Parameter], [paramSym]);
+                    }
+                    var prevReturnType = _currentFunctionReturnType;
+                    _currentFunctionReturnType = accessor.IsGetter ? BodyReturnType(accessorType, isAsync: false) : TsType.Void;
+                    body = BindBodyWithInt64ReturnProvenance(accessor.Body,
+                        accessor.IsGetter ? accessor.TypeAnnotation : null, accessorType);
+                    _currentFunctionReturnType = prevReturnType;
                 }
-                var prevReturnType = _currentFunctionReturnType;
-                _currentFunctionReturnType = accessor.IsGetter ? BodyReturnType(accessorType, isAsync: false) : TsType.Void;
-                var body = BindBodyWithInt64ReturnProvenance(accessor.Body,
-                    accessor.IsGetter ? accessor.TypeAnnotation : null, accessorType);
-                _currentFunctionReturnType = prevReturnType;
                 RestoreReceiver(previousReceiver);
                 _functionDepth--;
                 _symbolTable.PopScope();
@@ -2873,6 +2955,7 @@ public sealed class Binder
         var originalNarrowedTypes = new Dictionary<Symbol, TsType>();
         bool outerLexicalTextEncoder = _pendingLexicalTextEncoder;
         _pendingLexicalTextEncoder |= block.Statements.Any(DeclaresTextEncoderValue);
+        using var promiseMask = new PromiseValueMask(this, block.Statements.Any(OwnsPromiseValue));
         if (_errorHeritageRelevant)
             _errorPendingLexical.Push(block.Statements.SelectMany(ErrorDeclaredBindings).ToHashSet(StringComparer.Ordinal));
 
@@ -3444,6 +3527,8 @@ public sealed class Binder
         // clause; creating a scope per case would not match JavaScript.
         var expression = BindExpression(switchStmt.Expression);
         _symbolTable.PushScope();
+        using var promiseMask = new PromiseValueMask(this,
+            switchStmt.Clauses.SelectMany(c => c.Statements).Any(OwnsPromiseValue));
         if (_errorHeritageRelevant)
             _errorPendingLexical.Push(switchStmt.Clauses.SelectMany(c => c.Statements)
                 .SelectMany(ErrorDeclaredBindings).ToHashSet(StringComparer.Ordinal));
@@ -4184,6 +4269,8 @@ public sealed class Binder
     private BoundNode BindFor(ForStatementSyntax forStmt)
     {
         _symbolTable.PushScope();
+        using var promiseMask = new PromiseValueMask(this,
+            OwnsPromiseValue(forStmt.Initializer) || OwnsPromiseValue(forStmt.Body));
 
         BoundNode? initializer = forStmt.Initializer != null ? BindStatement(forStmt.Initializer) : null;
         BoundNode? condition = forStmt.Condition != null ? BindExpression(forStmt.Condition) : null;
@@ -4274,6 +4361,7 @@ public sealed class Binder
         if (tryStmt.CatchBlock != null)
         {
             _symbolTable.PushScope();
+            using var promiseMask = new PromiseValueMask(this, tryStmt.CatchVariable == PromiseValueName);
             if (tryStmt.CatchVariable != null)
             {
                 var catchType = tryStmt.CatchType != null ? ResolveType(tryStmt.CatchType) : new TsClassType("Error");
@@ -6340,7 +6428,7 @@ public sealed class Binder
 
     private BoundAwaitExpression BindAwait(AwaitExpressionSyntax awaitExpr)
     {
-        var expr = BindExpression(awaitExpr.Expression);
+        var expr = TryBindImmediateNativePromiseResolve(awaitExpr.Expression) ?? BindExpression(awaitExpr.Expression);
 
         if (expr.Type is TsPromiseType promiseType)
         {
@@ -6349,6 +6437,32 @@ public sealed class Binder
 
         _diagnostics.Warning("Awaiting non-promise type", awaitExpr.Range.Start);
         return new BoundAwaitExpression(expr, expr.Type);
+    }
+
+    private BoundNode? TryBindImmediateNativePromiseResolve(ExpressionSyntax operand)
+    {
+        if (operand is not CallExpressionSyntax
+            {
+                IsNullConditional: false, HasExplicitCallTypeArgumentList: false, TypeArguments.Count: 0,
+                Callee: MemberAccessExpressionSyntax
+                {
+                    IsNullConditional: false, MemberName: "resolve",
+                    Object: IdentifierExpressionSyntax { Name: PromiseValueName }
+                }
+            } call ||
+            call is TaggedTemplateSyntax ||
+            call.Arguments.Count > 1 || call.Arguments.Any(a => a is SpreadExpressionSyntax) ||
+            _hostHasPromiseValue || _hasLexicalPromiseValue || IsPromiseValueSymbol(_symbolTable.Lookup(PromiseValueName)))
+            return null;
+
+        // Recursive argument binding has no implicit native context. Only a
+        // separate, actually authored nested await can select another call.
+        var args = BindCallArguments(call.Arguments, null);
+        return new BoundCallExpression(new BoundVariableExpression(_immediatePromiseResolveCallee), args,
+            new TsPromiseType(args.Count == 0 ? TsType.Undefined : args[0].Type))
+        {
+            IsImmediateNativePromiseResolve = true
+        };
     }
 
     private BoundObjectLiteralExpression BindObjectLiteral(ObjectLiteralExpressionSyntax objLit, TsType? expectedType = null)
@@ -6820,7 +6934,9 @@ public sealed class Binder
     {
         // Desugars to an index-based loop over a VM-materialized iterable.
         // Spread, Array.from and for...of share the same runtime iterable policy.
-        var iterable = BindExpression(forOf.Iterable);
+        BoundNode iterable;
+        using (new PromiseValueMask(this, forOf.VariableName == PromiseValueName))
+            iterable = BindExpression(forOf.Iterable);
         TsType elementType = iterable.Type switch
         {
             TsArrayType arr => arr.ElementType,
@@ -6834,6 +6950,8 @@ public sealed class Binder
         }
 
         _symbolTable.PushScope();
+        using var promiseMask = new PromiseValueMask(this,
+            forOf.VariableName == PromiseValueName || OwnsPromiseValue(forOf.Body));
         int id = _forOfCounter++;
 
         var arrSym = new LocalSymbol($"$of_arr_{id}", new TsArrayType(elementType), forOf.Range, isConst: true);
@@ -6898,7 +7016,9 @@ public sealed class Binder
     {
         // Snapshot keys exactly once before the loop. This makes mutation during
         // iteration deterministic and prevents the body from observing host members.
-        var enumerable = BindExpression(forIn.Enumerable);
+        BoundNode enumerable;
+        using (new PromiseValueMask(this, forIn.VariableName == PromiseValueName))
+            enumerable = BindExpression(forIn.Enumerable);
         bool supported = enumerable.Type is TsAnyType or TsArrayType or TsClassType or TsInterfaceType ||
                          enumerable.Type == TsType.String;
         if (!supported)
@@ -6908,6 +7028,8 @@ public sealed class Binder
         }
 
         _symbolTable.PushScope();
+        using var promiseMask = new PromiseValueMask(this,
+            forIn.VariableName == PromiseValueName || OwnsPromiseValue(forIn.Body));
         int id = _forOfCounter++;
         var keysType = new TsArrayType(TsType.String);
         var keysSym = new LocalSymbol($"$in_keys_{id}", keysType, forIn.Range, isConst: true);

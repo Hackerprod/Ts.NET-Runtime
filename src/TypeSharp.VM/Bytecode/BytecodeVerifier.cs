@@ -324,6 +324,8 @@ public static partial class BytecodeVerifier
     private static void VerifyFunctionCore(BytecodeFunction function, bool collectObjectKeys, ref bool objectKeys)
     {
         ArgumentNullException.ThrowIfNull(function);
+        if (function.Name == BytecodeModule.NativePromiseResolveCallOperand)
+            Fail(function, "native Promise resolve operand is not a function name");
         var code = function.Instructions;
         var boundaries = new HashSet<int> { 0 };
         var branches = new List<int>();
@@ -459,6 +461,20 @@ public static partial class BytecodeVerifier
     private static void ValidateOperands(BytecodeFunction function, byte opcode, byte[] code, int offset,
         List<int> branches)
     {
+        // Only executable target roles are reserved; this spelling remains a
+        // valid ordinary string or property key.
+        if (opcode is Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or
+            Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure or
+            Opcodes.CallTemplateMethod or Opcodes.CheckTemplateReceiver or
+            Opcodes.LoadGlobal or Opcodes.StoreGlobal or Opcodes.TypeCheck)
+        {
+            int index = ReadInt32(code, offset);
+            if ((uint)index < (uint)function.StringConstants.Length &&
+                function.StringConstants[index] == BytecodeModule.NativePromiseResolveCallOperand &&
+                (opcode != Opcodes.Call || ReadInt32(code, offset + 4) is not (0 or 1)))
+                Fail(function, "native Promise resolve operand requires CALL with zero or one argument");
+        }
+
         switch (opcode)
         {
             case Opcodes.AddOrdinaryPlus:

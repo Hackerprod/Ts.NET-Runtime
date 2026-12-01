@@ -71,6 +71,7 @@ public sealed class BytecodeModule
     internal static bool IsNativeDateStaticOperand(string name) => DateStaticOperand.IsAcquisition(name);
     internal const string NativeBigIntValueOperand = BigIntValueOperand.Acquire;
     internal const string NativeBigIntCallOperand = BigIntValueOperand.DirectCall;
+    internal const string NativePromiseResolveCallOperand = PromiseResolveOperand.DirectCall;
     internal const string NativeStringValueOperand = StringValueOperand.Acquire;
     internal const string StringObjectLiteralOperand = StringValueOperand.ObjectLiteral;
     public string Name { get; }

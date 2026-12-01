@@ -1935,7 +1935,10 @@ public sealed class Parser
                 Expect(TokenKind.OpenParen);
                 var args = ParseArguments();
                 Expect(TokenKind.CloseParen);
-                expr = new CallExpressionSyntax(expr, typeArguments, args, new SourceRange(expr.Range.Start, Peek(-1).Location));
+                expr = new CallExpressionSyntax(expr, typeArguments, args, new SourceRange(expr.Range.Start, Peek(-1).Location))
+                {
+                    HasExplicitCallTypeArgumentList = true
+                };
             }
             else if (Check(TokenKind.OpenParen))
             {
@@ -2145,14 +2148,14 @@ public sealed class Parser
                 Advance();
                 isGenerator = true;
             }
-            if (IsMemberNameToken(Peek().Kind) && Peek(1).Kind == TokenKind.OpenParen)
-                Advance();
+            string? selfName = IsMemberNameToken(Peek().Kind) && Peek(1).Kind == TokenKind.OpenParen
+                ? Advance().Text : null;
             var parameters = ParseParameterList();
             TypeSyntax? returnType = Check(TokenKind.Colon) ? ParseTypeAnnotation() : null;
             var body = ParseBlock();
             return new LambdaExpressionSyntax(parameters, returnType, body, false,
                 new SourceRange(functionKeyword.Location, body.Range.End), isGenerator)
-                { IsOrdinaryFunction = true };
+                { IsOrdinaryFunction = true, OrdinarySelfName = selfName };
         }
 
         if (Check(TokenKind.ClassKeyword))

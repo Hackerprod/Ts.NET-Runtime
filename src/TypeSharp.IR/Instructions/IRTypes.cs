@@ -11,6 +11,12 @@ internal static class TextEncoderOperand
     internal const string Encode = "<text-encoder>::encode";
 }
 
+// No source identifier, managed qualification, or callable acquisition.
+internal static class PromiseResolveOperand
+{
+    internal const string DirectCall = "<native Promise resolve>";
+}
+
 internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
 
 // Internal value operand, outside the script identifier grammar. Not a

@@ -224,6 +224,7 @@ public sealed class BoundCallExpression : BoundNode
     internal bool IsDirectIdentifierCall { get; init; }
     internal bool IsDirectNativeString { get; init; }
     internal bool IsNativeTextEncode { get; init; }
+    internal bool IsImmediateNativePromiseResolve { get; init; }
     internal bool IsTagged { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public bool PacksArrayFromSpread { get; internal init; }

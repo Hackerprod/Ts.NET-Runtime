@@ -1723,6 +1723,15 @@ public sealed partial class Interpreter
                     int argCount = ReadInt32(bytecode, ref frame.InstructionPointer);
 
                     var calleeName = strings[funcIdx];
+                    if (calleeName == BytecodeModule.NativePromiseResolveCallOperand)
+                    {
+                        if (argCount is not (0 or 1))
+                            throw new InvalidOperationException("Invalid native Promise resolve call arity");
+                        ctx.CheckCancellation();
+                        frame.Push(NativePromiseStatics.Resolve(argCount == 0 ? TsValue.Void : frame.Pop(), module, ctx));
+                        break;
+                    }
+
                     // Compiler-proven intrinsic calls select their canonical value. Legacy
                     // bare BigInt calls may also name a managed declaration.
                     bool managedBigInt = calleeName == "BigInt" && module.FunctionIndex.ContainsKey(calleeName);
@@ -4313,7 +4322,7 @@ public sealed partial class Interpreter
         return new TsThrownException(TsValue.FromObject(error));
     }
 
-    private static bool CanUseOrdinaryIndexReceiver(TsObjectValue value, BytecodeModule module, ExecutionContext context) =>
+    internal static bool CanUseOrdinaryIndexReceiver(TsObjectValue value, BytecodeModule module, ExecutionContext context) =>
         IsOrdinaryIndexLiteral(value, module, context) &&
         // The old literal sentinel also goes through ordinary ctor lookup.
         !module.FunctionIndex.ContainsKey("Object::.ctor");

@@ -243,6 +243,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var callReserved = new HashSet<string>(valueReserved, StringComparer.Ordinal);
         callReserved.UnionWith(_interpreter.HostFunctionNames);
         callReserved.Add(BytecodeModule.NativeBigIntCallOperand);
+        callReserved.Add(BytecodeModule.NativePromiseResolveCallOperand);
         callReserved.Add(Interpreter.PackedArrayConstructorCall);
         callReserved.Add(Interpreter.PackedArrayFromCall);
         _callReservedNames = callReserved;

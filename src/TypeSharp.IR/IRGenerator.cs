@@ -2632,6 +2632,13 @@ public sealed partial class IRGenerator
     {
         if (call.OrdinaryErrorConstruction != null)
             throw new InvalidOperationException("Ordinary Error subclass super must be a direct statement");
+        if (call.IsImmediateNativePromiseResolve)
+        {
+            foreach (var argument in call.Arguments) GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, call.Arguments.Count, PromiseResolveOperand.DirectCall));
+            return;
+        }
+
         if (call.IsNativeTextEncode)
         {
             GenerateExpression(((BoundMemberAccessExpression)call.Callee).Object);

@@ -229,6 +229,7 @@ public sealed class UnaryExpressionSyntax : ExpressionSyntax
 public class CallExpressionSyntax : ExpressionSyntax
 {
     internal bool HasPlainSuperCall { get; init; }
+    internal bool HasExplicitCallTypeArgumentList { get; init; }
     internal bool WasParenthesized { get; set; }
     public ExpressionSyntax Callee { get; }
     public List<TypeSyntax> TypeArguments { get; }
@@ -393,6 +394,7 @@ public sealed class LambdaExpressionSyntax : ExpressionSyntax
     public SyntaxNode Body { get; }
     public bool IsAsync { get; }
     public bool IsOrdinaryFunction { get; init; }
+    internal string? OrdinarySelfName { get; init; }
     public bool IsGenerator { get; }
     public List<GenericParameterSyntax> GenericParameters { get; } = new();
 
