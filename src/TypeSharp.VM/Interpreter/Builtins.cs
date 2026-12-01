@@ -357,6 +357,10 @@ public static class Builtins
             ["parseFloat"] = args => Num(ParseFloatPrefix(GlobalParseFloatText(NumberSlot(args)))),
             ["isNaN"] = args => Bool(double.IsNaN(MathNumber(NumberSlot(args)))),
             ["isFinite"] = args => Bool(double.IsFinite(MathNumber(NumberSlot(args)))),
+            [NativeUri.EncodeComponent] = args => NativeUri.Invoke(NativeUri.EncodeComponent, args, null),
+            [NativeUri.DecodeComponent] = args => NativeUri.Invoke(NativeUri.DecodeComponent, args, null),
+            [NativeUri.Encode] = args => NativeUri.Invoke(NativeUri.Encode, args, null),
+            [NativeUri.Decode] = args => NativeUri.Invoke(NativeUri.Decode, args, null),
             ["String"] = NativeString.ConvertValue,
             ["Boolean"] = args => Bool(args.Length > 0 && Interpreter.AsBool(args[0])),
             ["BigInt"] = args => ToBigInt(args.Length == 0 ? TsValue.Void : args[0]),
@@ -632,6 +636,11 @@ public static class Builtins
         var t = new Dictionary<string, Func<TsValue[], TsValue>>(StringComparer.Ordinal);
         foreach (var (name, policy) in MathTable) t.Add(name, policy.Kernel);
         foreach (var (name, kernel) in rest) t.Add(name, kernel);
+        foreach (var member in NativeUrlSearchParams.Members)
+        {
+            string qualified = NativeUrlSearchParams.Prefix + member;
+            t.Add(qualified, args => NativeUrlSearchParams.Invoke(qualified, args, null));
+        }
         return t;
     }
 

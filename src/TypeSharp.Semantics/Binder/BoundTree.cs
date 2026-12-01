@@ -502,6 +502,7 @@ public sealed class BoundNewExpression : BoundNode
     internal bool IsNativeStringBox { get; init; }
     internal bool IsNativeTextEncoder { get; init; }
     internal bool IsProvenBuiltinDate { get; init; }
+    internal bool IsProvenBuiltinUrlSearchParams { get; init; }
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
     internal ClassSymbol? TaggedDeclaredAllocation { get; init; }
     internal ClassSymbol? DeclaredInstanceofAllocation { get; set; }

@@ -2410,6 +2410,15 @@ public sealed partial class Interpreter
                         break;
                     }
 
+                    if (typeName == TypeSharp.IR.UrlSearchParamsOperand.Construct)
+                    {
+                        var args = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--)
+                            args[i] = frame.Pop();
+                        frame.Push(NativeUrlSearchParams.Construct(args, ctx));
+                        break;
+                    }
+
                     if (typeName == "Map")
                     {
                         var args = new TsValue[argCount];
@@ -2436,7 +2445,7 @@ public sealed partial class Interpreter
 
                     // JS-style error objects: constructor argument becomes the
                     // message field so thrown errors surface readable text.
-                    if (typeName is "Error" or "RangeError" or "TypeError" &&
+                    if (typeName is "Error" or "RangeError" or "TypeError" or "URIError" &&
                         !module.FunctionIndex.ContainsKey($"{typeName}::.ctor"))
                     {
                         if (argCount > 0)
@@ -2992,7 +3001,7 @@ public sealed partial class Interpreter
     {
         "Array::map", "Array::filter", "Array::forEach", "Array::reduce",
         "Array::some", "Array::every", "Array::find", "Array::findIndex", "Array::findLast", "Array::findLastIndex",
-        "Array::sort", "Array::flatMap", "Array::from", "Map::forEach", "Set::forEach"
+        "Array::sort", "Array::flatMap", "Array::from", "Map::forEach", "Set::forEach", NativeUrlSearchParams.ForEach
     };
 
     private TsValue ExecuteMapMemberOperation(string name, int arity, BytecodeModule module,
@@ -3118,6 +3127,17 @@ public sealed partial class Interpreter
         TsValue Invoke(TsValue callee, params TsValue[] callArgs) =>
             InvokeCallable(callee, callArgs, module, ctx, frame);
 
+        if (name == NativeUrlSearchParams.ForEach)
+        {
+            var uspState = NativeUrlSearchParams.RequireState(args);
+            var uspCallback = args.Length > 1 ? args[1] : TsValue.Void;
+            if (uspCallback is not TsFunctionValue)
+                throw Builtins.ArrayScriptError("TypeError", "The \"callback\" argument must be of type function");
+            for (int i = 0; i < uspState.Pairs.Count; i++) // live: observes appends and removals
+                Invoke(uspCallback, TsValue.FromString(uspState.Pairs[i].Value), TsValue.FromString(uspState.Pairs[i].Key), args[0]);
+            return TsValue.Void;
+        }
+
         if (name == "Array::from")
         {
             var mapFn = args.Length > 1 && args[1] is not TsVoid ? args[1] : null;
@@ -3141,7 +3161,7 @@ public sealed partial class Interpreter
 
             bool hasLiveMapper = mapFn is TsFunctionValue function
                 && !function.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal);
-            if (source is TsObjectValue objectValue)
+            if (source is TsObjectValue objectValue && objectValue.Value.NativeUrlSearchParams is null)
             {
                 var fields = objectValue.Value.Fields;
                 int length = fields.TryGetValue("length", out var rawLength) ? ArrayFromLength(rawLength) : 0;
@@ -3838,6 +3858,7 @@ public sealed partial class Interpreter
     {
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, fieldName),
         TsObjectValue { Value.NativeDateTimestamp: not null } date => NativeDate.ReadProperty(date, fieldName),
+        TsObjectValue { Value.NativeUrlSearchParams: { } usp } uspObj => NativeUrlSearchParams.ReadProperty(uspObj, fieldName, usp),
         TsObjectValue objVal => objVal.Value.GetField(fieldName),
         TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, fieldName),
         TsArrayValue matchArray when fieldName != "length" && matchArray.ReadMatchProperty(fieldName) is { } property => property,
@@ -4231,6 +4252,11 @@ public sealed partial class Interpreter
     {
         if (name == "BigInt")
             return InvokeBigInt(NativeBigInt.Root, args, module, context, caller);
+
+        if (NativeUri.IsName(name))
+            return NativeUri.Invoke(name, args, context);
+        if (NativeUrlSearchParams.IsName(name))
+            return NativeUrlSearchParams.Invoke(name, args, context);
 
         if (name == NativeJsonParse.Name)
             return NativeJsonParse.Parse(args, context, context.CanSelectObjectKeys(module));
@@ -5675,6 +5701,8 @@ public sealed partial class Interpreter
                     result.Add(new TsArrayValue(pair));
                 }
                 return result;
+            case TsObjectValue { Value.NativeUrlSearchParams: { } uspState }:
+                return ((TsArrayValue)NativeUrlSearchParams.Entries(uspState)).Value;
             case TsObjectValue objectValue when objectValue.Value.GetField("length") is not TsNull and not TsVoid:
             {
                 int length = AsInt32(objectValue.Value.GetField("length"));

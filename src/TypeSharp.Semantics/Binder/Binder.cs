@@ -188,7 +188,7 @@ public sealed class Binder
 
     private static bool IsOrdinaryErrorOwnerName(string name) =>
         !name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
-        name is not ("Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or
+        name is not ("Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or "URIError" or
             "Array" or "ReadonlyArray" or "ArrayBuffer" or "Uint8Array" or "Uint8ClampedArray" or
             "Map" or "Set" or "Date" or "RegExp" or "Promise" or "Function" or "Generator" or
             "Boolean" or "BigInt" or "Symbol" or "Math" or "Number" or "String" or "JSON" or
@@ -413,6 +413,7 @@ public sealed class Binder
     private FunctionSymbol? _builtinBigInt;
     private FunctionSymbol? _builtinStringConversion;
     private ClassSymbol? _builtinDateClass;
+    private ClassSymbol? _builtinUrlSearchParamsClass;
     // Value binding only; the shell has no source-visible method map or type entry.
     private readonly ClassSymbol _builtinObjectNamespace = new("<object-keys>", new TsClassType("Object"), default);
     private readonly HashSet<LocalSymbol> _objectNamespaceAliases = new(ReferenceEqualityComparer.Instance);
@@ -747,6 +748,8 @@ public sealed class Binder
         _builtinDateClass = dateConstructor;
         _symbolTable.Define(dateConstructor);
 
+        DefineBuiltinUrlSearchParams();
+
         var jsonGlobal = new TsClassType("JSON");
         jsonGlobal.Methods["stringify"] = new TsMethod("stringify", TsType.String, new List<TsParameter>());
         jsonGlobal.Methods["parse"] = new TsMethod("parse", TsType.Any, new List<TsParameter>());
@@ -757,10 +760,40 @@ public sealed class Binder
         DefineGlobalFunction("parseFloat", TsType.Number);
         DefineGlobalFunction("isNaN", TsType.Bool);
         DefineGlobalFunction("isFinite", TsType.Bool);
+        foreach (var uriName in new[] { "encodeURIComponent", "decodeURIComponent", "encodeURI", "decodeURI" })
+            DefineGlobalFunction(uriName, TsType.String).TargetName = "$uri::" + uriName;
         _builtinStringConversion = DefineGlobalFunction("String", TsType.String);
         _builtinNumberConversion = DefineGlobalFunction("Number", TsType.Number);
         DefineGlobalFunction("Boolean", TsType.Bool);
         _builtinBigInt = DefineGlobalFunction("BigInt", TsType.BigInt);
+    }
+
+    // URLSearchParams: ordinary nominal class type whose members are native kernels
+    // (state lives in a hidden slot of the TsObject, like Date). Parameters are
+    // dynamic (any); the runtime applies ToString.
+    private void DefineBuiltinUrlSearchParams()
+    {
+        var type = new TsClassType("URLSearchParams");
+        TsParameter P(string name, bool optional = false) => new(name, TsType.Any) { HasDefault = optional };
+        var strings = new TsArrayType(TsType.String);
+        type.Constructor = new TsMethod("constructor", TsType.Void, [P("init", optional: true)]);
+        type.Methods["append"] = new TsMethod("append", TsType.Void, [P("name"), P("value")]);
+        type.Methods["delete"] = new TsMethod("delete", TsType.Void, [P("name"), P("value", optional: true)]);
+        type.Methods["get"] = new TsMethod("get", new TsNullableType(TsType.String), [P("name")]);
+        type.Methods["getAll"] = new TsMethod("getAll", strings, [P("name")]);
+        type.Methods["has"] = new TsMethod("has", TsType.Bool, [P("name"), P("value", optional: true)]);
+        type.Methods["set"] = new TsMethod("set", TsType.Void, [P("name"), P("value")]);
+        type.Methods["sort"] = new TsMethod("sort", TsType.Void, []);
+        type.Methods["toString"] = new TsMethod("toString", TsType.String, []);
+        type.Methods["forEach"] = new TsMethod("forEach", TsType.Void, [P("callback")]);
+        type.Methods["keys"] = new TsMethod("keys", strings, []);
+        type.Methods["values"] = new TsMethod("values", strings, []);
+        type.Methods["entries"] = new TsMethod("entries", new TsArrayType(strings), []);
+        foreach (var method in type.Methods.Values) method.RuntimeName = "<native>" + method.Name;
+        type.Properties["size"] = new TsProperty("size", TsType.Number) { IsReadonly = true };
+        _classTypes["URLSearchParams"] = type;
+        _builtinUrlSearchParamsClass = new ClassSymbol("URLSearchParams", type, default);
+        _symbolTable.Define(_builtinUrlSearchParamsClass);
     }
 
     private FunctionSymbol DefineGlobalFunction(string name, TsType returnType)
@@ -1043,7 +1076,7 @@ public sealed class Binder
             result = inert && _mathClasses[symbol].IsOrdinary &&
                 declaration.ImplementedInterfaces.Count == 0 && !symbol.IsExported && namedExports?.Contains(name) != true &&
                 !disallowedMember && !name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
-                name is not ("Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or
+                name is not ("Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or "URIError" or
                     "Array" or "ReadonlyArray" or "ArrayBuffer" or "Uint8Array" or "Uint8ClampedArray" or
                     "Map" or "Set" or "Date" or "RegExp" or "Promise" or "Function" or "Generator" or
                     "Boolean" or "BigInt" or "Symbol" or "Math" or "Number" or "String" or "JSON" or
@@ -6423,6 +6456,10 @@ public sealed class Binder
             MathDeclaredAllocation = mathAllocation,
             TaggedDeclaredAllocation = mathAllocation,
             IsNativeStringBox = nativeString,
+            IsProvenBuiltinUrlSearchParams = type is TsClassType { Name: "URLSearchParams" } &&
+                newExpr.Type is NamedTypeSyntax { Name: "URLSearchParams", TypeArguments.Count: 0 } &&
+                _builtinUrlSearchParamsClass != null &&
+                ReferenceEquals(_symbolTable.Lookup("URLSearchParams"), _builtinUrlSearchParamsClass),
             IsProvenBuiltinDate = type is TsClassType { Name: "Date" } &&
                 newExpr.Type is NamedTypeSyntax { Name: "Date", TypeArguments.Count: 0 } &&
                 _builtinDateClass != null && ReferenceEquals(_symbolTable.Lookup("Date"), _builtinDateClass)

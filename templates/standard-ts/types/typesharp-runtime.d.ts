@@ -304,3 +304,36 @@ interface TextEncoder {
     encode(input: string): Uint8Array;
 }
 declare const TextEncoder: { new (): TextEncoder };
+
+// URI component functions (ECMA-262). Malformed input throws URIError.
+declare function encodeURIComponent(value: string | number | boolean): string;
+declare function encodeURI(value: string | number | boolean): string;
+declare function decodeURIComponent(value: string | number | boolean): string;
+declare function decodeURI(value: string | number | boolean): string;
+interface URIError {
+    name: string;
+    message: string;
+}
+declare const URIError: { new (message?: string): URIError };
+
+// WHATWG URLSearchParams. keys/values/entries return snapshot arrays, not live iterators;
+// forEach is live. for-of and spread over a URLSearchParams yield [name, value] pairs.
+// Iterate with `for (const e of params)` and e[0] / e[1].
+interface URLSearchParams {
+    readonly size: number;
+    append(name: string, value: string): void;
+    delete(name: string, value?: string): void;
+    get(name: string): string | null;
+    getAll(name: string): string[];
+    has(name: string, value?: string): boolean;
+    set(name: string, value: string): void;
+    sort(): void;
+    toString(): string;
+    forEach(callback: (value: string, key: string, parent: URLSearchParams) => void): void;
+    keys(): string[];
+    values(): string[];
+    entries(): [string, string][];
+}
+declare const URLSearchParams: {
+    new (init?: string | Record<string, string> | readonly (readonly [string, string])[] | URLSearchParams): URLSearchParams;
+};

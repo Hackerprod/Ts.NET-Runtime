@@ -255,7 +255,7 @@ public static partial class BytecodeVerifier
     {
         if (owner == null || owner.Length == 0 || owner.Length > MaxMathHookOwnerBytes || owner[0] == '\uFEFF' ||
             owner.Contains('.') || owner.Contains(':') || owner.StartsWith("$class_expr_", StringComparison.Ordinal) ||
-            owner is "Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or
+            owner is "Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or "URIError" or
                 "Array" or "ReadonlyArray" or "ArrayBuffer" or "Uint8Array" or "Uint8ClampedArray" or
                 "Map" or "Set" or "Date" or "RegExp" or "Promise" or "Function" or "Generator" or
                 "Boolean" or "BigInt" or "Symbol" or "Math" or "Number" or "String" or "JSON" or "console" or "Console" or "List")

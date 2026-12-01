@@ -3987,7 +3987,8 @@ public sealed partial class IRGenerator
         }
 
         var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count,
-            newExpr.IsProvenBuiltinDate ? DateMemberOperand.Construct : className);
+            newExpr.IsProvenBuiltinUrlSearchParams ? UrlSearchParamsOperand.Construct
+            : newExpr.IsProvenBuiltinDate ? DateMemberOperand.Construct : className);
         _currentBlock!.Instructions.Add(op);
         if (newExpr.TaggedDeclaredAllocation != null && !_taggedAllocations.TryAdd(newExpr, op))
             _taggedAllocations[newExpr] = null; // ambiguous producer

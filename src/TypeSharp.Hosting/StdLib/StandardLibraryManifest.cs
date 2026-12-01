@@ -36,6 +36,20 @@ public static class StandardLibraryManifest
             "WeakMap, Symbol.iterator as a user-visible method and custom iterator closing are outside this capability.",
             ["Map_SupportsTypedLookupMutationAndSameValueZeroKeys", "Map_PreservesInsertionOrderAndUsesSameValueZero", "Map_ForEach_UsesLiveOrderedCollection"]),
         new(
+            "UriFunctions",
+            "encodeURIComponent, encodeURI, decodeURIComponent, decodeURI, URIError",
+            StandardCapabilityStatus.Supported,
+            "ECMA-262 semantics: UTF-8 percent encoding with uppercase hex, lone surrogates and malformed or invalid UTF-8 sequences throw URIError (name URIError, message URI malformed); decodeURI keeps escapes of reserved characters. Arguments are converted with ToString. A user function with the same name shadows the builtin.",
+            "escape and unescape are not provided; instanceof URIError is unsupported like other builtin errors.",
+            ["EncodeComponent", "DecodeMalformedIsUriError", "UserDeclarationsShadowBuiltins"]),
+        new(
+            "URLSearchParams",
+            "URLSearchParams: constructor(string|record|pairs|URLSearchParams), size, append, delete, get, getAll, has, set, sort, toString, forEach, keys, values, entries, for-of and spread",
+            StandardCapabilityStatus.Supported,
+            "WHATWG application/x-www-form-urlencoded parsing (plus as space, lossy UTF-8 percent decoding, no throw) and serialization (lone surrogates become U+FFFD). sort is stable by UTF-16 code unit. forEach is live; keys, values and entries return snapshot arrays; for-of and spread yield [name, value] arrays. Arguments are converted with ToString. A user class with the same name shadows the builtin.",
+            "Live iterator objects, Symbol.iterator as a user-visible method and URL are outside this capability.",
+            ["ParseAndAccessors", "ForOfAndSpread", "UserClassNamedUrlSearchParamsWins"]),
+        new(
             "Set",
             "Set<T>: size, add, has, delete, clear, keys, values, entries, forEach",
             StandardCapabilityStatus.Supported,

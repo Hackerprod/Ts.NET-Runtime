@@ -18,7 +18,7 @@ internal sealed class TaggedReferenceProofs
     internal static bool IsManagedAllocationOperand(string owner) => owner.Length is > 0 and <= MaxKeyBytes &&
         !owner.Contains(':') && !owner.Contains('.') &&
         owner is not ("Object" or "Unknown" or "$Box" or "Uint8Array" or "Date" or "Map" or "Set" or
-            "Error" or "RangeError" or "TypeError" or BytecodeModule.StringObjectLiteralOperand);
+            "Error" or "RangeError" or "TypeError" or "URIError" or BytecodeModule.StringObjectLiteralOperand);
     internal sealed record Allocation(object Seal, string Owner, BytecodeFunction Producer);
     internal sealed record Lookup(Allocation Origin, IReadOnlyDictionary<string, (bool Getter, BytecodeFunction Body)> Members);
     internal IReadOnlyList<TaggedGroup> Groups { get; }

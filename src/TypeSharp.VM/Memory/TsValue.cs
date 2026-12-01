@@ -455,6 +455,14 @@ public sealed class TsObject
     internal bool IsDeclaredClass(object identity, object context) =>
         ReferenceEquals(_declaredClass, identity) && ReferenceEquals(_declaredClassContext, context);
 
+    // Native URLSearchParams brand and list; null means an ordinary object.
+    internal TypeSharp.VM.Interpreter.NativeUrlSearchParams.State? NativeUrlSearchParams { get; set; }
+
+    // String conversion of a URLSearchParams is its query string.
+    public override string ToString() => NativeUrlSearchParams is { } usp
+        ? TypeSharp.VM.Interpreter.NativeUrlSearchParams.Serialize(usp)
+        : base.ToString() ?? nameof(TsObject);
+
     internal object? TaggedAllocation { get; set; }
     internal object? TaggedRealm { get; set; }
     internal Uint8LengthOrigin? Uint8LengthOrigin { get; set; }
@@ -1291,6 +1299,8 @@ public sealed class TsHeap
 
     // Charge the retained metadata when a runtime value gets a String seal.
     internal void AccountTextEncoderBytes(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
+
+    internal void AccountNativeBytes(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 
     internal void AccountBigIntBytes(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 

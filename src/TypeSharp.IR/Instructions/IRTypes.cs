@@ -11,6 +11,11 @@ internal static class TextEncoderOperand
     internal const string Encode = "<text-encoder>::encode";
 }
 
+internal static class UrlSearchParamsOperand
+{
+    internal const string Construct = "<url-search-params>::construct";
+}
+
 // No source identifier, managed qualification, or callable acquisition.
 internal static class PromiseResolveOperand
 {
