@@ -71,6 +71,18 @@ public sealed class Parser
             {
                 Advance();
                 isDefault = true;
+
+                // `export default name;` is `export { name as default };`
+                if (IsPlainIdentifier(Peek()) && EndsDefaultExportedName(Peek(1), Peek().Location))
+                {
+                    var nameToken = Advance();
+                    if (Check(TokenKind.Semicolon))
+                        Advance();
+                    var specifier = new NamedImportSyntax(nameToken.Text, "default",
+                        new SourceRange(nameToken.Location, nameToken.Location));
+                    return new ExportDeclarationSyntax(ExportDeclarationKind.Named, new[] { specifier }, null, false,
+                        new SourceRange(exportKw.Location, Previous().Location));
+                }
             }
             var decl = ParseDeclaration();
             if (decl is DeclarationSyntax declSyntax)
@@ -98,6 +110,12 @@ public sealed class Parser
         var declaration = ParseDeclaration();
         return declaration ?? ParseStatement();
     }
+
+    // The token after `export default <identifier>` ends the statement: `;`, a
+    // closing brace, end of input, or a new line (automatic semicolon insertion).
+    private static bool EndsDefaultExportedName(Token next, SourceLocation nameLocation) =>
+        next.Kind is TokenKind.Semicolon or TokenKind.CloseBrace or TokenKind.EOF ||
+        next.Location.Line > nameLocation.Line;
 
     private SyntaxNode? ParseDeclaration()
     {

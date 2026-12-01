@@ -157,6 +157,12 @@ public sealed class FunctionSymbol : Symbol
     // Set on import aliases: the exported function name to call at runtime.
     public string? TargetName { get; set; }
 
+    // Module id of the source file that declares the function. Set by the
+    // multi-module compilation once the declaring module is bound; the
+    // linker uses it to resolve calls to the exporter's (possibly renamed)
+    // function when two modules declare the same function name.
+    public string? OwnerModuleId { get; set; }
+
     public FunctionSymbol(string name, TypeSystem.TsType returnType, SourceRange location)
         : base(name, returnType, location) { }
 }
@@ -222,5 +228,32 @@ public sealed class ModuleSymbol : Symbol
         : base(name, TypeSystem.TsType.Void, location)
     {
         FilePath = filePath;
+    }
+}
+
+/// <summary>
+/// Operand spelling for a call or function value that targets a function
+/// declared in another module: U+0001, owner module id, U+0001, function name.
+/// The linker resolves it to the exporter's linked function name, which differs
+/// from the plain name when several modules declare the same function name.
+/// </summary>
+public static class ImportedFunctionOperand
+{
+    private const char Separator = '\u0001';
+
+    public static string Qualify(string ownerModuleId, string functionName) =>
+        $"{Separator}{ownerModuleId}{Separator}{functionName}";
+
+    public static bool TryParse(string operand, out string ownerModuleId, out string functionName)
+    {
+        ownerModuleId = functionName = string.Empty;
+        if (operand.Length < 3 || operand[0] != Separator)
+            return false;
+        int second = operand.IndexOf(Separator, 1);
+        if (second < 0)
+            return false;
+        ownerModuleId = operand[1..second];
+        functionName = operand[(second + 1)..];
+        return true;
     }
 }

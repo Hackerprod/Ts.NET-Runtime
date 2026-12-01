@@ -306,9 +306,16 @@ public sealed partial class Interpreter
 
     private void EnsureModuleInitializers(BytecodeModule module, ExecutionContext ctx)
     {
-        foreach (var functionName in module.FunctionIndex.Keys
-            .Where(name => name.StartsWith("$module_init_", StringComparison.Ordinal))
-            .OrderBy(name => name, StringComparer.Ordinal))
+        // Linked images carry the dependency order of their modules; any
+        // initialiser not listed there (a lone compiled module) runs afterwards
+        // in ordinal order.
+        var ordered = module.ModuleInitOrder ?? Array.Empty<string>();
+        foreach (var functionName in ordered
+            .Where(module.FunctionIndex.ContainsKey)
+            .Concat(module.FunctionIndex.Keys
+                .Where(name => name.StartsWith("$module_init_", StringComparison.Ordinal) && !ordered.Contains(name))
+                .OrderBy(name => name, StringComparer.Ordinal))
+            .ToList())
         {
             if (!ctx.InitializedModules.Add(functionName))
                 continue;

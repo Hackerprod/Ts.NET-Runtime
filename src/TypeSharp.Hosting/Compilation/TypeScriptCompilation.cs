@@ -54,9 +54,17 @@ public sealed class TypeScriptCompilation
     private readonly Dictionary<string, CompilationUnit> _units = new();
     private readonly Dictionary<string, CompiledModule> _compiledModules = new();
     private readonly IReadOnlyDictionary<string, Symbol>? _globalSymbols;
+    private readonly List<string> _moduleOrder = new();
 
     public DiagnosticBag Diagnostics => _diagnostics;
     public IReadOnlyDictionary<string, CompiledModule> CompiledModules => _compiledModules;
+
+    /// <summary>
+    /// Ids of the successfully compiled modules in dependency (topological) order:
+    /// every module appears after all the modules it imports. Module initialisers
+    /// must run in this order. Filled by <see cref="Compile"/>.
+    /// </summary>
+    public IReadOnlyList<string> ModuleOrder => _moduleOrder;
 
     public TypeScriptCompilation(string sourceRoot, IReadOnlyDictionary<string, Symbol>? globalSymbols = null)
     {
@@ -351,6 +359,11 @@ public sealed class TypeScriptCompilation
                 }
 
                 var boundTree = binder.Bind(unit.SyntaxTree);
+                foreach (var member in boundTree.Members)
+                {
+                    if (member is BoundFunctionDeclaration { Symbol: var declared })
+                        declared.OwnerModuleId = moduleId;
+                }
 
                 if (binder.Diagnostics.HasErrors)
                 {
@@ -512,8 +525,10 @@ public sealed class TypeScriptCompilation
         if (_diagnostics.HasErrors)
             return _compiledModules;
 
-        foreach (var (moduleId, boundTree) in boundFiles)
+        foreach (var moduleId in TopologicalSort())
         {
+            if (!boundFiles.TryGetValue(moduleId, out var boundTree))
+                continue;
             try
             {
                 var irGen = new IRGenerator();
@@ -529,6 +544,7 @@ public sealed class TypeScriptCompilation
                 var displayName = Path.GetFileNameWithoutExtension(unit.FilePath);
                 var compiled = new CompiledModule(moduleId, unit.FilePath, displayName, bytecode, boundTree);
                 _compiledModules[moduleId] = compiled;
+                _moduleOrder.Add(moduleId);
             }
             catch (Exception ex)
             {

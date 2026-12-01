@@ -9,6 +9,12 @@ public sealed class RuntimeGeneration
 {
     public int Id { get; }
     public ImmutableDictionary<string, TsModule> Modules { get; }
+
+    /// <summary>
+    /// Module ids in dependency (topological) order; module initialisers run in this order.
+    /// Modules missing from the list are initialised afterwards in ordinal order.
+    /// </summary>
+    public IReadOnlyList<string> ModuleInitOrder { get; }
     public int ActiveExecutions => Volatile.Read(ref _activeExecutions);
     public bool IsCurrent => Volatile.Read(ref _isCurrent) != 0;
     public DateTime CreatedAt { get; }
@@ -19,10 +25,14 @@ public sealed class RuntimeGeneration
     private int _activeExecutions;
     private int _isCurrent;
 
-    public RuntimeGeneration(int id, IReadOnlyDictionary<string, TsModule> modules)
+    public RuntimeGeneration(int id, IReadOnlyDictionary<string, TsModule> modules,
+        IReadOnlyList<string>? moduleInitOrder = null)
     {
         Id = id;
         Modules = modules.ToImmutableDictionary(StringComparer.Ordinal);
+        ModuleInitOrder = moduleInitOrder == null
+            ? Array.Empty<string>()
+            : Array.AsReadOnly(moduleInitOrder.ToArray());
         CreatedAt = DateTime.UtcNow;
     }
 

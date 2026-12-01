@@ -111,8 +111,15 @@ public sealed class NativePromiseResolveTests
         foreach (var source in rejected)
             await Reject(source, MissingPromise, MissingResolve);
         foreach (var clause in new[] { "* as Promise", "Promise, * as other", "other, * as Promise" })
-            await Reject("import " + clause + " from './peer'; " + member, MissingPromise, MissingResolve,
+        {
+            // A namespace import named Promise is a module namespace (RT-05): `Promise.resolve`
+            // resolves against the module exports, never to the intrinsic.
+            bool namespaceNamedPromise = clause.EndsWith("* as Promise", StringComparison.Ordinal);
+            await Reject("import " + clause + " from './peer'; " + member,
+                namespaceNamedPromise ? "'resolve' is not exported from module" : MissingPromise,
+                namespaceNamedPromise ? null : MissingResolve,
                 "export default function one() { return 1; }");
+        }
 
         foreach (var (source, peer, count) in new (string, string?, int)[]
         {

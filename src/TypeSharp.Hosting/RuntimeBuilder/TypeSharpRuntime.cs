@@ -7,6 +7,7 @@ using TypeSharp.Hosting.HotReload;
 using TypeSharp.Hosting.Compilation;
 using TypeSharp.Interop.HostExports;
 using TypeSharp.Semantics.Binder;
+using TypeSharp.Semantics.Symbols;
 using TypeSharp.Runtime.Generations;
 using TypeSharp.Runtime.Modules;
 using TypeSharp.VM.Interpreter;
@@ -96,6 +97,7 @@ public sealed class TypeSharpRuntimeBuilder
         filesToLoad.AddRange(_sourceFiles.Where(TypeScriptCompilation.IsExecutableTypeScriptFile));
 
         string? configuredSourceRoot = null;
+        IReadOnlyList<string> moduleOrder = Array.Empty<string>();
         if (filesToLoad.Count > 0)
         {
             var sourceRoot = DetermineSourceRoot(filesToLoad, _sourceDirectories);
@@ -116,6 +118,7 @@ public sealed class TypeSharpRuntimeBuilder
                 throw new InvalidOperationException($"Compilation failed:{Environment.NewLine}{diagnostics}");
             }
 
+            moduleOrder = compilation.ModuleOrder.ToArray();
             int generationId = moduleManager.Registry.NextGenerationId();
             foreach (var compiled in compiledModules.Values)
             {
@@ -139,7 +142,8 @@ public sealed class TypeSharpRuntimeBuilder
             hotReloadManager,
             _limits,
             configuredSourceRoot,
-            _hotReloadOptions);
+            _hotReloadOptions,
+            moduleOrder);
 
         if (_hotReloadEnabled)
         {
@@ -194,6 +198,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     private readonly ConcurrentDictionary<string, byte> _pendingReloads = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer? _reloadDebounceTimer;
     private RuntimeGeneration? _activeGeneration;
+    private readonly IReadOnlyList<string> _initialModuleOrder;
     private int _nextGenerationId;
     private bool _disposed;
 
@@ -226,8 +231,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         HotReloadManager? hotReloadManager,
         VMRuntimeLimits limits,
         string? configuredSourceRoot,
-        HotReloadOptions? hotReloadOptions = null)
+        HotReloadOptions? hotReloadOptions = null,
+        IReadOnlyList<string>? moduleInitOrder = null)
     {
+        _initialModuleOrder = moduleInitOrder ?? Array.Empty<string>();
         _interpreter = interpreter;
         _moduleManager = moduleManager;
         _hostRegistry = hostRegistry;
@@ -266,7 +273,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         }
 
         int genId = NextGenerationId;
-        var gen = new RuntimeGeneration(genId, modules) { SwappedAt = DateTime.UtcNow };
+        var gen = new RuntimeGeneration(genId, modules, _initialModuleOrder) { SwappedAt = DateTime.UtcNow };
         PublishGeneration(gen);
 
         if (_hotReloadManager != null)
@@ -371,9 +378,16 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     {
         lock (generation.ModuleStateLock)
         {
-            foreach (var functionName in linkedModule.FunctionIndex.Keys
-                .Where(name => name.StartsWith("$module_init_", StringComparison.Ordinal))
-                .OrderBy(name => name, StringComparer.Ordinal))
+            // Dependency order (imported modules first) comes from the linked
+            // image; initialisers it does not list run afterwards, ordinally.
+            var ordered = linkedModule.ModuleInitOrder ?? Array.Empty<string>();
+            var orderedSet = new HashSet<string>(ordered, StringComparer.Ordinal);
+            var initializers = ordered.Where(linkedModule.FunctionIndex.ContainsKey)
+                .Concat(linkedModule.FunctionIndex.Keys
+                    .Where(name => name.StartsWith("$module_init_", StringComparison.Ordinal) && !orderedSet.Contains(name))
+                    .OrderBy(name => name, StringComparer.Ordinal))
+                .ToList();
+            foreach (var functionName in initializers)
             {
                 if (!generation.InitializedModules.Add(functionName))
                 {
@@ -440,6 +454,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         if (duplicateFunctionNames.Any(OrdinaryErrorConstruction.IsPrivateConstructor))
             throw new InvalidOperationException("Duplicate private Error subclass constructor in linked source images");
+        var initializersByModule = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var module in generation.Modules.Values)
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
@@ -455,7 +470,14 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             for (int i = 0; i < original.Functions.Length; i++)
             {
                 var function = original.Functions[i];
-                var clone = CloneLinkedFunction(function, renameMap, callReservedNames, valueReservedNames);
+                var clone = CloneLinkedFunction(function, renameMap, callReservedNames, valueReservedNames,
+                    duplicateFunctionNames);
+                if (function.Name.StartsWith("$module_init_", StringComparison.Ordinal))
+                {
+                    if (!initializersByModule.TryGetValue(module.Name, out var moduleInitializers))
+                        initializersByModule[module.Name] = moduleInitializers = new List<string>();
+                    moduleInitializers.Add(clone.Name);
+                }
                 if (original.DeclaredClasses != null && declaredBase != 0)
                 {
                     var code = clone.Instructions;
@@ -677,10 +699,34 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             linked.TaggedReferences = new(taggedGroups, taggedSelections, taggedLoads);
         if (dotSites.Count != 0) linked.TypedDotTags = new(dotGroups, dotSites, dotLoads);
         if (declaredRows.Count != 0) linked.SetDeclaredClasses(declaredRows);
+        linked.ModuleInitOrder = BuildInitializerOrder(generation.ModuleInitOrder, initializersByModule);
         BytecodeVerifier.Verify(linked);
         linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
         linked.Uint8SlotOrigins?.AttachLinked(slotIdentity!.Token, slotRegistrations);
         return linked;
+    }
+
+    // Initialiser names of the linked image in dependency order. Each module's
+    // initialiser name is taken from its own bytecode; modules the generation
+    // has no order for come last, in ordinal order of their initialiser name.
+    private static List<string> BuildInitializerOrder(
+        IReadOnlyList<string> moduleOrder,
+        IReadOnlyDictionary<string, List<string>> initializersByModule)
+    {
+        var order = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var moduleId in moduleOrder)
+        {
+            if (!initializersByModule.TryGetValue(moduleId, out var names))
+                continue;
+            foreach (var name in names)
+                if (seen.Add(name))
+                    order.Add(name);
+        }
+        order.AddRange(initializersByModule.Values.SelectMany(names => names)
+            .Where(name => !seen.Contains(name))
+            .OrderBy(name => name, StringComparer.Ordinal));
+        return order;
     }
 
     internal static HashSet<string> FindDuplicateFunctionNames(IEnumerable<TsModule> modules)
@@ -752,7 +798,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         BytecodeFunction function,
         IReadOnlyDictionary<string, string> renameMap,
         IReadOnlySet<string> callReservedNames,
-        IReadOnlySet<string> valueReservedNames)
+        IReadOnlySet<string> valueReservedNames,
+        IReadOnlySet<string>? duplicateFunctionNames = null)
     {
         var name = renameMap.TryGetValue(function.Name, out var renamed)
             ? renamed
@@ -762,9 +809,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         // módulo fuente (§3.5): el byte[] se clona y la tabla se copia.
         var instructions = function.Instructions.ToArray();
         var stringConstants = function.StringConstants.ToList();
-        PatchFunctionReferenceOperands(
+        PatchFunctionReferenceOperandsCore(
             function.Name, instructions, stringConstants,
-            renameMap, callReservedNames, valueReservedNames);
+            renameMap, callReservedNames, valueReservedNames, duplicateFunctionNames);
 
         return new BytecodeFunction(
             name,
@@ -795,7 +842,18 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         List<string> stringConstants,
         IReadOnlyDictionary<string, string> renameMap,
         IReadOnlySet<string> callReservedNames,
-        IReadOnlySet<string> valueReservedNames)
+        IReadOnlySet<string> valueReservedNames) =>
+        PatchFunctionReferenceOperandsCore(functionName, instructions, stringConstants,
+            renameMap, callReservedNames, valueReservedNames, null);
+
+    private static void PatchFunctionReferenceOperandsCore(
+        string functionName,
+        byte[] instructions,
+        List<string> stringConstants,
+        IReadOnlyDictionary<string, string> renameMap,
+        IReadOnlySet<string> callReservedNames,
+        IReadOnlySet<string> valueReservedNames,
+        IReadOnlySet<string>? duplicateFunctionNames)
     {
         // Pase (a): recoger (offset, índice original, nombre renombrado).
         // La lectura de nombres se hace siempre sobre los índices
@@ -823,6 +881,21 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 }
                 var name = stringConstants[index];
                 var reserved = opcode == Opcodes.Call ? callReservedNames : valueReservedNames;
+                // A function declared in another module is addressed by its
+                // module-qualified operand. Resolve it to the exporter's linked
+                // name: the module-private name when several modules declare it,
+                // the plain name otherwise (and for reserved builtin/host names).
+                if (opcode is Opcodes.Call or Opcodes.LoadFunc or Opcodes.MakeClosure &&
+                    ImportedFunctionOperand.TryParse(name, out var ownerModule, out var plainName))
+                {
+                    var resolved = !reserved.Contains(plainName) && duplicateFunctionNames != null &&
+                        duplicateFunctionNames.Contains(plainName)
+                        ? $"$module_{ToLinkSafeName(ownerModule)}_{plainName}"
+                        : plainName;
+                    patches.Add((ip + 1, index, resolved));
+                    ip += OpcodeFormats.InstructionSize(opcode);
+                    continue;
+                }
                 bool reservedNativeLoad = opcode == Opcodes.LoadFunc &&
                     (name == BytecodeModule.NativeStringValueOperand || name == BytecodeModule.NativeBigIntValueOperand ||
                      BytecodeModule.IsNativeDateStaticOperand(name));
@@ -952,7 +1025,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             try
             {
                 // Candidate is never registered or visible until all gates pass.
-                var compiledReplacement = CompileWithRuntimeContext(filePath, genId, previous);
+                var (compiledReplacement, compiledOrder) = CompileWithRuntimeContext(filePath, genId, previous);
                 var existing = previous?.Modules.Values.FirstOrDefault(module =>
                     string.Equals(Path.GetFullPath(module.FilePath), Path.GetFullPath(filePath), StringComparison.OrdinalIgnoreCase));
                 var replacement = existing == null
@@ -961,7 +1034,13 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var newModules = previous?.Modules.ToDictionary(pair => pair.Key, pair => pair.Value)
                     ?? new Dictionary<string, TsModule>();
                 newModules[replacement.Name] = replacement;
-                var candidate = new RuntimeGeneration(genId, newModules);
+                // The full recompile re-derived the dependency order; modules it did not
+                // cover keep their previous position after it.
+                var candidateOrder = compiledOrder
+                    .Concat(previous?.ModuleInitOrder ?? Array.Empty<string>())
+                    .Distinct(StringComparer.Ordinal)
+                    .ToList();
+                var candidate = new RuntimeGeneration(genId, newModules, candidateOrder);
 
                 if (!candidate.Validate())
                     throw new InvalidOperationException("Candidate generation validation failed");
@@ -1007,7 +1086,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     // Reload compiles must see the same world the original build saw: host
     // global symbols plus every sibling module, so imports and host calls
     // keep binding after a file changes.
-    private TsModule CompileWithRuntimeContext(string filePath, int generationId, RuntimeGeneration? previous)
+    private (TsModule Module, IReadOnlyList<string> ModuleOrder) CompileWithRuntimeContext(
+        string filePath, int generationId, RuntimeGeneration? previous)
     {
         var fullPath = Path.GetFullPath(filePath);
         var files = new List<string> { fullPath };
@@ -1038,7 +1118,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             string.Equals(Path.GetFullPath(module.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"Reload did not produce a module for '{filePath}'");
 
-        return new TsModule(target.ModuleId, fullPath, target.Bytecode, generationId);
+        return (new TsModule(target.ModuleId, fullPath, target.Bytecode, generationId), compilation.ModuleOrder.ToArray());
     }
 
     public Task<bool> RollbackAsync()

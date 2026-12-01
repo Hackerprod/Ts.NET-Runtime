@@ -2795,6 +2795,10 @@ public sealed class Binder
                     if (!import.IsTypeOnly)
                         _symbolTable.Define(alias);
                 }
+                // `import * as m` binds the namespace itself; `m.x` is resolved
+                // statically to the exported symbol (see BindNamespaceMember).
+                if (!import.IsTypeOnly)
+                    _symbolTable.Define(new ModuleSymbol(wildcardName, import.ModulePath, import.Range));
             }
             return new BoundImportDeclaration(import.ModulePath, import.NamedImports.Select(n => n.Name).ToList());
         }
@@ -2823,7 +2827,7 @@ public sealed class Binder
             return;
         }
 
-        var sym = localName == importedSymbol.Name
+        var sym = localName == importedSymbol.Name && importedSymbol is not FunctionSymbol { OwnerModuleId: not null }
             ? importedSymbol
             : CreateImportAlias(importedSymbol, localName, range);
         RegisterImportedType(sym);
@@ -2888,6 +2892,17 @@ public sealed class Binder
         };
     }
 
+    // An imported function is called through the exporter's module-qualified
+    // operand so the linker can find it even when several modules declare
+    // the same function name; a copy of a copy keeps the original qualification.
+    private static string QualifiedImportTarget(FunctionSymbol source)
+    {
+        var target = source.TargetName ?? source.Name;
+        if (source.OwnerModuleId == null || ImportedFunctionOperand.TryParse(target, out _, out _))
+            return target;
+        return ImportedFunctionOperand.Qualify(source.OwnerModuleId, target);
+    }
+
     private static FunctionSymbol CopyFunction(FunctionSymbol source, string name, SourceRange location)
     {
         var copy = new FunctionSymbol(name, source.Type, location)
@@ -2895,7 +2910,8 @@ public sealed class Binder
             IsAsync = source.IsAsync,
             IsGenerator = source.IsGenerator,
             IsExported = source.IsExported,
-            TargetName = source.TargetName ?? source.Name,
+            TargetName = QualifiedImportTarget(source),
+            OwnerModuleId = source.OwnerModuleId,
             TypePredicateParameterName = source.TypePredicateParameterName,
             TypePredicateTargetType = source.TypePredicateTargetType,
             AssertionParameterName = source.AssertionParameterName,
@@ -4565,6 +4581,14 @@ public sealed class Binder
                 new LocalSymbol(id.Name, TsType.Void, id.Range));
         }
 
+        if (symbol is ModuleSymbol namespaceValue)
+        {
+            _diagnostics.Error(
+                $"Namespace import '{namespaceValue.Name}' can only be used to access its exported members",
+                id.Range.Start);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
+
         if (symbol is ClassSymbol cls && _errorOwners.TryGetValue(cls.ClassType, out var errorOwner) && errorOwner.Base != null)
             ErrorSubclass("class values are not supported; use an exact direct construction", id);
 
@@ -5330,6 +5354,26 @@ public sealed class Binder
     private EnumSymbol? ResolveDirectEnum(ExpressionSyntax expression) =>
         expression is IdentifierExpressionSyntax id ? _symbolTable.Lookup(id.Name) as EnumSymbol : null;
 
+    // `m.x` for `import * as m`: resolved statically to the symbol exported as
+    // `x`, which BindImport registered under the hidden name "m.x".
+    private BoundNode BindNamespaceMember(ModuleSymbol ns, MemberAccessExpressionSyntax member, NumberConstantUse constantUse)
+    {
+        var qualified = $"{ns.Name}.{member.MemberName}";
+        if (_symbolTable.Lookup(qualified) == null)
+        {
+            _diagnostics.Error(
+                $"'{member.MemberName}' is not exported from module '{ns.FilePath}'",
+                member.Range.Start, DiagnosticCode.TS2012);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
+        if (constantUse == NumberConstantUse.Write)
+        {
+            _diagnostics.Error($"Cannot assign to '{member.MemberName}' because it is an import", member.Range.Start);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
+        return BindIdentifier(new IdentifierExpressionSyntax(qualified, member.Range));
+    }
+
     // Casts and assertions can be transparent in the bound tree. Inspect only
     // the reference itself; a key, receiver expression or other child can be
     // an independent read even when the outer operation writes.
@@ -5395,6 +5439,10 @@ public sealed class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false,
         bool allowTextEncoderCall = false)
     {
+        if (member.Object is IdentifierExpressionSyntax namespaceId &&
+            _symbolTable.Lookup(namespaceId.Name) is ModuleSymbol namespaceSymbol)
+            return BindNamespaceMember(namespaceSymbol, member, constantUse);
+
         if (ResolveDirectEnum(member.Object) is { } en)
         {
             if (constantUse != NumberConstantUse.Read)

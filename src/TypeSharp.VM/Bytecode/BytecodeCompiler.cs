@@ -88,6 +88,9 @@ public sealed class BytecodeModule
             throw new InvalidOperationException("Declared class rows already installed");
         _declaredClasses = Array.AsReadOnly(rows.ToArray());
     }
+    // Names of the `$module_init_*` functions in dependency order (imported modules
+    // first). Set by the linker; null for a single compiled module.
+    internal IReadOnlyList<string>? ModuleInitOrder { get; set; }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
