@@ -4756,6 +4756,9 @@ public sealed class Binder
                 return new PropertySymbol("length", TsType.Int32, range) { IsReadonly = box };
             case "valueOf" or "toString" when box:
                 return new MethodSymbol(name, TsType.String, range) { DeclaringClassName = "String" };
+            case "isWellFormed":
+                return BuiltinMethod(name, TsType.Bool, "String", range);
+            case "toWellFormed":
             case "charAt":
             case "toUpperCase":
             case "toLowerCase":

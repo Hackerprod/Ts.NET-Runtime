@@ -2640,7 +2640,7 @@ public sealed partial class IRGenerator
     }
 
     private void GenerateCallCore(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null,
-        bool testedBox = false, bool testedDate = false)
+        bool testedBox = false, bool testedDate = false, bool testedWellFormed = false)
     {
         if (!testedBox && GetStringBoxCallReceiver(call.Callee) is { } boxed)
         {
@@ -2654,6 +2654,12 @@ public sealed partial class IRGenerator
         if (!testedDate && GetDateIntrinsicReceiver(call.Callee) is { } date)
         {
             GenerateDateIntrinsicCall(call, date, receiverSlot, keySlot);
+            return;
+        }
+
+        if (!testedWellFormed && GetErasedWellFormedReferenceReceiver(call) is { } erasedString)
+        {
+            GenerateErasedWellFormedCall(call, erasedString, receiverSlot, keySlot);
             return;
         }
 
@@ -2814,7 +2820,8 @@ public sealed partial class IRGenerator
                 : GetClassName(memberAccess.Object.Type);
 
             if (memberAccess.Member is MethodSymbol methodSym)
-                funcName = $"{methodSym.DeclaringClassName ?? className}::{methodSym.RuntimeName ?? methodSym.Name}";
+                funcName = BoundWellFormedTarget(memberAccess) ??
+                    $"{methodSym.DeclaringClassName ?? className}::{methodSym.RuntimeName ?? methodSym.Name}";
             else if (memberAccess.Member is PropertySymbol propSym)
                 funcName = $"{className}::{propSym.Name}";
 
@@ -3195,8 +3202,63 @@ public sealed partial class IRGenerator
     private static bool IsStringLiteralReceiver(TsType type) =>
         type is TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } };
 
+    private static BoundNode? GetErasedWellFormedReferenceReceiver(BoundCallExpression call)
+    {
+        var receiver = call.Callee switch
+        {
+            BoundMemberAccessExpression member
+                when StringValueOperand.WellFormedTarget(member.Member.Name) != null &&
+                    (member.IsNullConditional || call.IsNullConditional || call.Arguments.Any(arg => arg is BoundSpreadExpression))
+                => member.Object,
+            BoundIndexExpression { IsMapStorage: false } index
+                when index.Index is BoundLiteralExpression { Value: string selector } &&
+                    StringValueOperand.WellFormedTarget(selector) != null ||
+                    index.Index.Type is TsLiteralType { Value: string name } &&
+                    StringValueOperand.WellFormedTarget(name) != null
+                => index.Object,
+            _ => null,
+        };
+        return receiver != null && (IsErasedMapReceiver(receiver.Type) || receiver.Type is TsTypeParameter)
+            ? receiver : null;
+    }
+
+    private void GenerateErasedWellFormedCall(BoundCallExpression call, BoundNode receiver, int? receiverSlot, int? keySlot)
+    {
+        int capture = receiverSlot ?? _tempCounter++;
+        if (receiverSlot is null)
+        {
+            GenerateExpression(receiver);
+            EmitStoreLocal(capture);
+        }
+
+        // Public selector spelling alone cannot change an ordinary erased call.
+        var fn = _currentFunction!;
+        var selected = fn.CreateBlock();
+        var ordinary = fn.CreateBlock();
+        var end = fn.CreateBlock();
+        EmitLoadLocal(capture);
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.TypeOf));
+        _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, "string"));
+        _currentBlock.Instructions.Add(new Instruction(Opcode.CmpStrictEq_Any));
+        EmitBranchTrue(selected.Id);
+        EmitBranch(ordinary.Id);
+        _currentBlock = selected;
+        GenerateMemberReferenceCall(call, receiver, InvokeStringMemberReference,
+            capturedReceiver: capture, capturedKey: keySlot);
+        EmitBranch(end.Id);
+        _currentBlock = ordinary;
+        GenerateCallCore(call, capture, keySlot, testedBox: true, testedDate: true, testedWellFormed: true);
+        EmitBranch(end.Id);
+        _currentBlock = end;
+    }
+
+    private static string? BoundWellFormedTarget(BoundMemberAccessExpression member) =>
+        member.Member is MethodSymbol { DeclaringClassName: "String", IsStatic: false } &&
+        (IsStringReceiver(member.Object.Type) || IsStringLiteralReceiver(member.Object.Type))
+            ? StringValueOperand.WellFormedTarget(member.Member.Name) : null;
+
     private static bool IsStringMemberCandidate(BoundMemberAccessExpression member, bool includeLiteralReceiver = false) =>
-        IsStringMethodName(member.Member.Name) &&
+        BoundWellFormedTarget(member) != null || IsStringMethodName(member.Member.Name) &&
         (IsStringReceiver(member.Object.Type) || member.Object.Type is TsAnyType ||
             (includeLiteralReceiver && IsStringLiteralReceiver(member.Object.Type)));
 
@@ -3231,7 +3293,7 @@ public sealed partial class IRGenerator
         foreach (var argument in call.Arguments) GenerateExpression(argument);
         var qualified = member.Member is MethodSymbol { DeclaringClassName: "String" };
         _currentBlock.Instructions.Add(new Instruction(qualified ? Opcode.Call : Opcode.CallVirt,
-            0, call.Arguments.Count + 1, qualified ? $"String::{member.Member.Name}" : member.Member.Name));
+            0, call.Arguments.Count + 1, qualified ? BoundWellFormedTarget(member) ?? $"String::{member.Member.Name}" : member.Member.Name));
         EmitBranch(end.Id);
         _currentBlock = end;
     }
@@ -3861,7 +3923,8 @@ public sealed partial class IRGenerator
         bool nativeSetMember = IsNativeSetMember(member);
         bool nativeDateMember = member.IsNativeDateMutator || member.IsNativeDateLocalReader;
         bool nativeStringMember = member.Member is MethodSymbol { DeclaringClassName: "String" } &&
-            (IsStringReceiver(member.Object.Type) || IsStringBoxReceiver(member.Object.Type));
+            (IsStringReceiver(member.Object.Type) || IsStringBoxReceiver(member.Object.Type) ||
+                BoundWellFormedTarget(member) != null);
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
             && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
         {

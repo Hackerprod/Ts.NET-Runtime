@@ -22,6 +22,12 @@ internal static class NativeString
         qualified.StartsWith(Prefix, StringComparison.Ordinal) &&
         References.Value.TryGetValue(qualified, out var value) ? value : null;
 
+    private static TsFunctionValue? ReadMethod(string key) => key switch
+    {
+        "<is-well-formed>" or "<to-well-formed>" => null,
+        _ => GetReference(TypeSharp.IR.StringValueOperand.WellFormedTarget(key) ?? Prefix + key),
+    };
+
     internal static bool IsIntrinsicReference(TsValue value) =>
         value is TsFunctionValue function && ReferenceEquals(GetReference(function.FunctionName), function);
 
@@ -58,7 +64,7 @@ internal static class NativeString
         {
             "valueOf" => ValueOf,
             "toString" => ToStringMethod,
-            _ => (TsValue?)GetReference(Prefix + key) ?? TsValue.Void,
+            _ => (TsValue?)ReadMethod(key) ?? TsValue.Void,
         };
     }
 
@@ -99,7 +105,7 @@ internal static class NativeString
                 ? TsValue.FromString(receiver.Value[index].ToString())
                 : TsValue.Void;
         }
-        return (TsValue?)GetReference(Prefix + key) ?? TsValue.Void;
+        return (TsValue?)ReadMethod(key) ?? TsValue.Void;
     }
 
     internal static TsValue Read(TsStringValue receiver, TsValue key) => Read(receiver, Text(key));
@@ -359,6 +365,7 @@ internal static class NativeString
 
     // Only these already selected native operations consume contextual operands.
     internal static bool ConsumesContext(string name) => name is
+        TypeSharp.IR.StringValueOperand.IsWellFormed or TypeSharp.IR.StringValueOperand.ToWellFormed or
         "String::charAt" or "String::charCodeAt" or "String::codePointAt" or "String::at" or
         "String::substring" or "String::slice" or "String::repeat" or "String::concat" or
         "String::includes" or "String::startsWith" or "String::endsWith" or
@@ -367,6 +374,8 @@ internal static class NativeString
 
     internal static TsValue InvokeContextual(string name, TsValue[] args, Conversion conversion) => name switch
     {
+        TypeSharp.IR.StringValueOperand.IsWellFormed => WellFormed(args, repair: false, conversion),
+        TypeSharp.IR.StringValueOperand.ToWellFormed => WellFormed(args, repair: true, conversion),
         "String::charAt" => CharAt(args, conversion),
         "String::charCodeAt" => CharCodeAt(args, conversion),
         "String::codePointAt" => CodePointAt(args, conversion),
@@ -387,6 +396,76 @@ internal static class NativeString
         "String::split" => Split(args, conversion),
         _ => throw new InvalidOperationException("String target has no contextual operands")
     };
+
+    private const int WellFormedChunk = 1024;
+
+    internal static TsValue WellFormed(TsValue[] args, bool repair, Conversion? conversion = null)
+    {
+        string text = Receiver(args);
+        int unmatched = FindUnmatchedSurrogate(text, conversion);
+        if (!repair) return new TsBoolValue(unmatched == text.Length);
+        if (unmatched == text.Length) return args[0];
+
+        conversion?.Charge(text.Length);
+        conversion?.Reserve(checked(64L + (long)sizeof(char) * text.Length), includeUint8: true);
+        return TsValue.FromString(string.Create(text.Length, (text, unmatched, conversion), static (output, state) =>
+        {
+            var (source, prefixLength, scope) = state;
+            for (int start = 0; start < prefixLength;)
+            {
+                scope?.CheckCancellation();
+                int count = Math.Min(WellFormedChunk, prefixLength - start);
+                source.AsSpan(start, count).CopyTo(output.Slice(start, count));
+                start += count;
+            }
+
+            for (int index = prefixLength; index < source.Length;)
+            {
+                scope?.CheckCancellation();
+                int end = index + Math.Min(WellFormedChunk, source.Length - index);
+                while (index < end)
+                {
+                    char unit = source[index];
+                    if (IsSurrogatePairAt(source, index))
+                    {
+                        output[index] = unit;
+                        output[index + 1] = source[index + 1];
+                        index += 2;
+                    }
+                    else
+                    {
+                        output[index] = char.IsSurrogate(unit) ? '\uFFFD' : unit;
+                        index++;
+                    }
+                }
+            }
+            scope?.CheckCancellation();
+        }));
+    }
+
+    private static int FindUnmatchedSurrogate(string text, Conversion? conversion)
+    {
+        // Charge the work in bounded blocks, including one-unit pair lookahead.
+        for (int index = 0; index < text.Length;)
+        {
+            int end = index + Math.Min(WellFormedChunk, text.Length - index);
+            conversion?.Charge(end - index + (end < text.Length ? 1 : 0));
+            while (index < end)
+            {
+                char unit = text[index];
+                if (IsSurrogatePairAt(text, index))
+                    index += 2;
+                else if (char.IsSurrogate(unit))
+                    return index;
+                else
+                    index++;
+            }
+        }
+        return text.Length;
+    }
+
+    private static bool IsSurrogatePairAt(string text, int index) =>
+        char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]);
 
     // Each operation owns a delta in the live context ledger. Count allocations
     // conservatively until return, including old+new collector capacity at growth
@@ -423,11 +502,11 @@ internal static class NativeString
         internal static void CheckActiveSpace(ExecutionContext context, long additional = 0) =>
             CheckSpace(context, checked(context.PendingNativeStringBytes + additional));
 
-        internal void Reserve(long bytes)
+        internal void Reserve(long bytes, bool includeUint8 = false)
         {
             context.CheckCancellation();
             long pending = checked(context.PendingNativeStringBytes + bytes);
-            CheckSpace(context, pending);
+            CheckSpace(context, checked(pending + (includeUint8 ? context.PendingUint8ArrayBytes : 0)));
             _reserved += bytes;
             context.PendingNativeStringBytes = pending;
         }
@@ -445,6 +524,8 @@ internal static class NativeString
             context.PendingNativeStringBytes -= _reserved;
             _reserved = 0;
         }
+
+        internal void CheckCancellation() => context.CheckCancellation();
 
         internal void Charge(long work)
         {

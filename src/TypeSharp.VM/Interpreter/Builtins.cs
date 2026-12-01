@@ -598,6 +598,8 @@ public static class Builtins
             [NativeString.ConstructBox] = NativeString.RejectUnscopedMemberReference,
             [NativeString.IsBox] = NativeString.RejectUnscopedMemberReference,
             [NativeString.InvokeMemberReference] = NativeString.RejectUnscopedMemberReference,
+            [TypeSharp.IR.StringValueOperand.IsWellFormed] = args => NativeString.WellFormed(args, repair: false),
+            [TypeSharp.IR.StringValueOperand.ToWellFormed] = args => NativeString.WellFormed(args, repair: true),
             ["String::charAt"] = NativeString.CharAt,
             ["String::charCodeAt"] = NativeString.CharCodeAt,
             ["String::codePointAt"] = NativeString.CodePointAt,

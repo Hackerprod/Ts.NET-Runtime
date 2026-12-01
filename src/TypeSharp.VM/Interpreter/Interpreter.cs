@@ -5215,7 +5215,7 @@ public sealed partial class Interpreter
             TsUint8ArrayValue => $"Uint8Array::{calleeName}",
             TsRegexValue => $"RegExp::{calleeName}",
             TsGeneratorValue => $"Generator::{calleeName}",
-            TsStringValue => $"String::{calleeName}",
+            TsStringValue => TypeSharp.IR.StringValueOperand.WellFormedTarget(calleeName) ?? $"String::{calleeName}",
             _ => calleeName
         };
     }

@@ -13,6 +13,15 @@ internal static class StringValueOperand
     internal const string Acquire = "<native String value>";
     internal const string ConstructBox = "String::<construct-box>";
     internal const string IsBox = "String::<is-box>";
+    internal const string IsWellFormed = "String::<is-well-formed>";
+    internal const string ToWellFormed = "String::<to-well-formed>";
+
+    internal static string? WellFormedTarget(string selector) => selector switch
+    {
+        "isWellFormed" => IsWellFormed,
+        "toWellFormed" => ToWellFormed,
+        _ => null,
+    };
     internal const string ObjectLiteral = "<ordinary object literal>";
 }
 
