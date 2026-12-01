@@ -1871,6 +1871,12 @@ public sealed partial class Interpreter
                             frame.Push(InvokeArraySearch(searchArray.Value, arraySearch, builtinArgs, module, ctx, frame));
                             break;
                         }
+                        if (builtinArgs.Length > 0 && builtinArgs[0] is TsArrayValue rangeReceiver &&
+                            ResolveArrayRange(calleeName, direct: true) is { } arrayRange)
+                        {
+                            frame.Push(InvokeArrayRange(rangeReceiver, arrayRange, builtinArgs, module, ctx, frame));
+                            break;
+                        }
                         var numberSite = module.GetNumberCallKind(frame.Function, instructionOffset);
                         frame.Push(!ctx.IsDisposed && (numberSite is NumberSiteKind.CallNumber or NumberSiteKind.ParseInt or NumberSiteKind.ParseFloat) &&
                             string.Equals(BytecodeVerifier.NumberSiteSelector(numberSite), calleeName, StringComparison.Ordinal)
@@ -2108,6 +2114,12 @@ public sealed partial class Interpreter
                         ResolveArraySearch(operand, direct: false) is { } arraySearch)
                     {
                         frame.Push(InvokeArraySearch(searchArray.Value, arraySearch, callArgs, module, ctx, frame));
+                        break;
+                    }
+                    if (callArgs.Length > 0 && callArgs[0] is TsArrayValue rangeReceiver &&
+                        ResolveArrayRange(operand, direct: false) is { } arrayRange)
+                    {
+                        frame.Push(InvokeArrayRange(rangeReceiver, arrayRange, callArgs, module, ctx, frame));
                         break;
                     }
                     var resolvedName = ResolveVirtualCalleeName(calleeName, callArgs);

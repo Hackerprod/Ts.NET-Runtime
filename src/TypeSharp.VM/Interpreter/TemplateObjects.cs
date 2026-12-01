@@ -54,7 +54,7 @@ public sealed partial class Interpreter
                     cooked[i] = descriptor[cursor++] == '0' ? TsValue.Void :
                         TsValue.FromString(TemplateDescriptor.DecodeText(descriptor, ref cursor, DecodeWork));
                 }
-                var pair = TsArray.CreateFrozenTemplate(cooked, TsArray.CreateFrozenTemplate(raw));
+                var pair = TsArray.CreateFrozenTemplate(cooked, _heap, TsArray.CreateFrozenTemplate(raw, _heap));
                 Poll();
                 if (image == null)
                 {

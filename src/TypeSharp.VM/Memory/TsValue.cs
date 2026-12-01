@@ -470,7 +470,7 @@ public sealed class TsObject
         Fields[name] = value;
 }
 
-public sealed class TsArray
+public sealed partial class TsArray
 {
     private TsValue[] _elements;
     private bool[]? _presence;
@@ -479,17 +479,18 @@ public sealed class TsArray
     internal bool IsTemplateFrozen { get; }
     internal TsArrayValue? TemplateRaw { get; }
 
-    private TsArray(TsValue[] dense, TsArrayValue? raw)
+    private TsArray(TsValue[] dense, TsArrayValue? raw, TsHeap owner)
     {
         _elements = dense;
+        _elementCharge = BufferCharge.Permanent(owner);
         _count = dense.Length;
         TemplateRaw = raw;
         IsTemplateFrozen = true;
     }
 
     // Ownership transfers: these exact-capacity stores never leave the builder.
-    internal static TsArrayValue CreateFrozenTemplate(TsValue[] dense, TsArrayValue? raw = null) =>
-        new(new TsArray(dense, raw));
+    internal static TsArrayValue CreateFrozenTemplate(TsValue[] dense, TsHeap owner, TsArrayValue? raw = null) =>
+        new(new TsArray(dense, raw, owner));
 
     internal void CheckTemplateWrite()
     {
@@ -630,11 +631,13 @@ public sealed class TsArray
         var newElements = new TsValue[newCapacity];
         Array.Copy(_elements, newElements, _count);
         _elements = newElements;
+        _elementCharge = default; // Legacy growth does not charge its replacement.
         if (_presence != null)
         {
             var newPresence = new bool[newCapacity];
             Array.Copy(_presence, newPresence, _count);
             _presence = newPresence;
+            _presenceCharge = default;
         }
     }
 
@@ -1189,6 +1192,15 @@ public sealed class TsHeap
     private long _objectsCreated;
     private long _arraysCreated;
     private long _mapsCreated;
+    private long _arrayChargeEpoch;
+
+    internal long ArrayChargeEpoch => Interlocked.Read(ref _arrayChargeEpoch);
+    internal void AccountArrayBuffers(long delta) => Interlocked.Add(ref _logicalBytes, delta);
+    internal void AccountRangeArray(long bytes)
+    {
+        AccountArrayBuffers(bytes);
+        Interlocked.Increment(ref _arraysCreated);
+    }
 
     public long LogicalBytes => Interlocked.Read(ref _logicalBytes) + TemplateBytes;
     internal long TemplateBytes => Interlocked.Read(ref _templateBytes);
@@ -1240,7 +1252,7 @@ public sealed class TsHeap
     {
         Interlocked.Add(ref _logicalBytes, 64 + (long)initialCapacity * 8);
         Interlocked.Increment(ref _arraysCreated);
-        return new TsArray(initialCapacity);
+        return new TsArray(initialCapacity, this);
     }
 
     public TsMap AllocateMap()
@@ -1267,6 +1279,7 @@ public sealed class TsHeap
     {
         Interlocked.Exchange(ref _logicalBytes, 0);
         Interlocked.Exchange(ref _objectsCreated, 0);
+        Interlocked.Increment(ref _arrayChargeEpoch);
         Interlocked.Exchange(ref _arraysCreated, 0);
         Interlocked.Exchange(ref _mapsCreated, 0);
     }
