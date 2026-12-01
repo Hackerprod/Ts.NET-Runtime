@@ -261,7 +261,7 @@ internal static class DynNumericIR
 }
 
 internal enum DynBinaryKind : byte { AddPlus = 0, Sub = 1, Mul = 2, Div = 3, Mod = 4, Lt = 5, Le = 6, Gt = 7, Ge = 8, StepAdd = 9, StepSub = 10 }
-internal enum DynUnaryKind : byte { Neg = 0, CoerceBigInt = 1 }
+internal enum DynUnaryKind : byte { Neg = 0, CoerceBigInt = 1, TruncInt64 = 2, ToInt32 = 3 }
 internal enum OrdinaryPlusFallback : byte
 {
     Int64 = 0,

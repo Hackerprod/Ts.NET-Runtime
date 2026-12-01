@@ -1784,6 +1784,9 @@ public sealed partial class IRGenerator
                 GenerateExpression(cast.Operand);
                 if (cast.CoercesToBigInt)
                     _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary, (int)DynUnaryKind.CoerceBigInt));
+                else if (cast.TruncatesToInteger)
+                    _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary,
+                        (int)(cast.Type == TsType.Int32 ? DynUnaryKind.ToInt32 : DynUnaryKind.TruncInt64)));
                 break;
             case BoundTypeofExpression typeofExpr:
                 GenerateExpression(typeofExpr.Operand);
@@ -2184,7 +2187,15 @@ public sealed partial class IRGenerator
             // Mixed widths compute in the wider representation (int literal
             // against a `number` variable must not truncate to i32 ops).
             operandType = Binder.WiderNumeric(leftType, rightType);
+            if (bin.Operator is TokenKind.Slash or TokenKind.Percent &&
+                Binder.IsIntegerClass(leftType) && Binder.IsIntegerClass(rightType))
+            {
+                operandType = TsType.Int64;
+                dynAny = true;
+            }
         }
+        if (operandType == TsType.Float32 && bin.Operator == TokenKind.Percent)
+            operandType = TsType.Float64; // no Mod_F32: fmod in double, IEEE (x % 0 is NaN)
         var opcode = InferBinaryOpcode(operandType, bin.Operator);
         if (opcode == Opcode.Nop)
             throw new InvalidOperationException(

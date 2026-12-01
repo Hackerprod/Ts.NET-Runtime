@@ -71,7 +71,7 @@ J1 @@ - @@ (() => { const a: int64 = 7; const b: number = 1.5; const r = a ?? b;
 J2 @@ - @@ (() => { const a: int64 = 1781918434515; const b: number = 1.5; const c: boolean = true; const r = c ? a : b; return r / 2; })() @@ number:890959217257.5
 J3 @@ - @@ (() => { const a: int64 = 7; const b: number = 1.5; const r: number = true ? a : b; return r / 2; })() @@ number:3.5
 J4 @@ - @@ (() => { const a: int64 = 7; const b: number = 1.5; const r = false ? a : b; return r / 2; })() @@ number:0.75
-J5 @@ - @@ (() => { const a: int64 = 7; const b: int64 = 2; const r = a ?? b; return r / 2; })() @@ number:3
+J5 @@ - @@ (() => { const a: int64 = 7; const b: int64 = 2; const r = a ?? b; return r / 2; })() @@ number:3.5
 J6 @@ - @@ (() => { const a: int64 = 7; const b: number = 1.5; const r = b ?? a; return r / 2; })() @@ number:0.75
 """;
 

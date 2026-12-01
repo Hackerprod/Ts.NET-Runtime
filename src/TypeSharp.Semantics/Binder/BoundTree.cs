@@ -398,6 +398,8 @@ public sealed class BoundDeleteNonReferenceExpression : BoundNode
 public sealed class BoundCastExpression : BoundNode
 {
     public bool CoercesToBigInt { get; init; }
+    // `x as int32` / `x as int64` on a floating `number` truncates (ToInt32 / toward zero) instead of being a no-op.
+    public bool TruncatesToInteger { get; init; }
     public BoundNode Operand { get; }
 
     public BoundCastExpression(BoundNode operand, TsType type)

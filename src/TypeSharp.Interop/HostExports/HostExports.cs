@@ -168,19 +168,24 @@ public sealed class HostRegistry
         var parameters = method.GetParameters();
         var managedArgs = new object?[args.Length];
 
-        for (int i = 0; i < Math.Min(args.Length, parameters.Length); i++)
-        {
-            managedArgs[i] = TypeSharp.Interop.Marshalling.Marshaller.ToManaged(args[i], parameters[i].ParameterType);
-        }
-
         try
         {
+            for (int i = 0; i < Math.Min(args.Length, parameters.Length); i++)
+            {
+                managedArgs[i] = TypeSharp.Interop.Marshalling.Marshaller.ToManaged(args[i], parameters[i].ParameterType);
+            }
+
             var result = method.Invoke(instance, managedArgs);
             return TypeSharp.Interop.Marshalling.Marshaller.FromManaged(result);
         }
         catch (TargetInvocationException ex) when (ex.InnerException != null)
         {
             throw ex.InnerException;
+        }
+        catch (OverflowException ex)
+        {
+            // An argument the host parameter type cannot represent is a script-visible RangeError.
+            throw TypeSharp.VM.Interpreter.Builtins.ScriptRangeError(ex.Message);
         }
     }
 }

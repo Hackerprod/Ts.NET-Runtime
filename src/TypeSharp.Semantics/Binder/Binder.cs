@@ -2124,9 +2124,9 @@ public sealed class Binder
                 _functionDepth--;
             RestoreReceiver(initializerReceiver);
             // Z-D9: mismo chequeo que la declaración de variable (Binder.cs:1796).
-            if (!TsType.IsCompatibleWith(boundInitializer.Type, fieldType))
+            if (!TsType.IsCompatibleWith(boundInitializer.Type, fieldType) && !IsToInt32Normalized(boundInitializer, fieldType))
                 _diagnostics.Error(
-                    $"Type mismatch: cannot assign {boundInitializer.Type} to {fieldType}",
+                    $"Type mismatch: cannot assign {boundInitializer.Type} to {fieldType}{IntegerHint(boundInitializer, fieldType)}",
                     field.Range.Start);
             boundInitializer = CoerceForBigInt(boundInitializer, fieldType);
             boundInitializers[field.Name] = boundInitializer;
@@ -3159,9 +3159,9 @@ public sealed class Binder
         if (varDecl.TypeAnnotation != null && initializer != null)
         {
             var declaredType = ResolveType(varDecl.TypeAnnotation);
-            if (!TsType.IsCompatibleWith(initializer.Type, declaredType))
+            if (!TsType.IsCompatibleWith(initializer.Type, declaredType) && !IsToInt32Normalized(initializer, declaredType))
             {
-                _diagnostics.Error($"Type mismatch: cannot assign {initializer.Type} to {declaredType}",
+                _diagnostics.Error($"Type mismatch: cannot assign {initializer.Type} to {declaredType}{IntegerHint(initializer, declaredType)}",
                     varDecl.Range.Start);
             }
             type = declaredType;
@@ -3307,10 +3307,10 @@ public sealed class Binder
                     $"Function returns '{_currentFunctionReturnType}' but return statement has no value",
                     ret.Range.Start, DiagnosticCode.TS2009);
             }
-            else if (!IsReturnCompatible(value.Type, _currentFunctionReturnType))
+            else if (!IsReturnCompatible(value.Type, _currentFunctionReturnType) && !IsToInt32Normalized(value, _currentFunctionReturnType))
             {
                 _diagnostics.Error(
-                    $"Cannot return '{value.Type}' from function returning '{_currentFunctionReturnType}'",
+                    $"Cannot return '{value.Type}' from function returning '{_currentFunctionReturnType}'{IntegerHint(value, _currentFunctionReturnType)}",
                     ret.Range.Start, DiagnosticCode.TS2010);
             }
         }
@@ -5332,10 +5332,10 @@ public sealed class Binder
                 : expectedParams[restIndex];
             var expectedType = GetCallArgumentExpectedType(param);
             param = param with { Type = expectedType };
-            if (!IsArgumentAssignableToParameter(argType, param))
+            if (!IsArgumentAssignableToParameter(argType, param) && !IsToInt32Normalized(args[i], expectedType))
             {
                 _diagnostics.Error(
-                    $"Argument {i + 1}: cannot assign '{argType}' to parameter '{param.Name}' of type '{expectedType}'",
+                    $"Argument {i + 1}: cannot assign '{argType}' to parameter '{param.Name}' of type '{expectedType}'{IntegerHint(args[i], expectedType)}",
                     location);
             }
         }
@@ -6031,10 +6031,10 @@ public sealed class Binder
         if ((target is BoundVariableExpression { Symbol: LocalSymbol nativeLocal } &&
                 _nativeEncoderLocals.Contains(nativeLocal) &&
                 (compoundOp != null || !IsDirectTextEncoderReceiver(value))) ||
-            !TsType.IsCompatibleWith(valueType, targetType))
+            (!TsType.IsCompatibleWith(valueType, targetType) && !IsToInt32Normalized(value, targetType)))
         {
             _diagnostics.Error(
-                $"Cannot assign '{valueType}' to variable of type '{targetType}'",
+                $"Cannot assign '{valueType}' to variable of type '{targetType}'{IntegerHint(value, targetType)}",
                 assign.Range.Start);
         }
 
@@ -6620,10 +6620,10 @@ public sealed class Binder
 
                 var value = BindExpressionWithExpectedType(prop.Value, expectedPropertyType);
 
-                if (!TsType.IsCompatibleWith(value.Type, expectedPropertyType))
+                if (!TsType.IsCompatibleWith(value.Type, expectedPropertyType) && !IsToInt32Normalized(value, expectedPropertyType))
                 {
                     _diagnostics.Error(
-                        $"Property '{prop.Key}': cannot assign '{value.Type}' to '{expectedPropertyType}'",
+                        $"Property '{prop.Key}': cannot assign '{value.Type}' to '{expectedPropertyType}'{IntegerHint(value, expectedPropertyType)}",
                         prop.Range.Start);
                 }
                 properties.Add(new BoundObjectPropertyNode(prop.Key, CoerceForBigInt(value, expectedPropertyType), expectedPropertyType));
@@ -6987,9 +6987,11 @@ public sealed class Binder
         if (asExpr.TargetType is NamedTypeSyntax { Name: "const" })
             return operand;
         var targetType = ResolveType(asExpr.TargetType);
-        return operand.Type.Equals(targetType)
-            ? operand
-            : new BoundCastExpression(operand, targetType);
+        if (operand.Type.Equals(targetType)) return operand;
+        var src = operand.Type is TsLiteralType lit0 ? lit0.BaseType : operand.Type;
+        bool floatingSource = src is TsPrimitiveType { Name: "number" or "float64" or "float32" };
+        bool intTarget = targetType == TsType.Int32 || targetType == TsType.Int64;
+        return new BoundCastExpression(operand, targetType) { TruncatesToInteger = floatingSource && intTarget };
     }
 
     private BoundNode BindSatisfiesExpression(SatisfiesExpressionSyntax satisfiesExpr)
@@ -8382,6 +8384,7 @@ public sealed class Binder
             TokenKind.AmpersandAmpersand or TokenKind.PipePipe or TokenKind.InKeyword => TsType.Bool,
 
             TokenKind.StarStar => TsType.Number,
+            TokenKind.Slash or TokenKind.Percent when IsIntegerClass(left) && IsIntegerClass(right) => TsType.Number,
             _ => left.IsNumeric && right.IsNumeric ? WiderNumeric(left, right) : TsType.Void
         };
     }
@@ -8409,6 +8412,34 @@ public sealed class Binder
         "int16" or "uint16" => 1,
         _ => 0
     };
+
+    // RT-27: `/` and `%` yield number, so storing them in an integer type needs an explicit truncation.
+    // `(a / b) | 0`, `x >> 0`, `~~x` are typed `number` (JS: the following arithmetic must not wrap at 32 bits) but their
+    // value is already a ToInt32-normalised int32, so they are accepted by int32/int64 targets. `as int32/int64` casts
+    // already carry the integer type.
+    private static bool IsToInt32Normalized(BoundNode value, TsType target)
+    {
+        if (target != TsType.Int32 && target != TsType.Int64) return false;
+        if (value.Type is not TsPrimitiveType { Name: "number" or "float64" }) return false;
+        return value switch
+        {
+            BoundBinaryExpression { Operator: TokenKind.Ampersand or TokenKind.Pipe or TokenKind.Caret
+                or TokenKind.ShiftLeft or TokenKind.ShiftRight } => true,
+            BoundUnaryExpression { Operator: TokenKind.Tilde } => true,
+            _ => false
+        };
+    }
+
+    private static string IntegerHint(BoundNode value, TsType target) =>
+        IsIntegerClass(target) && value.Type is TsPrimitiveType { Name: "number" or "float64" } &&
+        value is BoundBinaryExpression { Operator: TokenKind.Slash or TokenKind.Percent }
+            ? (target == TsType.Int32 || target == TsType.Int64
+                ? $". '/' and '%' produce a JS number: truncate with '(a / b) | 0' or '(a / b) as {target}', or declare the target as number"
+                : ". '/' and '%' produce a JS number: declare the target as number")
+            : "";
+
+    internal static bool IsIntegerClass(TsType t) =>
+        (t is TsLiteralType l ? l.BaseType : t) is TsPrimitiveType { Name: "int8" or "uint8" or "int16" or "uint16" or "int32" or "uint32" or "int64" };
 
     private static bool IsBigIntClass(TsType t) =>
         (t is TsLiteralType l ? l.BaseType : t) is TsPrimitiveType { Name: "bigint" or "uint64" };

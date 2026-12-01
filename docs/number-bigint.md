@@ -57,9 +57,47 @@ above 2^53 is accepted and stays exact until such an operation.
 Operators `+ - * / %`, `< <= > >=`, unary `-`, `++`/`--` and the compound
 assignments on `any` operands follow JS: `3/2` is 1.5, `5/0` is `Infinity`,
 `0/0` is `NaN`, `q=1.5; q++` is 2.5. Two new instructions, `DynBinary` and
-`DynUnary` (bytecode v19), carry this; static `int64` code keeps integer division
-and its "Division by zero" error. A module is written as v19 only when it uses
-them; older artifacts keep the old `any` semantics until recompiled.
+`DynUnary` (bytecode v19), carry this. Static `/` and `%` on two integer-typed operands
+(int8..int32, uint8..uint32, int64, and integer literals) follow the same rules: the
+expression is typed `number`, `7 / 2` is 3.5, `x / 0` is Infinity, -Infinity or NaN,
+`x % 0` is NaN, and `-4 % 2` is -0 (printed "0"). Only `bigint`/`uint64` divide as integers
+(and throw on zero). A module is written as v19 only when it uses
+them; older artifacts keep the old `any` semantics (and the old truncating static opcodes)
+until recompiled.
+
+Source-breaking: a `/` or `%` result cannot be assigned to an explicit `int32`/`int64`
+without truncating. `(a / b) | 0`, `>> 0`, `~~x` and `as int32`/`as int64` are accepted by
+integer targets; bitwise results are otherwise typed `number` (no 32-bit wrap in later
+arithmetic). `as int32` on a `number` is ToInt32, `as int64` truncates toward zero; casts
+from `int64`, `any`, `uint32` and to other types remain no-ops. `float32 / 0` is IEEE.
+
+Host boundary: an exact script result (Int64 carrier) or a `number` (Float64) converts to
+`int`/`uint`/`short`/`ushort`/`byte`/`sbyte` (fractions truncate toward zero). NaN, Infinity or
+an out-of-range value throws `OverflowException` to .NET callers and a catchable `RangeError`
+when a script passes it to a host function. Before, Int64/Float64 to `short`/`ushort`/`byte`/`sbyte`,
+Int64 to `int` and Float64 to `uint` silently gave 0, and Float64 to `int` saturated (NaN gave 0);
+those now convert or throw. The outcome depends on the value's carrier, not only its numeric
+value, because every pre-existing conversion is kept:
+
+| Argument | Carrier | Host parameter | Result |
+| --- | --- | --- | --- |
+| `300` | Int32 | `byte` | 44 (legacy wrap kept; same for `short`/`ushort`/`sbyte`) |
+| `600 / 2` | Int64 | `byte` | `RangeError` |
+| `0 - 1` | Int32 | `uint` | 4294967295 (legacy wrap kept) |
+| `-1` (literal) | Float64 | `uint` | `RangeError` (was a silent 0) |
+| `4294967296 / 1` | Int64 | `uint` | 0 (legacy unchecked wrap kept) |
+
+A `float32` that cannot be represented still converts to 0. `long`/`ulong` conversions of
+non-finite or out-of-range doubles are unchanged (saturating). Follow-up (not RT-27): unify host
+narrowing so every numeric carrier is range-checked, and make unary minus on an integer literal an
+Int32 carrier so `-1` behaves like `0 - 1`.
+
+Notes:
+
+- Bitwise operators on `int64`-typed operands keep full 64-bit width (`const x = 3000000000; x | 0` is
+  3000000000, where JS gives -1294967296). Operands typed `number` or `any` wrap with ToInt32.
+- Inferred integer members and elements (`{n: 9}`, `[9]`) used with `/=` or `%=` are now compile errors; declare
+  them as `number` (`const a: number[] = [9]`).
 
 Result carriers: `Int32 + Int32` is Float64; `-`, `*`, `%` on Int32/Int64 pairs
 give an exact Int64 (Float64 on overflow); `/` is Int64 when exact, else Float64;

@@ -133,6 +133,34 @@ internal static class NumericOps
         }
     }
 
+    // ECMAScript ToInt32: NaN/Infinity -> 0, otherwise truncate and wrap modulo 2^32.
+    internal static int JsToInt32(TsValue v) => v switch
+    {
+        TsInt32Value i => i.Value,
+        TsInt64Value l => unchecked((int)l.Value),
+        _ => JsToInt32(D(v)),
+    };
+
+    internal static int JsToInt32(double d)
+    {
+        if (!double.IsFinite(d)) return 0;
+        d = Math.Truncate(d);
+        if (d >= int.MinValue && d <= int.MaxValue) return (int)d;
+        double m = d % 4294967296.0;
+        if (m < 0) m += 4294967296.0;
+        return unchecked((int)(uint)m);
+    }
+
+    // `x as int64` on a floating number: toward zero; NaN -> 0; out of range saturates.
+    internal static TsValue TruncInt64(TsValue v)
+    {
+        if (v is TsInt32Value or TsInt64Value) return v;
+        double d = D(v);
+        if (double.IsNaN(d)) return TsValue.FromInt64(0);
+        d = Math.Truncate(d);
+        return TsValue.FromInt64(d >= 9.2233720368547758E18 ? long.MaxValue : d <= -9.2233720368547758E18 ? long.MinValue : (long)d);
+    }
+
     internal static TsValue Coerce(TsValue v) => v switch
     {
         TsInt32Value i => TsValue.FromBigInt(i.Value),

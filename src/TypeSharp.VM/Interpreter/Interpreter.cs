@@ -921,7 +921,13 @@ public sealed partial class Interpreter
                 {
                     var kind = (TypeSharp.IR.DynUnaryKind)bytecode[frame.InstructionPointer++];
                     var value = frame.Pop();
-                    frame.Push(kind == TypeSharp.IR.DynUnaryKind.Neg ? NumericOps.Neg(value) : NumericOps.Coerce(value));
+                    frame.Push(kind switch
+                    {
+                        TypeSharp.IR.DynUnaryKind.Neg => NumericOps.Neg(value),
+                        TypeSharp.IR.DynUnaryKind.TruncInt64 => NumericOps.TruncInt64(value),
+                        TypeSharp.IR.DynUnaryKind.ToInt32 => TsValue.FromInt32(NumericOps.JsToInt32(value)),
+                        _ => NumericOps.Coerce(value),
+                    });
                     break;
                 }
 
@@ -1185,9 +1191,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    float r = AsFloat32(right);
-                    if (r == 0f) throw new InvalidOperationException("Division by zero");
-                    frame.Push(TsValue.FromFloat32(AsFloat32(left) / r));
+                    frame.Push(TsValue.FromFloat32(AsFloat32(left) / AsFloat32(right)));
                     break;
                 }
                 case Opcodes.NegF32: // NEG_F32
@@ -1203,27 +1207,27 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    frame.Push(TsValue.FromInt32(AsInt32(left) & AsInt32(right)));
+                    frame.Push(TsValue.FromInt32(AsInt32Wrap(left) & AsInt32Wrap(right)));
                     break;
                 }
                 case Opcodes.OrI32: // OR_I32
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    frame.Push(TsValue.FromInt32(AsInt32(left) | AsInt32(right)));
+                    frame.Push(TsValue.FromInt32(AsInt32Wrap(left) | AsInt32Wrap(right)));
                     break;
                 }
                 case Opcodes.XorI32: // XOR_I32
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    frame.Push(TsValue.FromInt32(AsInt32(left) ^ AsInt32(right)));
+                    frame.Push(TsValue.FromInt32(AsInt32Wrap(left) ^ AsInt32Wrap(right)));
                     break;
                 }
                 case Opcodes.NotI32: // NOT_I32
                 {
                     var val = frame.Pop();
-                    frame.Push(TsValue.FromInt32(~AsInt32(val)));
+                    frame.Push(TsValue.FromInt32(~AsInt32Wrap(val)));
                     break;
                 }
 
@@ -1709,22 +1713,22 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    frame.Push(TsValue.FromInt32(AsInt32(left) << AsInt32(right)));
+                    frame.Push(TsValue.FromInt32(AsInt32Wrap(left) << AsInt32Wrap(right)));
                     break;
                 }
                 case Opcodes.ShrI32: // SHR_I32
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    frame.Push(TsValue.FromInt32(AsInt32(left) >> AsInt32(right)));
+                    frame.Push(TsValue.FromInt32(AsInt32Wrap(left) >> AsInt32Wrap(right)));
                     break;
                 }
                 case Opcodes.ShrU32: // SHR_U32 / JavaScript >>>
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    var shift = AsInt32(right) & 31;
-                    frame.Push(TsValue.FromFloat64((uint)AsInt32(left) >> shift));
+                    var shift = AsInt32Wrap(right) & 31;
+                    frame.Push(TsValue.FromFloat64((uint)AsInt32Wrap(left) >> shift));
                     break;
                 }
                 case Opcodes.ShlI64: // SHL_I64
@@ -2893,6 +2897,15 @@ public sealed partial class Interpreter
         TsDecimalValue v => (int)v.Value,
         TsBoolValue v => v.Value ? 1 : 0,
         _ => 0
+    };
+
+    // ECMAScript ToInt32 (wraps modulo 2^32). Only the bitwise/shift opcodes use it; index, length and
+    // native-argument paths keep the saturating AsInt32 above.
+    private static int AsInt32Wrap(TsValue value) => value switch
+    {
+        TsFloat32Value v => NumericOps.JsToInt32(v.Value),
+        TsFloat64Value v => NumericOps.JsToInt32(v.Value),
+        _ => AsInt32(value)
     };
 
     private static long AsInt64(TsValue value) => value switch
@@ -5552,6 +5565,7 @@ public sealed partial class Interpreter
         TsInt32Value number => number.Value.ToString(CultureInfo.InvariantCulture),
         TsInt64Value number => number.Value.ToString(CultureInfo.InvariantCulture),
         TsUInt64Value number => number.Value.ToString(CultureInfo.InvariantCulture),
+        TsFloat32Value { Value: 0 } or TsFloat64Value { Value: 0 } => "0", // ToString(-0) is "0"
         TsFloat32Value number => number.Value.ToString(CultureInfo.InvariantCulture),
         TsFloat64Value number => number.Value.ToString(CultureInfo.InvariantCulture),
         TsBoolValue boolean => boolean.Value ? "true" : "false",

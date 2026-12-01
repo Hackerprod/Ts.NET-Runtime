@@ -31,7 +31,14 @@ public abstract class TsValue
     public static TsValue FromGenerator(TsArray values) => new TsGeneratorValue(values);
     public static TsValue FromNull() => Null;
 
-    public override string ToString() => RawValue?.ToString() ?? "null";
+    // JS ToString(-0) is "0"; .NET prints "-0". Object.is / 1/x keep the sign on the carrier.
+    public override string ToString() => RawValue switch
+    {
+        double d when d == 0 => "0",
+        float f when f == 0 => "0",
+        null => "null",
+        var raw => raw.ToString() ?? "null"
+    };
 }
 
 public enum TsValueType

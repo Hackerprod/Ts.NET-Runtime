@@ -112,6 +112,30 @@ public static class Marshaller
         return new TsUint8ArrayValue(copy);
     }
 
+    // RT-27: exact script results (`/` and `%` give an Int64 carrier, or a Float64) used to fall through to 0 for
+    // int/short/ushort/byte/sbyte (and Float64 to uint). Only those previously unhandled carriers land here; every
+    // pre-existing conversion above (including the unchecked wrap of Int32/Int64/BigInt) is untouched.
+    // Fractions truncate toward zero; NaN, Infinity or an out-of-range value throws OverflowException, which the
+    // script host boundary reports as a catchable RangeError. Non-numeric values keep the historical default.
+    private static T ExactNumber<T>(TsValue value, decimal min, decimal max, Func<decimal, T> cast, T fallback)
+    {
+        decimal d;
+        switch (value)
+        {
+            case TsInt64Value l: d = l.Value; break;
+            case TsFloat64Value f:
+                if (!double.IsFinite(f.Value) || Math.Abs(f.Value) >= 7.9e28)
+                    throw new OverflowException($"Cannot convert script number {f.Value} to {typeof(T).Name}");
+                d = decimal.Truncate((decimal)f.Value);
+                break;
+            default: return fallback;
+        }
+        if (d < min || d > max)
+            throw new OverflowException($"Script number {d} is outside the range of {typeof(T).Name}");
+        return cast(d);
+    }
+
+
     public static object? ToManaged(TsValue value, Type targetType)
     {
         if (value is TsPromiseValue promise)
@@ -142,8 +166,8 @@ public static class Marshaller
 
         if (targetType == typeof(int) || targetType == typeof(int?))
             return value is TsInt32Value iv ? iv.Value :
-                   value is TsFloat64Value dv ? (int)dv.Value :
-                   value is TsFloat32Value single && (double)single.Value >= int.MinValue && (double)single.Value <= int.MaxValue ? (int)single.Value : 0;
+                   value is TsFloat32Value single ? ((double)single.Value >= int.MinValue && (double)single.Value <= int.MaxValue ? (int)single.Value : 0) :
+                   ExactNumber(value, int.MinValue, int.MaxValue, v => (int)v, 0);
 
         if (targetType == typeof(long) || targetType == typeof(long?))
             return value is TsInt64Value lv ? lv.Value :
@@ -161,19 +185,20 @@ public static class Marshaller
         if (targetType == typeof(uint) || targetType == typeof(uint?))
             return value is TsInt32Value iv ? (uint)iv.Value :
                    value is TsBigIntValue biv ? (uint)biv.Value :
-                   value is TsInt64Value lv ? (uint)lv.Value : 0U;
+                   value is TsInt64Value lv ? (uint)lv.Value :
+                   ExactNumber(value, uint.MinValue, uint.MaxValue, v => (uint)v, 0U);
 
         if (targetType == typeof(short) || targetType == typeof(short?))
-            return value is TsInt32Value iv ? (short)iv.Value : (short)0;
+            return value is TsInt32Value iv ? (short)iv.Value : ExactNumber(value, short.MinValue, short.MaxValue, v => (short)v, (short)0);
 
         if (targetType == typeof(ushort) || targetType == typeof(ushort?))
-            return value is TsInt32Value iv ? (ushort)iv.Value : (ushort)0;
+            return value is TsInt32Value iv ? (ushort)iv.Value : ExactNumber(value, ushort.MinValue, ushort.MaxValue, v => (ushort)v, (ushort)0);
 
         if (targetType == typeof(byte) || targetType == typeof(byte?))
-            return value is TsInt32Value iv ? (byte)iv.Value : (byte)0;
+            return value is TsInt32Value iv ? (byte)iv.Value : ExactNumber(value, byte.MinValue, byte.MaxValue, v => (byte)v, (byte)0);
 
         if (targetType == typeof(sbyte) || targetType == typeof(sbyte?))
-            return value is TsInt32Value iv ? (sbyte)iv.Value : (sbyte)0;
+            return value is TsInt32Value iv ? (sbyte)iv.Value : ExactNumber(value, sbyte.MinValue, sbyte.MaxValue, v => (sbyte)v, (sbyte)0);
 
         if (targetType == typeof(float) || targetType == typeof(float?))
             return value is TsFloat32Value fv ? fv.Value :

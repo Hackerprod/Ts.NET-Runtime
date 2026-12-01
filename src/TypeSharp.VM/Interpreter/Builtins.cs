@@ -14,6 +14,8 @@ namespace TypeSharp.VM.Interpreter;
 // Instance members receive the receiver as args[0].
 public static class Builtins
 {
+    public static TsThrownException ScriptRangeError(string message) => ArrayScriptError("RangeError", message);
+
     internal static TsThrownException ArrayScriptError(string name, string message)
     {
         var error = new TsObject(name);

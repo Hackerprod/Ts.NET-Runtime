@@ -16,6 +16,7 @@ public sealed class OrdinaryInTests
 
     [Theory]
     [InlineData("number-literal", "[true,false]")]
+    [InlineData("primitives", "[true,false,true,true,true,true,true,true,true,true,true]")]
     [InlineData("primitives-f64", "[true,false,true,true,true,true,true,true,true,true,true]")]
     [InlineData("represented-order", """[true,true,false,true,true,"KRCKRCVKRC"]""")]
     [InlineData("represented-throws", """["TypeError","sentinel","left","right","KRTVJRXLJF"]""")]
@@ -80,13 +81,6 @@ public sealed class OrdinaryInTests
         await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(Fixture("prototype-boundary")).BuildAsync();
         Assert.Contains("The 'in' operator does not support inherited Object.prototype properties",
             Assert.Throws<InvalidOperationException>(() => runtime.Invoke("main")).Message);
-    }
-
-    [Fact]
-    public async Task OriginalIntegerFixtureStillFailsBeforeMembership()
-    {
-        await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(Fixture("primitives")).BuildAsync();
-        Assert.Contains("Division by zero", Assert.Throws<InvalidOperationException>(() => runtime.Invoke("main")).Message);
     }
 
     [Fact]

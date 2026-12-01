@@ -8209,33 +8209,32 @@ public class NegativeTests
     }
 
     [Fact]
-    public void DivisionByZero_I32_Throws()
+    public void DivisionByZero_I32_IsInfinity()
     {
+        // RT-28: `/` on static integers follows JS (number result), it never throws.
         var code = @"
-            function main(): int32 {
+            function main(): number {
                 const a: int32 = 10;
                 const b: int32 = 0;
                 return a / b;
             }
         ";
-        var ex = Record.Exception(() => Run(code, "main"));
-        Assert.NotNull(ex);
-        Assert.Contains("Division by zero", ex.Message);
+        Assert.Equal(double.PositiveInfinity, Assert.IsType<TsFloat64Value>(Run(code, "main")).Value);
+        Assert.Equal(double.NegativeInfinity, Assert.IsType<TsFloat64Value>(Run(code.Replace("= 10;", "= -10;"), "main")).Value);
+        Assert.True(double.IsNaN(Assert.IsType<TsFloat64Value>(Run(code.Replace("= 10;", "= 0;"), "main")).Value));
     }
 
     [Fact]
-    public void DivisionByZero_I64_Throws()
+    public void DivisionByZero_I64_IsInfinity()
     {
         var code = @"
-            function main(): int64 {
+            function main(): number {
                 const a: int64 = 10i64;
                 const b: int64 = 0i64;
                 return a / b;
             }
         ";
-        var ex = Record.Exception(() => Run(code, "main"));
-        Assert.NotNull(ex);
-        Assert.Contains("Division by zero", ex.Message);
+        Assert.Equal(double.PositiveInfinity, Assert.IsType<TsFloat64Value>(Run(code, "main")).Value);
     }
 
     [Fact]
@@ -8727,19 +8726,15 @@ public class IROptimizerTests
     }
 
     [Fact]
-    public void DivisionByZero_ConstantFolded_ThrowsAtRuntime()
+    public void DivisionByZero_Literal_IsInfinityAfterOptimization()
     {
-        var error = Assert.Throws<InvalidOperationException>(() =>
-            RunOptimized("function main(): int32 { return 10 / 0; }"));
-        Assert.Contains("Division by zero", error.Message);
+        Assert.Equal(double.PositiveInfinity, Assert.IsType<TsFloat64Value>(RunOptimized("function main(): number { return 10 / 0; }")).Value);
     }
 
     [Fact]
-    public void ModuloByZero_ConstantFolded_ThrowsAtRuntime()
+    public void ModuloByZero_Literal_IsNaNAfterOptimization()
     {
-        var error = Assert.Throws<InvalidOperationException>(() =>
-            RunOptimized("function main(): int32 { return 10 % 0; }"));
-        Assert.Contains("Division by zero", error.Message);
+        Assert.True(double.IsNaN(Assert.IsType<TsFloat64Value>(RunOptimized("function main(): number { return 10 % 0; }")).Value));
     }
 
     [Fact]

@@ -83,12 +83,12 @@ public class IntegrationTests
     }
 
     [Fact]
-    public async Task EndToEnd_DivisionByZeroLiteral_ThrowsAtRuntime()
+    public async Task EndToEnd_DivisionByZeroLiteral_IsInfinity()
     {
         var dir = Path.Combine(Path.GetTempPath(), "typesharp_div_zero_literal_" + Guid.NewGuid().ToString("N")[..8]);
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, "main.ts");
-        await File.WriteAllTextAsync(file, "export function main(): int32 { return 10 / 0; }");
+        await File.WriteAllTextAsync(file, "export function main(): number { return 10 / 0; }");
 
         try
         {
@@ -96,9 +96,7 @@ public class IntegrationTests
                 .AddSourceFile(file)
                 .BuildAsync();
 
-            var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-                runtime.InvokeAsync<int>("main", "main"));
-            Assert.Contains("Division by zero", error.Message);
+            Assert.Equal(double.PositiveInfinity, await runtime.InvokeAsync<double>("main", "main"));
         }
         finally
         {

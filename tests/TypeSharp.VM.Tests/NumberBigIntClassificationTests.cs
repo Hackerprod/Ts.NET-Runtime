@@ -158,11 +158,12 @@ public sealed class NumberBigIntClassificationTests
     }
 
     [Fact]
-    public void StaticInt64KeepsIntegerDivisionAndThrowsOnZero()
+    public void StaticInt64DividesLikeNumber()
     {
         var module = Compile("a / b", "int64");
-        Assert.Equal(2L, Assert.IsType<TsInt64Value>(new Vm().Execute(module, "main", [TsValue.FromInt64(5L), TsValue.FromInt64(2L)])).Value);
-        Assert.ThrowsAny<Exception>(() => new Vm().Execute(module, "main", [TsValue.FromInt64(5L), TsValue.FromInt64(0L)]));
+        Assert.Equal(2.5d, Assert.IsType<TsFloat64Value>(new Vm().Execute(module, "main", [TsValue.FromInt64(5L), TsValue.FromInt64(2L)])).Value);
+        Assert.Equal(2L, Assert.IsType<TsInt64Value>(new Vm().Execute(module, "main", [TsValue.FromInt64(4L), TsValue.FromInt64(2L)])).Value);
+        Assert.Equal(double.PositiveInfinity, Assert.IsType<TsFloat64Value>(new Vm().Execute(module, "main", [TsValue.FromInt64(5L), TsValue.FromInt64(0L)])).Value);
     }
 
     [Fact]

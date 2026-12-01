@@ -489,7 +489,7 @@ public static partial class BytecodeVerifier
                 if (code[offset] > (byte)DynBinaryKind.StepSub) Fail(function, $"invalid dynamic binary kind at {offset}");
                 break;
             case Opcodes.DynUnary:
-                if (code[offset] > (byte)DynUnaryKind.CoerceBigInt) Fail(function, $"invalid dynamic unary kind at {offset}");
+                if (code[offset] > (byte)DynUnaryKind.ToInt32) Fail(function, $"invalid dynamic unary kind at {offset}");
                 break;
             case Opcodes.AddOrdinaryPlus:
                 if ((OrdinaryPlusFallback)code[offset] is not
