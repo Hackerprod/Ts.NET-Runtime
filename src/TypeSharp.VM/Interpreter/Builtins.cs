@@ -1314,7 +1314,7 @@ public static class Builtins
         return -1;
     }
 
-    private static bool SameValueZero(TsValue left, TsValue right) =>
+    internal static bool SameValueZero(TsValue left, TsValue right) =>
         Interpreter.StrictEquals(left, right) || (IsNumericNaN(left) && IsNumericNaN(right));
 
     private static bool IsNumericNaN(TsValue value) => value switch

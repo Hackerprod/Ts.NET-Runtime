@@ -1856,6 +1856,14 @@ public sealed partial class Interpreter
                             frame.Push(InvokeStringValue(builtinArgs, module, ctx, frame));
                             break;
                         }
+                        // Only this genuine direct CALL, not the legacy qualified virtual
+                        // or callable-table routes, can select contextual Array search.
+                        if (builtinArgs.Length > 0 && builtinArgs[0] is TsArrayValue searchArray &&
+                            ResolveArraySearch(calleeName, direct: true) is { } arraySearch)
+                        {
+                            frame.Push(InvokeArraySearch(searchArray.Value, arraySearch, builtinArgs, module, ctx, frame));
+                            break;
+                        }
                         var numberSite = module.GetNumberCallKind(frame.Function, instructionOffset);
                         frame.Push(!ctx.IsDisposed && (numberSite is NumberSiteKind.CallNumber or NumberSiteKind.ParseInt or NumberSiteKind.ParseFloat) &&
                             string.Equals(BytecodeVerifier.NumberSiteSelector(numberSite), calleeName, StringComparison.Ordinal)
@@ -2078,6 +2086,14 @@ public sealed partial class Interpreter
                         ResolveBareArrayCopy(operand) is { } arrayCopy)
                     {
                         frame.Push(InvokeArrayCopy(arrayCopy, callArgs, module, ctx, frame));
+                        break;
+                    }
+                    // Select the bare native search before the managed inline cache;
+                    // a branded Array neither reads nor writes that cache entry.
+                    if (callArgs.Length > 0 && callArgs[0] is TsArrayValue searchArray &&
+                        ResolveArraySearch(operand, direct: false) is { } arraySearch)
+                    {
+                        frame.Push(InvokeArraySearch(searchArray.Value, arraySearch, callArgs, module, ctx, frame));
                         break;
                     }
                     var resolvedName = ResolveVirtualCalleeName(calleeName, callArgs);
@@ -4568,29 +4584,30 @@ public sealed partial class Interpreter
         TsValue first = args.Length == 0 ? TsValue.Void : args[0];
         if (kind == NumberSiteKind.CallNumber)
             return TsValue.FromFloat64(args.Length == 0 ? 0d :
-                Builtins.ConvertNumberPrimitive(Primitive(first, false, 0)));
+                Builtins.ConvertNumberPrimitive(NumberPrimitive(first, false, module, context, caller, 0)));
 
-        string text = ParserText(Primitive(first, true, 0));
+        string text = ParserText(NumberPrimitive(first, true, module, context, caller, 0));
         if (kind == NumberSiteKind.ParseFloat)
             return Builtins.ParseNumberFloatText(text);
 
         // Converting the radix is observable even if the text will not parse.
         long pending = 64 + 2L * text.Length;
-        var radix = Primitive(args.Length > 1 ? args[1] : TsValue.Void, false, pending);
+        var radix = NumberPrimitive(args.Length > 1 ? args[1] : TsValue.Void, false, module, context, caller, pending);
         return Builtins.ParseNumberIntText(text, radix);
-
-        TsValue Primitive(TsValue value, bool stringHint, long liveBytes) => value switch
-        {
-            TsObjectValue box when IsLiveStringBox(box, context) => StringObjectPrimitive(box, stringHint, module, context, caller),
-            TsObjectValue obj => NumberObjectPrimitive(obj, stringHint, module, context, caller, liveBytes),
-            TsArrayValue or TsUint8ArrayValue => TsValue.FromString(new NumberJoin(this, module, context, caller, liveBytes).Text(value)),
-            _ => value
-        };
 
         string ParserText(TsValue value) => value is TsBigIntValue
             ? new NumberJoin(this, module, context, caller, 0).Text(value)
             : Builtins.FormatNumberPrimitiveText(value);
     }
+
+    private TsValue NumberPrimitive(TsValue value, bool stringHint, BytecodeModule module,
+        ExecutionContext context, CallFrame caller, long liveBytes) => value switch
+    {
+        TsObjectValue box when IsLiveStringBox(box, context) => StringObjectPrimitive(box, stringHint, module, context, caller),
+        TsObjectValue obj => NumberObjectPrimitive(obj, stringHint, module, context, caller, liveBytes),
+        TsArrayValue or TsUint8ArrayValue => TsValue.FromString(new NumberJoin(this, module, context, caller, liveBytes).Text(value)),
+        _ => value
+    };
 
     private TsValue NumberObjectPrimitive(TsObjectValue receiver, bool stringHint, BytecodeModule module,
         ExecutionContext context, CallFrame caller, long pending)
