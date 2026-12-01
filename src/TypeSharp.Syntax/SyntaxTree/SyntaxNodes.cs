@@ -895,6 +895,7 @@ public sealed class EnumDeclarationSyntax : DeclarationSyntax
 {
     public string Name { get; }
     public List<EnumMemberSyntax> Members { get; }
+    public bool HasNonOrdinarySourcePrefix { get; internal init; }
 
     public EnumDeclarationSyntax(string name, List<EnumMemberSyntax> members, SourceRange range)
         : base(SyntaxNodeType.EnumDeclaration, range)

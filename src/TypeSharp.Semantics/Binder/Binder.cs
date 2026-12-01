@@ -36,6 +36,8 @@ public sealed class Binder
         new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, TsInterfaceType> _interfaceTypes = new();
     private readonly Dictionary<string, TsEnumType> _enumTypes = new();
+    private readonly Dictionary<EnumSymbol, Dictionary<string, int>> _numericEnumMembers =
+        new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, TsType> _typeAliases = new();
     private readonly Dictionary<string, TypeAliasDeclarationSyntax> _typeAliasDeclarations = new();
     private readonly HashSet<string> _resolvingTypeAliases = new(StringComparer.Ordinal);
@@ -489,7 +491,12 @@ public sealed class Binder
         _nativeEncoderLocals.Clear();
         _pendingLexicalTextEncoder = sourceFile.Members.Any(DeclaresTextEncoderValue);
         _objectNamespaceAliases.Clear();
-        _objectAliasesWithNamedExports = FindNamedValueExportDeclarations(sourceFile);
+        var namedValueExports = FindNamedValueExportNames(sourceFile);
+        _objectAliasesWithNamedExports = FindNamedValueExportDeclarations(sourceFile, namedValueExports);
+        _numericEnumMembers.Clear();
+        var enumNameCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var declaration in sourceFile.Members.OfType<EnumDeclarationSyntax>())
+            enumNameCounts[declaration.Name] = enumNameCounts.GetValueOrDefault(declaration.Name) + 1;
         _currentSourceFileName = sourceFile.FileName;
         var members = new List<BoundNode>();
 
@@ -528,7 +535,9 @@ public sealed class Binder
             if (member is ImportDeclarationSyntax or ExportDeclarationSyntax)
                 continue;
 
-            var bound = BindNode(member);
+            var bound = member is EnumDeclarationSyntax en
+                ? BindEnum(en, enumNameCounts[en.Name] == 1 && namedValueExports?.Contains(en.Name) != true)
+                : BindNode(member);
             if (bound != null)
                 members.Add(bound);
         }
@@ -593,7 +602,7 @@ public sealed class Binder
     // Keep the syntax identity so a same-named const in a nested scope is
     // not confused with that module declaration. External/type-only lists
     // do not export a local value.
-    private static HashSet<VariableDeclarationSyntax>? FindNamedValueExportDeclarations(SourceFileSyntax file)
+    private static HashSet<string>? FindNamedValueExportNames(SourceFileSyntax file)
     {
         HashSet<string>? names = null;
         foreach (var member in file.Members)
@@ -604,8 +613,13 @@ public sealed class Binder
             foreach (var specifier in list.Specifiers)
                 (names ??= new(StringComparer.Ordinal)).Add(specifier.Name);
         }
-        if (names == null) return null;
+        return names;
+    }
 
+    private static HashSet<VariableDeclarationSyntax>? FindNamedValueExportDeclarations(
+        SourceFileSyntax file, HashSet<string>? names)
+    {
+        if (names == null) return null;
         var result = new HashSet<VariableDeclarationSyntax>(ReferenceEqualityComparer.Instance);
         foreach (var member in file.Members)
         {
@@ -1991,21 +2005,18 @@ public sealed class Binder
         return new BoundInterfaceDeclaration(sym);
     }
 
-    private BoundEnumDeclaration BindEnum(EnumDeclarationSyntax en)
+    private BoundEnumDeclaration BindEnum(EnumDeclarationSyntax en, bool allowLocalValueReads = false)
     {
         if (!_enumTypes.TryGetValue(en.Name, out var enumType))
             enumType = new TsEnumType(en.Name);
-        int value = 0;
-        foreach (var member in en.Members)
+        var ordinals = TryGetNumericEnumOrdinals(en);
+        if (ordinals != null)
         {
-            if (member.Value is LiteralExpressionSyntax lit && lit.Token.Value is long num)
-                value = (int)num;
-            enumType.Members[member.Name] = new TsEnumMember(member.Name, value);
-            value++;
+            foreach (var (name, ordinal) in ordinals)
+                enumType.Members[name] = new TsEnumMember(name, ordinal);
         }
 
         _enumTypes[en.Name] = enumType;
-
         var sym = new EnumSymbol(en.Name, enumType, en.Range)
         {
             IsExported = en.Modifiers.Any(m => m.Token.Kind == TokenKind.ExportKeyword)
@@ -2014,7 +2025,40 @@ public sealed class Binder
         _symbolTable.Define(sym);
         if (sym.IsExported)
             _exports[GetExportName(en, en.Name)] = sym;
+        if (allowLocalValueReads && ordinals != null && !en.HasNonOrdinarySourcePrefix &&
+            !en.Modifiers.Any(m => m.Token.Kind is TokenKind.ExportKeyword or TokenKind.DefaultKeyword))
+            _numericEnumMembers.Add(sym, ordinals);
         return new BoundEnumDeclaration(sym);
+    }
+
+    private static Dictionary<string, int>? TryGetNumericEnumOrdinals(EnumDeclarationSyntax en)
+    {
+        var result = new Dictionary<string, int>(StringComparer.Ordinal);
+        long next = 0;
+        foreach (var member in en.Members)
+        {
+            if (member.Value != null)
+            {
+                if (member.Value is not LiteralExpressionSyntax
+                    { Token: { Kind: TokenKind.IntegerLiteral, Value: long ordinal, Text: var spelling } } ||
+                    !IsPlainDecimalEnumOrdinal(spelling))
+                    return null;
+                next = ordinal;
+            }
+            if (next is < 0 or > int.MaxValue || !result.TryAdd(member.Name, checked((int)next)))
+                return null;
+            next++;
+        }
+        return result;
+    }
+
+    private static bool IsPlainDecimalEnumOrdinal(string text)
+    {
+        if (text == "0") return true;
+        if (text.Length == 0 || text[0] is < '1' or > '9') return false;
+        foreach (char digit in text.AsSpan(1))
+            if (digit is < '0' or > '9') return false;
+        return true;
     }
 
     private BoundNode? BindImport(ImportDeclarationSyntax import)
@@ -3775,6 +3819,12 @@ public sealed class Binder
                 new LocalSymbol(id.Name, TsType.Void, id.Range));
         }
 
+        if (symbol is EnumSymbol)
+        {
+            _diagnostics.Error($"Unsupported enum value access: '{id.Name}' has no runtime enum object", id.Range.Start);
+            return new BoundVariableExpression(symbol);
+        }
+
         RegisterPossibleCapture(symbol);
         if (!_bindingAssignmentTarget &&
             symbol is LocalSymbol { DeclaredWithoutInitializer: true, HasKnownAssignment: false } local)
@@ -3893,8 +3943,8 @@ public sealed class Binder
     private BoundUnaryExpression BindUnary(UnaryExpressionSyntax unary)
     {
         bool writesOperand = unary.OperatorToken.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus;
-        var operand = writesOperand && unary.Operand is MemberAccessExpressionSyntax member
-            ? BindMemberAccess(member, constantUse: NumberConstantUse.Write)
+        var operand = writesOperand
+            ? BindWriteTarget(unary.Operand)
             : BindExpression(unary.Operand);
         if (writesOperand)
         {
@@ -4020,7 +4070,9 @@ public sealed class Binder
     {
         bool tagged = call is TaggedTemplateSyntax;
         int firstCallDiagnostic = _diagnostics.All.Count;
-        var callee = call.Callee is MemberAccessExpressionSyntax member
+        var callee = call.Callee is not MemberAccessExpressionSyntax && IsDirectEnumReference(call.Callee)
+            ? RejectEnumReference(call.Callee, NumberConstantUse.Call)
+            : call.Callee is MemberAccessExpressionSyntax member
             ? BindMemberAccess(member,
                 allowBuiltinNumberStaticCall: !tagged && !call.IsNullConditional && !member.IsNullConditional
                     && call.TypeArguments.Count == 0
@@ -4517,6 +4569,52 @@ public sealed class Binder
 
     private enum NumberConstantUse { Read, Write, Call }
 
+    private EnumSymbol? ResolveDirectEnum(ExpressionSyntax expression) =>
+        expression is IdentifierExpressionSyntax id ? _symbolTable.Lookup(id.Name) as EnumSymbol : null;
+
+    // Casts and assertions can be transparent in the bound tree. Inspect only
+    // the reference itself; a key, receiver expression or other child can be
+    // an independent read even when the outer operation writes.
+    private bool IsDirectEnumReference(ExpressionSyntax expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case AsExpressionSyntax cast:
+                    expression = cast.Expression;
+                    continue;
+                case SatisfiesExpressionSyntax assertion:
+                    expression = assertion.Expression;
+                    continue;
+                case NonNullAssertionSyntax nonNull:
+                    expression = nonNull.Expression;
+                    continue;
+                case MemberAccessExpressionSyntax member:
+                    return ResolveDirectEnum(member.Object) != null;
+                case IndexExpressionSyntax index:
+                    return ResolveDirectEnum(index.Object) != null;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    private BoundNode RejectEnumReference(ExpressionSyntax expression, NumberConstantUse use)
+    {
+        string message = use == NumberConstantUse.Write
+            ? "Cannot write to a readonly enum member"
+            : "Unsupported enum value access: enum members are not callable";
+        _diagnostics.Error(message, expression.Range.Start);
+        return new BoundLiteralExpression(null, TsType.Any);
+    }
+
+    private BoundNode BindWriteTarget(ExpressionSyntax target) => target is MemberAccessExpressionSyntax member
+        ? BindMemberAccess(member, constantUse: NumberConstantUse.Write)
+        : IsDirectEnumReference(target)
+            ? RejectEnumReference(target, NumberConstantUse.Write)
+            : BindExpression(target);
+
     // Unlike the original root load bit, alias proof never changes how IR loads
     // the symbol. In particular a closure must still read the real capture.
     private static bool IsNativeBigIntRoot(BoundNode? receiver) =>
@@ -4539,6 +4637,19 @@ public sealed class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false,
         bool allowTextEncoderCall = false)
     {
+        if (ResolveDirectEnum(member.Object) is { } en)
+        {
+            if (constantUse != NumberConstantUse.Read)
+                return RejectEnumReference(member, constantUse);
+            if (member.IsNullConditional || !_numericEnumMembers.TryGetValue(en, out var ordinals))
+                _diagnostics.Error($"Unsupported enum value access: '{en.Name}.{member.MemberName}'", member.Range.Start);
+            else if (!ordinals.TryGetValue(member.MemberName, out int ordinal))
+                _diagnostics.Error($"No member '{member.MemberName}' on enum '{en.Name}'", member.Range.Start);
+            else
+                return new BoundLiteralExpression(ordinal, TsType.Number);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
+
         var obj = BindExpression(member.Object);
         if (ReferenceEquals(obj.Type, _nativeTextEncoder))
         {
@@ -5039,9 +5150,7 @@ public sealed class Binder
 
         var previousBindingAssignmentTarget = _bindingAssignmentTarget;
         _bindingAssignmentTarget = true;
-        var target = assign.Target is MemberAccessExpressionSyntax member
-            ? BindMemberAccess(member, constantUse: NumberConstantUse.Write)
-            : BindExpression(assign.Target);
+        var target = BindWriteTarget(assign.Target);
         _bindingAssignmentTarget = previousBindingAssignmentTarget;
         MarkIndexReferenceRoot(target);
         var value = BindExpression(assign.Value);
@@ -5346,6 +5455,8 @@ public sealed class Binder
 
     private BoundNode BindDestructuringTarget(ExpressionSyntax target)
     {
+        if (IsDirectEnumReference(target))
+            return RejectEnumReference(target, NumberConstantUse.Write);
         var bound = BindExpression(target);
         MarkIndexReferenceRoot(bound);
         if (bound is not (BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression))
@@ -5809,6 +5920,8 @@ public sealed class Binder
 
     private BoundNode BindDelete(DeleteExpressionSyntax deleteExpr)
     {
+        if (IsDirectEnumReference(deleteExpr.Operand))
+            return RejectEnumReference(deleteExpr.Operand, NumberConstantUse.Write);
         switch (deleteExpr.Operand)
         {
             case MemberAccessExpressionSyntax memberAccess:

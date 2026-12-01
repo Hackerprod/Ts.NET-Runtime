@@ -101,7 +101,7 @@ public sealed class Parser
             TokenKind.FuncKeyword => ParseFunctionDeclaration(modifiers),
             TokenKind.ClassKeyword => ParseClassDeclaration(modifiers, decorators),
             TokenKind.InterfaceKeyword => ParseInterfaceDeclaration(modifiers),
-            TokenKind.EnumKeyword => ParseEnumDeclaration(modifiers),
+            TokenKind.EnumKeyword => ParseEnumDeclaration(decorators.Count != 0 || modifiers.Count != 0),
             TokenKind.TypeKeyword => ParseTypeAlias(modifiers),
             TokenKind.ImportKeyword => ParseImportDeclaration(),
             TokenKind.LetKeyword => ParseVariableStatement(false),
@@ -255,7 +255,7 @@ public sealed class Parser
         };
     }
 
-    private EnumDeclarationSyntax ParseEnumDeclaration(List<SyntaxToken> modifiers)
+    private EnumDeclarationSyntax ParseEnumDeclaration(bool hasNonOrdinarySourcePrefix)
     {
         var enumKw = Advance();
         var name = ExpectIdentifier();
@@ -280,7 +280,10 @@ public sealed class Parser
 
         Expect(TokenKind.CloseBrace);
         return new EnumDeclarationSyntax(name, members,
-            new SourceRange(enumKw.Location, Peek(-1).Location));
+            new SourceRange(enumKw.Location, Peek(-1).Location))
+        {
+            HasNonOrdinarySourcePrefix = hasNonOrdinarySourcePrefix
+        };
     }
 
     private TypeAliasDeclarationSyntax ParseTypeAlias(List<SyntaxToken> modifiers)
