@@ -5842,8 +5842,19 @@ public sealed class Binder
     private BoundArrayLiteralExpression BindArrayLiteral(
         ArrayLiteralExpressionSyntax arrLit,
         TsType? expectedType,
-        bool constContext)
+        bool constContext,
+        bool legacyWholeTupleContext = false)
     {
+        if (expectedType is TsTupleType tuple)
+        {
+            if (!legacyWholeTupleContext && !arrLit.Elements.Any(e => e is SpreadExpressionSyntax))
+                return BindContextualTupleLiteral(arrLit, tuple);
+
+            // Preserve the old whole-tuple context on consecutive direct array-literal
+            // edges only. Ordinary array elements and genuine tuple slots dispatch normally.
+            legacyWholeTupleContext = true;
+        }
+
         var expectedElementType = expectedType switch
         {
             TsNullableType nullable => nullable.ElementType,
@@ -5856,6 +5867,9 @@ public sealed class Binder
         {
             if (arrLit.Elements[i] is SpreadExpressionSyntax spread)
                 elements.Add(BindSpread(spread));
+            else if (legacyWholeTupleContext && expectedElementType is TsTupleType legacyTuple
+                && arrLit.Elements[i] is ArrayLiteralExpressionSyntax nested)
+                elements.Add(BindArrayLiteral(nested, legacyTuple, constContext: false, legacyWholeTupleContext: true));
             else if (expectedElementType != null)
                 elements.Add(BindExpressionWithExpectedType(arrLit.Elements[i], expectedElementType));
             else if (constContext)
@@ -5887,6 +5901,45 @@ public sealed class Binder
         }
 
         return new BoundArrayLiteralExpression(elements, new TsArrayType(elementType, isReadonly: constContext));
+    }
+
+    private BoundArrayLiteralExpression BindContextualTupleLiteral(ArrayLiteralExpressionSyntax arrLit, TsTupleType tuple)
+    {
+        var elements = new List<BoundNode>(arrLit.Elements.Count);
+        if (arrLit.Elements.Count != tuple.ElementTypes.Count)
+        {
+            _diagnostics.Error(
+                $"Tuple literal arity mismatch: expected {tuple.ElementTypes.Count}, got {arrLit.Elements.Count}",
+                arrLit.Range.Start);
+        }
+
+        for (int i = 0; i < arrLit.Elements.Count; i++)
+        {
+            var cell = arrLit.Elements[i];
+            if (i >= tuple.ElementTypes.Count)
+            {
+                elements.Add(BindExpression(cell));
+                continue;
+            }
+
+            var expected = tuple.ElementTypes[i];
+            var bound = BindExpressionWithExpectedType(cell, expected);
+            elements.Add(bound);
+
+            // Symmetric compatibility would treat a primitive as proof of a singleton.
+            // IsAssignableTo already accepts any and never at their source types.
+            var compatible = expected is TsLiteralType
+                ? bound.Type.IsAssignableTo(expected)
+                : TsType.IsCompatibleWith(bound.Type, expected);
+            if (!compatible)
+            {
+                _diagnostics.Error(
+                    $"Tuple position {i + 1} has type '{bound.Type}', expected '{expected}'",
+                    cell.Range.Start);
+            }
+        }
+
+        return new BoundArrayLiteralExpression(elements, tuple);
     }
 
     private BoundIndexExpression BindIndexExpression(IndexExpressionSyntax indexExpr)
