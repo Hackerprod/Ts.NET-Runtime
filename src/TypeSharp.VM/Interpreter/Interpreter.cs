@@ -4084,6 +4084,9 @@ public sealed partial class Interpreter
         if (name == "BigInt")
             return InvokeBigInt(NativeBigInt.Root, args, module, context, caller);
 
+        if (name == NativeJsonParse.Name)
+            return NativeJsonParse.Parse(args, context);
+
         if (name == NativeRegex.TestName)
             return NativeRegex.TestBuiltin(args, RegexOwnCall(module, context, caller));
 

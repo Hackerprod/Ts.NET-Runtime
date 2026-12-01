@@ -210,6 +210,7 @@ public static class Builtins
             ["JSON::stringify"] = args => args.Length == 0 || args[0] is TsVoid
                 ? TsValue.Void
                 : TsValue.FromString(JsonStringify(args[0])),
+            [NativeJsonParse.Name] = NativeJsonParse.Standalone,
 
             // ── Array construction + statics ──
             ["Array::ctor"] = args =>

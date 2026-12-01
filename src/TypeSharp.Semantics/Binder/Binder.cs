@@ -324,6 +324,7 @@ public sealed class Binder
 
         var jsonGlobal = new TsClassType("JSON");
         jsonGlobal.Methods["stringify"] = new TsMethod("stringify", TsType.String, new List<TsParameter>());
+        jsonGlobal.Methods["parse"] = new TsMethod("parse", TsType.Any, new List<TsParameter>());
         _classTypes["JSON"] = jsonGlobal;
         _symbolTable.Define(new ClassSymbol("JSON", jsonGlobal, default));
 

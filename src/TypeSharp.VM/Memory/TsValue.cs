@@ -1220,6 +1220,8 @@ public sealed class TsHeap
 
     internal void AccountStringMetadata(int bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 
+    internal void AccountJsonParsePayload(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
+
     public TsObject AllocateObject(string typeName)
     {
         Interlocked.Add(ref _logicalBytes, 128);
