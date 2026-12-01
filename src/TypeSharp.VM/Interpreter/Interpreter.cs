@@ -3214,6 +3214,8 @@ public sealed partial class Interpreter
                     throw Builtins.ArrayScriptError("TypeError", "Array sort comparator is not callable");
                 if (arr.IsTemplateFrozen && arr.Count < 2)
                     return receiver;
+                if (!arr.IsTemplateFrozen && callback is (null or TsVoid) && TrySortDefaultPrimitives(arr))
+                    return receiver;
                 if (callback is null or TsVoid)
                 {
                     var hasHole = false;
@@ -3368,6 +3370,66 @@ public sealed partial class Interpreter
                 throw new InvalidOperationException($"Unknown intrinsic '{name}'");
         }
     }
+
+    private static bool TrySortDefaultPrimitives(TsArray array)
+    {
+        int length = array.Count;
+        // Disqualify the whole array before forming any keys or writing a slot.
+        for (int i = 0; i < length; i++)
+        {
+            if (!array.IsHole(i) && array.Get(i) is not (TsStringValue or TsBoolValue or TsNull or TsVoid
+                or TsInt32Value or TsInt64Value or TsUInt64Value or TsBigIntValue
+                or TsFloat32Value or TsFloat64Value or TsDecimalValue))
+                return false;
+        }
+
+        if (length < 2)
+            return true;
+
+        // Capacity follows presence, not length. Keep even distinct undefined wrappers.
+        var defined = new List<(TsValue Value, string Key, int Index)>();
+        var undefined = new List<TsValue>();
+        for (int i = 0; i < length; i++)
+        {
+            if (array.IsHole(i))
+                continue;
+            var value = array.Get(i);
+            if (value is TsVoid)
+                undefined.Add(value);
+            else
+                defined.Add((value, DefaultPrimitiveSortKey(value), i));
+        }
+
+        defined.Sort(static (a, b) =>
+        {
+            int order = string.CompareOrdinal(a.Key, b.Key);
+            return order != 0 ? order : a.Index.CompareTo(b.Index);
+        });
+        int target = 0;
+        foreach (var item in defined)
+            array.Set(target++, item.Value);
+        foreach (var value in undefined)
+            array.Set(target++, value);
+        for (; target < length; target++)
+            if (!array.IsHole(target))
+                array.DeleteAt(target);
+        return true;
+    }
+
+    private static string DefaultPrimitiveSortKey(TsValue value) => value switch
+    {
+        TsStringValue text => text.Value,
+        TsBoolValue flag => flag.Value ? "true" : "false",
+        TsNull => "null",
+        TsInt32Value integer => integer.Value.ToString(CultureInfo.InvariantCulture),
+        TsInt64Value integer => integer.Value.ToString(CultureInfo.InvariantCulture),
+        TsUInt64Value integer => integer.Value.ToString(CultureInfo.InvariantCulture),
+        TsBigIntValue integer => integer.Value.ToString(CultureInfo.InvariantCulture),
+        TsFloat32Value number => DefaultSortNumberKey.Format(number.Value),
+        TsFloat64Value number => DefaultSortNumberKey.Format(number.Value),
+        TsDecimalValue number => number.Value.ToString(CultureInfo.InvariantCulture),
+        _ => throw new InvalidOperationException("Unsupported default array sort key")
+    };
 
     private static int DefaultSortComparison(TsValue left, TsValue right)
     {

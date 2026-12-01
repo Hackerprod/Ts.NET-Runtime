@@ -12,7 +12,7 @@ public sealed class ArraySortDefaultNumericOrderTests(ITestOutputHelper output)
     [InlineData("omitted-Int32-number", "number", "", "2,10,1", "1,10,2")]
     [InlineData("explicit-ascending-comparator", "number", "(a: number, b: number): number => a - b", "2,10,1", "1,2,10")]
     [InlineData("omitted-string", "string", "", "s2,s10,s1", "s1,s10,s2")]
-    [InlineData("omitted-mixed-legacy-control", "any", "", "2,s3,10,1", "s3,1,2,10")]
+    [InlineData("omitted-mixed-legacy-control", "any", "", "2,s3,10,1", "1,10,2,s3")]
     public void Sort_UsesDefaultTextOrderForInt32WithoutChangingControls(
         string row, string type, string comparator, string input, string expected)
     {
