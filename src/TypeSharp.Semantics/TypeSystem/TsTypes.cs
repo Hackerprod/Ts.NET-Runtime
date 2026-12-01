@@ -307,7 +307,8 @@ public abstract class TsType : IEquatable<TsType>
 
     // Lossless implicit widenings only: narrower ints into wider ints of the
     // same signedness family, and any int into the floating types. Narrowing
-    // and float→int always stay explicit.
+    // and float→int always stay explicit. int64 → float64/number is allowed (RT-16):
+    // int64 is a number-class carrier (GC-04); uint64 is bigint-class and never widens.
     private static bool IsImplicitNumericWidening(TsType source, TsType target)
     {
         if (source is not TsPrimitiveType s || target is not TsPrimitiveType t)
@@ -329,7 +330,7 @@ public abstract class TsType : IEquatable<TsType>
             "uint32" => src is "uint8" or "uint16",
             "uint64" => src is "uint8" or "uint16" or "uint32",
             "float32" => src is "int8" or "uint8" or "int16" or "uint16",
-            "float64" => src is "int8" or "uint8" or "int16" or "uint16" or "int32" or "uint32" or "float32",
+            "float64" => src is "int8" or "uint8" or "int16" or "uint16" or "int32" or "uint32" or "int64" or "float32",
             "decimal" => src is "int8" or "uint8" or "int16" or "uint16" or "int32" or "uint32" or "int64" or "uint64",
             _ => false
         };

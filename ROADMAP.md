@@ -22,6 +22,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 14 | GC-14 | **Cerrado en este alcance:** `instanceof` para clases locales simples | Comprueba identidad real: `true` para la clase propia y `false` para otra de igual forma. Se admiten construcciones directas y constantes locales con inicialización comprobada; no herencia ni constructores dinámicos. Solo el bytecode con esta operación requiere v18. |
 | 15 | GC-15 | **Cerrado en este alcance:** `class extends Error` | Subclase local simple con constructor explícito y `super("mensaje")` o un parámetro `string`; `.message` tipado y `throw/catch` preservan el mismo objeto. No se exporta la clase ni se cubren subclases indirectas o nuevas capacidades de `Error`. |
 | 16 | GC-16 | **Cerrado en este alcance:** `await Promise.resolve(...)` | Llamada directa bajo `await`, con cero o un argumento: primitivos y objetos literales ordinarios sin propiedad propia `then`. Las flechas `async` tipadas conservan su comportamiento. No incluye el constructor, asimilación de thenables ni la API completa de `Promise`. |
+| 17 | RT-16 | **Cerrado:** los literales enteros fuera de int32 y los valores `int64` se asignan a `number` | `f(1781918434515)`, retorno, campo, valor por defecto, `Map<number, T>`, arrays, `int64` y `long` del host a un parámetro `number` compilan; `1n`, `bigint` y `uint64` siguen siendo error. La unión `int64` con `number` (`??`, ternario) es `number`. Ver [`number-bigint.md`](docs/number-bigint.md). |
 
 ## Integración y estado comprobado
 

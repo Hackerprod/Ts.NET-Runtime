@@ -6285,9 +6285,26 @@ public sealed class Binder
         if (whenFalse is TsNullableType nullableFalse && whenTrue.IsAssignableTo(nullableFalse.ElementType))
             return nullableFalse;
 
+        if (TryJoinInt64WithFloat64(WidenLiteralType(whenTrue), WidenLiteralType(whenFalse), out var joinedNumber))
+            return joinedNumber;
+
         return whenTrue.IsAssignableTo(whenFalse) ? whenTrue :
                whenFalse.IsAssignableTo(whenTrue) ? whenFalse :
                whenTrue;
+    }
+
+    // JS has one number type: int64 (a number-class carrier) joined with float64 is float64,
+    // so `a ?? b` and `c ? a : b` divide like JS instead of using integer division.
+    private static bool TryJoinInt64WithFloat64(TsType left, TsType right, out TsType joined)
+    {
+        joined = left;
+        if (left is TsPrimitiveType l && right is TsPrimitiveType r)
+        {
+            if (l.Name == "int64" && r.Name is "float64" or "number") { joined = right; return true; }
+            if (r.Name == "int64" && l.Name is "float64" or "number") { joined = left; return true; }
+        }
+
+        return false;
     }
 
     private BoundNode BindNew(NewExpressionSyntax newExpr)
@@ -8267,6 +8284,11 @@ public sealed class Binder
             if (left is TsNullType or TsUndefinedType or TsAnyType)
             {
                 return right;
+            }
+
+            if (TryJoinInt64WithFloat64(widenedLeft, widenedRight, out var joinedNumber))
+            {
+                return joinedNumber;
             }
 
             return TsType.IsCompatibleWith(left, right) ? left : right;

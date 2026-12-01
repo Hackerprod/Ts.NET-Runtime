@@ -41,6 +41,17 @@ int/float comparison still widens to Float64, so the literal expression
 `any` operands are exact (false). This disagreement is known and documented.
 `long` is not converted to `double` at the boundary, which would corrupt ids.
 
+## Static widening of `int64` to `number`
+
+An `int64` value (including any integer literal outside the int32 range and a
+host `long` result) is assignable to `number`, as `int32` already was: params,
+returns, fields, defaults, `Map<number, T>`, arrays. The carrier stays an exact
+Int64. `uint64` and `bigint` never widen (`1n` to `number` is an error). The
+join of `int64` and `number` in `a ?? b` and `c ? a : b` is `number`, so
+`/` divides like JS. Static `number` arithmetic or comparison on values above
+2^53 widens to Float64 and can lose precision (same caveat as above); a literal
+above 2^53 is accepted and stays exact until such an operation.
+
 ## Arithmetic on `any`
 
 Operators `+ - * / %`, `< <= > >=`, unary `-`, `++`/`--` and the compound
