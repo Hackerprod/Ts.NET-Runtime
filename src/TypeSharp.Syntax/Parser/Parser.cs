@@ -1728,14 +1728,21 @@ public sealed class Parser
         var left = ParseShift();
         while (Check(TokenKind.LessThan) || Check(TokenKind.GreaterThan) ||
                Check(TokenKind.LessOrEqual) || Check(TokenKind.GreaterOrEqual) ||
-               Check(TokenKind.InKeyword) || Check(TokenKind.InstanceofKeyword))
+               Check(TokenKind.InKeyword) || Check(TokenKind.InstanceofKeyword) ||
+               IsContextualInstanceof())
         {
             var op = Advance();
+            if (op.Kind == TokenKind.Identifier)
+                op = new Token(TokenKind.InstanceofKeyword, op.Text, op.Location);
             var right = ParseShift();
             left = new BinaryExpressionSyntax(left, op, right, new SourceRange(left.Range.Start, right.Range.End));
         }
         return left;
     }
+
+    private bool IsContextualInstanceof() =>
+        Peek() is { Kind: TokenKind.Identifier, Text: "instanceof", Location: var location } &&
+        location.Source == Previous().Location.Source && location.Line == Previous().Location.Line;
 
     private ExpressionSyntax ParseShift()
     {

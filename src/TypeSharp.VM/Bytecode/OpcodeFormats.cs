@@ -187,6 +187,8 @@ public static class Opcodes
     internal const byte DeleteOwnIndex         = 0xD6;
     internal const byte HasOrdinaryIn          = 0xD7;
     internal const byte AddOrdinaryPlus        = 0xD8;
+    internal const byte NewDeclaredClass       = 0xD9;
+    internal const byte InstanceOfDeclaredClass = 0xDA;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -440,6 +442,8 @@ public static class OpcodeFormats
         Reg(Opcodes.DeleteOwnIndex);
         Reg(Opcodes.HasOrdinaryIn);
         Reg(Opcodes.AddOrdinaryPlus, OperandKind.Int8);
+        Reg(Opcodes.NewDeclaredClass, OperandKind.Int32x2);
+        Reg(Opcodes.InstanceOfDeclaredClass, OperandKind.Int32);
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD
         Reg(0xAF);                       // CALL_DYNAMIC_ARRAY

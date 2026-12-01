@@ -421,6 +421,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var taggedGroups = new List<TaggedGroup>();
         var taggedSelections = new List<TaggedSelection>();
         var taggedLoads = new List<TaggedLoad>();
+        var declaredRows = new List<DeclaredClassRow>();
         var dotGroups = new List<TaggedGroup>();
         var dotSites = new List<TypedDotSite>();
         var dotLoads = new List<TaggedLoad>();
@@ -439,9 +440,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
             var original = module.Bytecode;
+            int declaredBase = declaredRows.Count;
             int[]? destination = null;
             if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 ||
-                original.StringCallSites.Count != 0 || original.TaggedReferences != null || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null || original.TypedDotTags != null)
+                original.StringCallSites.Count != 0 || original.TaggedReferences != null || original.Uint8LengthOrigins != null || original.Uint8SlotOrigins != null || original.TypedDotTags != null || original.DeclaredClasses != null)
             {
                 BytecodeVerifier.Verify(original);
                 destination = new int[original.Functions.Length];
@@ -450,6 +452,17 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             {
                 var function = original.Functions[i];
                 var clone = CloneLinkedFunction(function, renameMap, callReservedNames, valueReservedNames);
+                if (original.DeclaredClasses != null && declaredBase != 0)
+                {
+                    var code = clone.Instructions;
+                    for (int at = 0; at < code.Length; at += OpcodeFormats.InstructionSize(code[at]))
+                        if (BytecodeVerifier.IsDeclaredClassOpcode(code[at]))
+                        {
+                            var operand = code.AsSpan(at + 1, 4);
+                            BinaryPrimitives.WriteInt32LittleEndian(operand,
+                                checked(BinaryPrimitives.ReadInt32LittleEndian(operand) + declaredBase));
+                        }
+                }
                 if (destination != null) destination[i] = functions.Count;
                 functions.Add(clone);
             }
@@ -466,6 +479,31 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 if (clone.Name != expected)
                     throw new BytecodeVerificationException("Inconsistent linked function identity");
                 return destination[ordinal];
+            }
+
+            if (original.DeclaredClasses is { } ownRows)
+            {
+                string prefix = $"$module_{ToLinkSafeName(module.Name)}_";
+                // Source modules own one full function interval. Its
+                // destination is derived from this unit's clone array.
+                int start = destination[0];
+                for (int offset = 1; offset < destination.Length; offset++)
+                    if (destination[offset] != start + offset)
+                        throw new BytecodeVerificationException("Noncontiguous linked declared class origin");
+                foreach (var row in ownRows)
+                {
+                    if (row.Start != 0 || row.Count != original.Functions.Length)
+                        throw new BytecodeVerificationException("Invalid unlinked declared class origin");
+                    int ctor = Translate(row.CtorOrdinal);
+                    if (ctor != -1)
+                    {
+                        string ordinary = row.DisplayName + "::.ctor";
+                        if (original.Functions[row.CtorOrdinal].Name != ordinary ||
+                            (functions[ctor].Name != ordinary && functions[ctor].Name != prefix + ordinary))
+                            throw new BytecodeVerificationException("Invalid linked declared constructor identity");
+                    }
+                    declaredRows.Add(new(start, row.Count, row.DisplayName, ctor));
+                }
             }
 
             foreach (var site in original.MathHookSites)
@@ -634,6 +672,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         if (taggedSelections.Count != 0 || taggedLoads.Count != 0)
             linked.TaggedReferences = new(taggedGroups, taggedSelections, taggedLoads);
         if (dotSites.Count != 0) linked.TypedDotTags = new(dotGroups, dotSites, dotLoads);
+        if (declaredRows.Count != 0) linked.SetDeclaredClasses(declaredRows);
         BytecodeVerifier.Verify(linked);
         linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
         linked.Uint8SlotOrigins?.AttachLinked(slotIdentity!.Token, slotRegistrations);

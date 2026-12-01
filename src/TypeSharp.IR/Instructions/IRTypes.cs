@@ -1,6 +1,7 @@
 using TypeSharp.Semantics.TypeSystem;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.VM")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.Tests")]
 
 namespace TypeSharp.IR;
 
@@ -258,6 +259,14 @@ internal static class TaggedIROpcodes
     internal const Opcode InvokeTypedDotTag = (Opcode)((int)Opcode.CallTemplateMethod + 4);
 }
 
+internal static class DeclaredClassIROpcodes
+{
+    internal const Opcode New = (Opcode)((int)Opcode.CallTemplateMethod + 7);
+    internal const Opcode Test = (Opcode)((int)Opcode.CallTemplateMethod + 6);
+}
+
+internal sealed record DeclaredClassIR(string DisplayName, FunctionIR? Constructor);
+
 internal readonly record struct TaggedMemberIR(string Key, FunctionIR Function, bool Getter);
 internal sealed record TaggedReferenceIR(Instruction Allocation, IReadOnlyList<TaggedMemberIR> Members);
 
@@ -298,6 +307,8 @@ public sealed class Instruction
         if (Opcode == TaggedIROpcodes.ResolveTemplateReference) return $"ResolveTemplateReference kind={Operand0}";
         if (Opcode == TaggedIROpcodes.CallTemplateReference) return $"CallTemplateReference args={Operand0}";
         if (Opcode == TaggedIROpcodes.ResolveTypedDotTag) return $"ResolveTypedDotTag {TypedDotTag?.Key}";
+        if (Opcode == DeclaredClassIROpcodes.New) return $"NewDeclaredClass row={Operand0} args={Operand1}";
+        if (Opcode == DeclaredClassIROpcodes.Test) return $"InstanceOfDeclaredClass row={Operand0}";
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         if (IsOrdinaryIn) return "HasOrdinaryIn";
         if (Opcode == OrdinaryPlusIR.Add) return $"AddOrdinaryPlus fallback={(OrdinaryPlusFallback)Operand0}";
@@ -402,6 +413,7 @@ public sealed class ModuleIR
     public string Name { get; }
     public List<FunctionIR> Functions { get; } = new();
     public List<TsType> Types { get; } = new();
+    internal IReadOnlyList<DeclaredClassIR> DeclaredClasses { get; set; } = [];
     public Dictionary<string, int> FunctionIndex { get; } = new();
 
     public ModuleIR(string name)

@@ -436,6 +436,18 @@ public sealed class TsObject
     public string TypeName { get; }
     public Dictionary<string, TsValue> Fields { get; } = new();
     private int _generationId;
+    private object? _declaredClass;
+    private object? _declaredClassContext;
+
+    internal void AttachDeclaredClass(object identity, object context)
+    {
+        _declaredClass = identity;
+        _declaredClassContext = context;
+    }
+
+    internal bool IsDeclaredClass(object identity, object context) =>
+        ReferenceEquals(_declaredClass, identity) && ReferenceEquals(_declaredClassContext, context);
+
     internal object? TaggedAllocation { get; set; }
     internal object? TaggedRealm { get; set; }
     internal Uint8LengthOrigin? Uint8LengthOrigin { get; set; }

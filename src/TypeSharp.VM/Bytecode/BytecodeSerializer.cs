@@ -22,6 +22,7 @@ public static class BytecodeSerializer
     private const int OwnDeleteVersion = 15;
     private const int OrdinaryInVersion = 16;
     private const int OrdinaryPlusVersion = 17;
+    private const int DeclaredClassVersion = 18;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -42,6 +43,7 @@ public static class BytecodeSerializer
         // or proof layout. Keep that layout version explicit inside the envelope.
         bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
         // Width-identical instructions only; this envelope adds no section.
+        if (module.DeclaredClasses != null) writer.Write(DeclaredClassVersion);
         if (BytecodeVerifier.HasOrdinaryPlusExtension(module)) writer.Write(OrdinaryPlusVersion);
         if (BytecodeVerifier.HasOrdinaryInExtension(module)) writer.Write(OrdinaryInVersion);
         if (BytecodeVerifier.HasOwnDeleteExtension(module)) writer.Write(OwnDeleteVersion);
@@ -101,6 +103,17 @@ public static class BytecodeSerializer
             WriteUint8LengthSection(writer, length);
         if (taggedReference) WriteTaggedReferenceSection(writer, module.TaggedReferences);
         if (module.TypedDotTags is { } dot) WriteTypedDotSection(writer, dot);
+        if (module.DeclaredClasses is { } declared)
+        {
+            writer.Write(declared.Count);
+            foreach (var row in declared)
+            {
+                writer.Write(row.Start);
+                writer.Write(row.Count);
+                writer.Write(row.CtorOrdinal);
+                writer.Write(row.DisplayName);
+            }
+        }
     }
 
     public static BytecodeModule Deserialize(Stream source)
@@ -110,6 +123,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool declaredClasses = version == DeclaredClassVersion;
+        if (declaredClasses) version = reader.ReadInt32();
         bool ordinaryPlus = version == OrdinaryPlusVersion;
         if (ordinaryPlus) version = reader.ReadInt32();
         bool ordinaryIn = version == OrdinaryInVersion;
@@ -154,6 +169,7 @@ public static class BytecodeSerializer
         else module = new BytecodeModule(name, functions, sites, numberSites, stringSites);
         if (taggedReference) module.TaggedReferences = ReadTaggedReferenceSection(reader);
         if (typedDot) module.TypedDotTags = ReadTypedDotSection(reader);
+        if (declaredClasses) module.SetDeclaredClasses(ReadDeclaredClasses(reader));
         BytecodeVerifier.Verify(module);
         if (ordinaryPlus != BytecodeVerifier.HasOrdinaryPlusExtension(module))
             throw new BytecodeVerificationException("Ordinary plus instructions require bytecode version 17");
@@ -175,6 +191,32 @@ public static class BytecodeSerializer
         if (version < GeneratorVersion && extensions.Generator)
             throw new BytecodeVerificationException("Generator extension requires bytecode version 3");
         return module;
+    }
+
+    private static DeclaredClassRow[] ReadDeclaredClasses(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+        if (count is < 1 or > DeclaredClassRow.MaxRows)
+            throw new BytecodeVerificationException("Invalid declared class row count");
+        var rows = new DeclaredClassRow[count];
+        for (int i = 0; i < count; i++)
+        {
+            int start = reader.ReadInt32();
+            int length = reader.ReadInt32();
+            int ctor = reader.ReadInt32();
+            int bytes = reader.Read7BitEncodedInt();
+            if (bytes is < 1 or > DeclaredClassRow.MaxDisplayBytes)
+                throw new BytecodeVerificationException("Invalid declared class display length");
+            var encoded = reader.ReadBytes(bytes);
+            if (encoded.Length != bytes)
+                throw new BytecodeVerificationException("Incomplete declared class display");
+            try { rows[i] = new(start, length, BytecodeVerifier.MathHookUtf8.GetString(encoded), ctor); }
+            catch (System.Text.DecoderFallbackException)
+            {
+                throw new BytecodeVerificationException("Invalid declared class display encoding");
+            }
+        }
+        return rows;
     }
 
     private static void WriteTypedDotSection(BinaryWriter writer, TypedDotTagProofs proof)

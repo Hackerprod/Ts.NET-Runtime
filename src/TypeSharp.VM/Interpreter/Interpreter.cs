@@ -2259,6 +2259,43 @@ public sealed partial class Interpreter
 
                 // ── Object ──
 
+                case Opcodes.NewDeclaredClass:
+                {
+                    int index = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    int argumentCount = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    var row = module.DeclaredClasses![index];
+                    var obj = ctx.Heap.AllocateObject(row.DisplayName);
+                    var value = TsValue.FromObject(obj);
+                    if (!ctx.IsDisposed)
+                    {
+                        ctx.Heap.AccountStringMetadata(2 * IntPtr.Size);
+                        obj.AttachDeclaredClass(row.Identity, ctx.MathIdentity);
+                    }
+                    if (row.CtorOrdinal == -1)
+                    {
+                        for (int i = 0; i < argumentCount; i++) frame.Pop();
+                    }
+                    else
+                    {
+                        var args = new TsValue[argumentCount + 1];
+                        args[0] = value;
+                        for (int i = argumentCount; i >= 1; i--) args[i] = frame.Pop();
+                        var target = module.Functions[row.CtorOrdinal];
+                        ExecuteManagedFrameRaw(CreateCallFrame(target, frame, args, ctx), module, ctx);
+                    }
+                    frame.Push(value);
+                    break;
+                }
+
+                case Opcodes.InstanceOfDeclaredClass:
+                {
+                    int index = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    var value = frame.Pop();
+                    frame.Push(TsValue.FromBool(!ctx.IsDisposed && value is TsObjectValue obj &&
+                        obj.Value.IsDeclaredClass(module.DeclaredClasses![index].Identity, ctx.MathIdentity)));
+                    break;
+                }
+
                 case Opcodes.NewObject: // NEW_OBJECT
                 {
                     int typeIdx = ReadInt32(bytecode, ref frame.InstructionPointer);

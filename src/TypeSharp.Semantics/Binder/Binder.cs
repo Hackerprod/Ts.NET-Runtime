@@ -111,6 +111,8 @@ public sealed class Binder
     private void DefineWithDepth(Symbol symbol)
     {
         _symbolFunctionDepth[symbol] = _functionDepth;
+        if (_functionDepth == 1 && _instanceofOwner is { HasSites: true } owner)
+            owner.RecordStorage(symbol);
         if (symbol is LocalSymbol local && _functionDepth == 0)
         {
             local.IsModuleScoped = true;
@@ -487,9 +489,225 @@ public sealed class Binder
         }
     }
 
+    private sealed class InstanceofOwner
+    {
+        private readonly Dictionary<BinaryExpressionSyntax, int> _sites = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<VariableDeclarationSyntax, int> _directDeclarations = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, HashSet<Symbol>> _storage = new(StringComparer.Ordinal);
+
+        internal InstanceofOwner(FunctionDeclarationSyntax function)
+        {
+            if (function.Body is not BlockStatementSyntax body) return;
+            for (int i = 0; i < body.Statements.Count; i++)
+            {
+                var statement = body.Statements[i];
+                if (statement is VariableDeclarationSyntax declaration && !_directDeclarations.TryAdd(declaration, i))
+                    _directDeclarations[declaration] = -1;
+                Visit(statement, i);
+            }
+        }
+
+        private void Visit(SyntaxNode node, int ordinal)
+        {
+            if (node is LambdaExpressionSyntax or FunctionDeclarationSyntax or ClassDeclarationSyntax or ClassExpressionSyntax)
+                return;
+            if (node is BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.InstanceofKeyword } operation &&
+                !_sites.TryAdd(operation, ordinal))
+                _sites[operation] = -1;
+            foreach (var child in node.GetChildren()) Visit(child, ordinal);
+        }
+
+        internal bool HasSites => _sites.Count != 0;
+        internal int SiteOrdinal(BinaryExpressionSyntax site) => _sites.GetValueOrDefault(site, -1);
+        internal bool InitializedBefore(VariableDeclarationSyntax declaration, int siteOrdinal) =>
+            _directDeclarations.TryGetValue(declaration, out int ordinal) && ordinal >= 0 && ordinal < siteOrdinal;
+
+        internal void RecordStorage(Symbol symbol)
+        {
+            if (!_storage.TryGetValue(symbol.Name, out var symbols))
+                _storage.Add(symbol.Name, symbols = new(ReferenceEqualityComparer.Instance));
+            symbols.Add(symbol);
+        }
+
+        internal bool HasUniqueStorage(LocalSymbol carrier) =>
+            !carrier.IsCaptured && !carrier.IsModuleScoped &&
+            _storage.TryGetValue(carrier.Name, out var symbols) && symbols.Count == 1 && symbols.Contains(carrier);
+    }
+
+    private sealed record InstanceofConstOrigin(InstanceofOwner Owner, LocalSymbol Carrier,
+        VariableDeclarationSyntax Declaration, BoundNewExpression Allocation);
+
+    private InstanceofOwner? _instanceofOwner;
+    private readonly Dictionary<ClassSymbol, ClassDeclarationSyntax> _instanceofClasses = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<LocalSymbol, InstanceofConstOrigin> _instanceofConstOrigins = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<BoundNewExpression> _writtenInstanceofOrigins = new(ReferenceEqualityComparer.Instance);
+    private readonly List<(BinaryExpressionSyntax Syntax, BoundBinaryExpression Operation,
+        ClassSymbol LeftClass, BoundNewExpression Allocation, ClassSymbol RightClass, InstanceofConstOrigin? Origin)> _instanceofSites = new();
+
+    private void RecordInstanceofOriginWrite(BoundNode target)
+    {
+        if (target is BoundVariableExpression { Symbol: LocalSymbol local } &&
+            _instanceofConstOrigins.TryGetValue(local, out var origin))
+            _writtenInstanceofOrigins.Add(origin.Allocation);
+    }
+
+    private BoundBinaryExpression BindDeclaredInstanceof(BinaryExpressionSyntax site)
+    {
+        var left = BindExpression(site.Left);
+        var operation = new BoundBinaryExpression(left, TokenKind.InstanceofKeyword,
+            new BoundLiteralExpression(null, TsType.Void), TsType.Bool);
+        var origin = site.Left is IdentifierExpressionSyntax &&
+            left is BoundVariableExpression { Symbol: LocalSymbol local }
+            ? _instanceofConstOrigins.GetValueOrDefault(local) : null;
+        var allocation = site.Left is NewExpressionSyntax ? left as BoundNewExpression : origin?.Allocation;
+        int ordinal = _instanceofOwner?.SiteOrdinal(site) ?? -1;
+        if (_functionDepth != 1 || _instanceofOwner is not { } owner || ordinal < 0)
+        {
+            _diagnostics.Error("instanceof requires a use in an ordinary top-level function body", site.OperatorToken.Location);
+            return operation;
+        }
+        if (origin != null && (!ReferenceEquals(origin.Owner, owner) || !owner.InitializedBefore(origin.Declaration, ordinal)))
+        {
+            _diagnostics.Error("instanceof requires an inferred const initialized by an earlier direct statement", site.OperatorToken.Location);
+            return operation;
+        }
+        if (allocation?.MathDeclaredAllocation is not { } leftClass ||
+            site.Right is not IdentifierExpressionSyntax name ||
+            _symbolTable.Lookup(name.Name) is not ClassSymbol rightClass ||
+            !_instanceofClasses.ContainsKey(leftClass) || !_instanceofClasses.ContainsKey(rightClass) ||
+            LookupTypeParameter(name.Name) != null ||
+            _typeValueScopes.Any(scope => scope.TryGetValue(name.Name, out var shadow) &&
+                !ReferenceEquals(shadow, rightClass.ClassType)))
+        {
+            _diagnostics.Error("instanceof requires a direct ordinary class allocation and a directly named ordinary class declaration", site.OperatorToken.Location);
+            return operation;
+        }
+        _instanceofSites.Add((site, operation, leftClass, allocation, rightClass, origin));
+        return operation;
+    }
+
+    private ClassSymbol[] FinalizeDeclaredInstanceof(SourceFileSyntax source, HashSet<string>? namedExports,
+        IReadOnlySet<ClassSymbol> mathHooks)
+    {
+        if (_instanceofSites.Count == 0) return [];
+
+        // The operator does not evaluate a class-value expression. Conservatively
+        // exclude a declaration with any other value use (including write targets,
+        // tuple/destructuring targets, updates, aliases and dynamic access).
+        static IEnumerable<SyntaxNode> Descendants(SyntaxNode node)
+        {
+            yield return node;
+            foreach (var child in node.GetChildren())
+                foreach (var descendant in Descendants(child))
+                    yield return descendant;
+        }
+        static bool InertVariable(VariableDeclarationSyntax v) =>
+            v.Initializer is null or LiteralExpressionSyntax;
+        static bool InertClass(ClassDeclarationSyntax c) =>
+            c.Decorators.Count == 0 && c.Members.All(m => m switch
+            {
+                StaticBlockSyntax => false,
+                FieldDeclarationSyntax f => f.Decorators.Count == 0 && (!f.IsStatic || f.Initializer is null or LiteralExpressionSyntax),
+                ConstructorDeclarationSyntax ctor => ctor.Decorators.Count == 0,
+                MethodDeclarationSyntax method => method.Decorators.Count == 0,
+                AccessorDeclarationSyntax a => a.Decorators.Count == 0,
+                _ => true
+            });
+        bool inert = source.Members.All(member => member switch
+        {
+            ImportDeclarationSyntax or ExportDeclarationSyntax or FunctionDeclarationSyntax or
+                TypeAliasDeclarationSyntax or InterfaceDeclarationSyntax => true,
+            ClassDeclarationSyntax c => InertClass(c),
+            // The incumbent parser represents a trailing import semicolon as
+            // an empty statement. It is inert, not a top-level expression.
+            ExpressionStatementSyntax { Expression: LiteralExpressionSyntax { Token.Kind: TokenKind.Semicolon } } => true,
+            VariableDeclarationSyntax v => InertVariable(v),
+            VariableDeclarationListSyntax vs => vs.Declarations.All(InertVariable),
+            _ => false
+        });
+        var expressions = Descendants(source).ToArray();
+        var staticNames = _instanceofSites.Select(x => x.Syntax.Right).ToHashSet(ReferenceEqualityComparer.Instance);
+        var tagged = _taggedReferences.Select(x => x.Allocation).OfType<BoundNewExpression>()
+            .ToHashSet(ReferenceEqualityComparer.Instance);
+        var eligible = new Dictionary<ClassSymbol, bool>(ReferenceEqualityComparer.Instance);
+        bool Eligible(ClassSymbol symbol)
+        {
+            if (eligible.TryGetValue(symbol, out bool result)) return result;
+            var declaration = _instanceofClasses[symbol];
+            string name = symbol.Name;
+            bool disallowedMember = declaration.Members.Any(m => m switch
+            {
+                StaticBlockSyntax => true,
+                FieldDeclarationSyntax f => f.IsStatic || Special(f.Name),
+                MethodDeclarationSyntax method => method.IsStatic || Special(method.Name),
+                AccessorDeclarationSyntax a => a.IsStatic || Special(a.Name),
+                ConstructorDeclarationSyntax c => c.Parameters.Any(p => p.IsPropertyParameter),
+                _ => false
+            });
+            static bool Special(string member) => member is "prototype" or "__proto__" or "hasInstance" or "Symbol.hasInstance";
+            result = inert && _mathClasses[symbol].IsOrdinary &&
+                declaration.ImplementedInterfaces.Count == 0 && !symbol.IsExported && namedExports?.Contains(name) != true &&
+                !disallowedMember && !name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
+                name is not ("Unknown" or "$Box" or "Object" or "Error" or "RangeError" or "TypeError" or
+                    "Array" or "ReadonlyArray" or "ArrayBuffer" or "Uint8Array" or "Uint8ClampedArray" or
+                    "Map" or "Set" or "Date" or "RegExp" or "Promise" or "Function" or "Generator" or
+                    "Boolean" or "BigInt" or "Symbol" or "Math" or "Number" or "String" or "JSON" or
+                    "console" or "Console" or "List" or "TextEncoder" or "Record") &&
+                System.Text.Encoding.UTF8.GetByteCount(name) <= 1024 &&
+                ReferenceEquals(_symbolTable.Lookup(name), symbol) &&
+                _mathClasses.Values.Count(c => c.SourceName == name) == 1 &&
+                _mathClasses.Values.All(c => !ReferenceEquals(c.Symbol.ClassType.BaseType, symbol.ClassType)) &&
+                !expressions.Any(n => n switch
+                {
+                    IdentifierExpressionSyntax id => id.Name == name && !staticNames.Contains(id),
+                    ParameterSyntax p => p.Name == name,
+                    BindingElementSyntax b => b.Name == name,
+                    ImportDeclarationSyntax i => i.DefaultImport == name ||
+                        i.NamedImports.Any(specifier => (specifier.Alias ?? specifier.Name) == name),
+                    VariableDeclarationSyntax v => v.Name == name,
+                    FunctionDeclarationSyntax f => f.Name == name,
+                    TypeAliasDeclarationSyntax t => t.Name == name,
+                    InterfaceDeclarationSyntax i => i.Name == name,
+                    EnumDeclarationSyntax e => e.Name == name,
+                    _ => false
+                });
+            return eligible[symbol] = result;
+        }
+
+        var used = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
+        foreach (var (syntax, operation, lhs, allocation, rhs, origin) in _instanceofSites)
+        {
+            if (origin != null && !origin.Owner.HasUniqueStorage(origin.Carrier))
+            {
+                _diagnostics.Error("instanceof requires an unambiguous inferred const local slot", syntax.OperatorToken.Location);
+                continue;
+            }
+            if (!Eligible(lhs) || !Eligible(rhs) || mathHooks.Contains(lhs) ||
+                _writtenInstanceofOrigins.Contains(allocation) ||
+                allocation.Uint8LengthDeclaration is { } specialized &&
+                    (specialized.Uint8LengthOwnGetter != null || specialized.Uint8ValueSlot.Field ||
+                    specialized.Uint8ValueSlot.Method != null || specialized.Uint8TextSlot.Field ||
+                    specialized.Uint8TextSlot.Method != null) || tagged.Contains(allocation))
+            {
+                _diagnostics.Error("instanceof does not support this class declaration or allocation provenance", syntax.OperatorToken.Location);
+                continue;
+            }
+            allocation.DeclaredInstanceofAllocation = lhs;
+            operation.InstanceofDeclaration = rhs;
+            used.Add(lhs);
+            used.Add(rhs);
+        }
+        return used.OrderBy(symbol => _instanceofClasses[symbol].Range.Start.Offset).ToArray();
+    }
+
     public BoundSourceFile Bind(SourceFileSyntax sourceFile)
     {
         _mathClasses.Clear();
+        _instanceofOwner = null;
+        _instanceofClasses.Clear();
+        _instanceofConstOrigins.Clear();
+        _writtenInstanceofOrigins.Clear();
+        _instanceofSites.Clear();
         _moduleRecordClass = null;
         _blockRecordClasses.Clear();
         _taggedReferences.Clear();
@@ -541,9 +759,13 @@ public sealed class Binder
             if (member is ImportDeclarationSyntax or ExportDeclarationSyntax)
                 continue;
 
+            _instanceofOwner = member is FunctionDeclarationSyntax function ? new InstanceofOwner(function) : null;
             var bound = member is EnumDeclarationSyntax en
                 ? BindEnum(en, enumNameCounts[en.Name] == 1 && namedValueExports?.Contains(en.Name) != true)
                 : BindNode(member);
+            _instanceofOwner = null;
+            if (member is ClassDeclarationSyntax syntax && bound is BoundClassDeclaration declaration)
+                _instanceofClasses.Add(declaration.Symbol, syntax);
             if (bound != null)
                 members.Add(bound);
         }
@@ -552,9 +774,11 @@ public sealed class Binder
         ReportNeverInitializedLocalReads();
         FinalizeUint8LengthDeclarations();
         FinalizeTaggedReferences(members);
+        var mathHooks = FinalizeMathHookClasses();
         return new BoundSourceFile(sourceFile.FileName, members)
         {
-            MathHookClasses = FinalizeMathHookClasses()
+            MathHookClasses = mathHooks,
+            InstanceofDeclarations = FinalizeDeclaredInstanceof(sourceFile, namedValueExports, mathHooks)
         };
     }
 
@@ -2470,6 +2694,11 @@ public sealed class Binder
             IsInferredNativeStringRawRoot = varDecl.IsConst && varDecl.TypeAnnotation == null &&
                 IsProvenNativeStringRawRoot(initializer)
         };
+        if (_instanceofOwner is { HasSites: true } owner && _functionDepth == 1 &&
+            varDecl.IsConst && varDecl.TypeAnnotation == null && varDecl.Initializer is NewExpressionSyntax &&
+            initializer is BoundNewExpression pending && pending.MathDeclaredAllocation != null)
+            _instanceofConstOrigins.Add(symbol, new(owner, symbol, varDecl, pending));
+
         // AG: si la variable contiene el valor-clase de una expresión de clase
         // (`let C = class {...}`) o de una clase declarada (`let K = C`), los
         // accesos a miembro sobre ella son estáticos (AG-D5). El tercer brazo
@@ -3874,6 +4103,8 @@ public sealed class Binder
 
     private BoundBinaryExpression BindBinary(BinaryExpressionSyntax bin)
     {
+        if (bin.OperatorToken.Kind == TokenKind.InstanceofKeyword)
+            return BindDeclaredInstanceof(bin);
         var left = BindExpression(bin.Left);
         var right = BindRightOperand(bin);
         var resultType = InferBinaryResultType(left.Type, right.Type, bin.OperatorToken.Kind);
@@ -3980,6 +4211,7 @@ public sealed class Binder
             if (operand.Type is TsStringNumberRecordType || IsRecordSlot(operand))
                 return RejectRecordWrite(unary.OperatorToken.Location);
             MarkIndexReferenceRoot(operand);
+            RecordInstanceofOriginWrite(operand);
             ReportUnsupportedIncrementTarget(unary, operand);
         }
         var resultType = InferUnaryResultType(operand.Type, unary.OperatorToken.Kind);
@@ -5194,6 +5426,7 @@ public sealed class Binder
         _bindingAssignmentTarget = true;
         var target = BindWriteTarget(assign.Target);
         _bindingAssignmentTarget = previousBindingAssignmentTarget;
+        RecordInstanceofOriginWrite(target);
         if (IsRecordSlot(target) ||
             target.Type is TsStringNumberRecordType && assign.OperatorToken.Kind != TokenKind.Equals)
             return RejectRecordWrite(assign.OperatorToken.Location);
@@ -5511,6 +5744,7 @@ public sealed class Binder
         MarkIndexReferenceRoot(bound);
         if (bound is not (BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression))
             _diagnostics.Error("Invalid destructuring assignment target", target.Range.Start);
+        RecordInstanceofOriginWrite(bound);
         if (bound is BoundVariableExpression { Symbol: LocalSymbol local } && _nativeEncoderLocals.Contains(local))
             _diagnostics.Error("Cannot destructure into an inferred native TextEncoder local", target.Range.Start);
         return bound;

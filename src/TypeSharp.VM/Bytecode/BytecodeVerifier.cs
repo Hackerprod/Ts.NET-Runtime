@@ -36,6 +36,7 @@ public static partial class BytecodeVerifier
         if (dotOpcodes != (module.TypedDotTags != null))
             throw new BytecodeVerificationException("Typed dot instructions require exact site provenance");
         module.TypedDotTags?.Verify(module);
+        VerifyDeclaredClasses(module);
         VerifyMathHookSites(module);
         VerifyNumberSites(module);
         VerifyStringSites(module);
@@ -48,6 +49,101 @@ public static partial class BytecodeVerifier
             module.TaggedReferences.Verify(module);
         }
         return objectKeys;
+    }
+
+    internal static bool IsDeclaredClassOpcode(byte op) => op is Opcodes.NewDeclaredClass or Opcodes.InstanceOfDeclaredClass;
+
+    private static void VerifyDeclaredClasses(BytecodeModule module)
+    {
+        var rows = module.DeclaredClasses;
+        if (rows != null && rows.Count is < 1 or > DeclaredClassRow.MaxRows)
+            throw new BytecodeVerificationException("Invalid declared class row count");
+
+        // Every row belongs to exactly one nonoverlapping origin unit. Group
+        // shapes may repeat, but row identity is never grouped by spelling.
+        var groups = new Dictionary<(int Start, int Count), (HashSet<string> Names, string? Prefix)>();
+        if (rows != null)
+        {
+            const string linkedImagePrefix = "generation-";
+            bool linked = module.Name.StartsWith(linkedImagePrefix, StringComparison.Ordinal) &&
+                int.TryParse(module.Name.AsSpan(linkedImagePrefix.Length), System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out _);
+            foreach (var row in rows)
+            {
+                if (row.Start < 0 || row.Count <= 0 || row.Count > module.Functions.Length - row.Start ||
+                    !linked && (row.Start != 0 || row.Count != module.Functions.Length) ||
+                    !IsMathHookOwner(row.DisplayName) || row.DisplayName is "TextEncoder" or "Record" ||
+                    MathHookUtf8.GetByteCount(row.DisplayName) > DeclaredClassRow.MaxDisplayBytes)
+                    throw new BytecodeVerificationException("Invalid declared class origin or display");
+                var key = (row.Start, row.Count);
+                if (!groups.TryGetValue(key, out var origin))
+                    groups.Add(key, origin = (new(StringComparer.Ordinal), null));
+                if (!origin.Names.Add(row.DisplayName))
+                    throw new BytecodeVerificationException("Duplicate declaration in origin");
+                var ordinaryName = row.DisplayName + "::.ctor";
+                if (row.CtorOrdinal == -1)
+                {
+                    // A missing body must not silently change incumbent NEW_OBJECT
+                    // behavior either inside the origin or after linking.
+                    if (module.FunctionIndex.ContainsKey(ordinaryName))
+                        throw new BytecodeVerificationException("Declared class without body has a conflicting ordinary constructor");
+                    continue;
+                }
+                if (row.CtorOrdinal < row.Start || row.CtorOrdinal - row.Start >= row.Count)
+                    throw new BytecodeVerificationException("Declared constructor is outside its origin");
+
+                var body = module.Functions[row.CtorOrdinal];
+                if (body.IsGenerator || body.IsAsync || body.ParameterCount < 1 || body.RestParameterIndex == 0)
+                    throw new BytecodeVerificationException("Invalid ordinary constructor calling convention");
+                // The ordinal selected the exact body above. Its spelling only
+                // qualifies it; never discover or substitute a body by suffix.
+                if (body.Name != ordinaryName)
+                {
+                    const string marker = "$module_";
+                    string suffix = "_" + ordinaryName;
+                    if (!linked ||
+                        !body.Name.StartsWith(marker, StringComparison.Ordinal) ||
+                        !body.Name.EndsWith(suffix, StringComparison.Ordinal) ||
+                        body.Name.Length <= marker.Length + suffix.Length)
+                        throw new BytecodeVerificationException("Invalid declaration constructor name");
+                    string prefix = body.Name[marker.Length..^suffix.Length];
+                    if (!prefix.All(c => char.IsLetterOrDigit(c) || c == '_') ||
+                        origin.Prefix is not null && origin.Prefix != prefix)
+                        throw new BytecodeVerificationException("Inconsistent linked declaration constructor qualification");
+                    groups[key] = (origin.Names, prefix);
+                }
+            }
+
+            int previousEnd = 0;
+            foreach (var range in groups.Keys.OrderBy(x => x.Start))
+            {
+                if (range.Start < previousEnd)
+                    throw new BytecodeVerificationException("Overlapping declared class origins");
+                previousEnd = range.Start + range.Count;
+            }
+        }
+        var used = rows == null ? [] : new bool[rows.Count];
+        for (int i = 0; i < module.Functions.Length; i++)
+        {
+            var function = module.Functions[i];
+            var code = function.Instructions;
+            for (int at = 0; at < code.Length; at += OpcodeFormats.InstructionSize(code[at]))
+            {
+                if (!IsDeclaredClassOpcode(code[at])) continue;
+                int index = ReadInt32(code, at + 1);
+                if (rows == null || (uint)index >= (uint)rows.Count)
+                {
+                    Fail(function, "invalid declared class row reference");
+                    break;
+                }
+                var row = rows[index];
+                if (i < row.Start || i - row.Start >= row.Count)
+                    Fail(function, "declared class row used outside its origin");
+                used[index] = true;
+            }
+        }
+        if (used.Contains(false))
+            throw new BytecodeVerificationException("Unused declared class row");
     }
 
     internal static bool IsTypedDotOpcode(byte op) => op is Opcodes.ResolveTypedDotTag or Opcodes.InvokeTypedDotTag;
@@ -250,7 +346,8 @@ public static partial class BytecodeVerifier
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
-                IsOwnDeleteOpcode(opcode) || opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus;
+                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) ||
+                opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus;
             ValidateOperands(function, opcode, code, ip, branches);
             if (opcode is Opcodes.Call or Opcodes.NewObject)
                 needsScopedStackCheck |= function.StringConstants[ReadInt32(code, ip)] is
@@ -409,6 +506,10 @@ public static partial class BytecodeVerifier
                     Fail(function, "invalid declared template method argument count");
                 break;
             }
+            case Opcodes.NewDeclaredClass:
+                if (ReadInt32(code, offset + 4) < 0)
+                    Fail(function, "negative declared construction argument count");
+                break;
             case Opcodes.InvokeTypedDotTag:
                 if (ReadInt32(code, offset) is < 1 or > TemplateDescriptor.MaxSlots)
                     Fail(function, "invalid typed dot tag argument count");

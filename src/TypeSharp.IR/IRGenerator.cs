@@ -25,6 +25,8 @@ public sealed partial class IRGenerator
     private readonly HashSet<string> _generatedClasses = new();
 
     private IReadOnlySet<ClassSymbol> _mathHookClasses = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ClassSymbol, int> _declaredClassRows = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<ClassSymbol, FunctionIR> _declaredClassConstructors = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<ClassSymbol, MathHookTargets> _mathTargets = new(ReferenceEqualityComparer.Instance);
     private readonly List<(Instruction Op, ClassSymbol Declaration)> _mathAllocations = new();
     private readonly Dictionary<BoundNewExpression, Instruction?> _taggedAllocations = new(ReferenceEqualityComparer.Instance);
@@ -75,6 +77,11 @@ public sealed partial class IRGenerator
         _uint8LengthAllocations.Clear();
         _uint8EmittedClasses.Clear();
 
+        _declaredClassRows.Clear();
+        _declaredClassConstructors.Clear();
+        foreach (var declaration in sourceFile.InstanceofDeclarations)
+            _declaredClassRows.Add(declaration, _declaredClassRows.Count);
+
         CollectCaptureInfo(sourceFile);
         CollectModuleConstants(sourceFile);
 
@@ -120,6 +127,9 @@ public sealed partial class IRGenerator
         AttachTypedDotTags(module);
         AttachUint8LengthProofs(module);
         AttachUint8SlotProofs(module);
+        if (_declaredClassRows.Count != 0)
+            module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
+                new DeclaredClassIR(symbol.Name, _declaredClassConstructors.GetValueOrDefault(symbol))).ToArray();
         return module;
     }
 
@@ -832,6 +842,8 @@ public sealed partial class IRGenerator
                         cls.Symbol.Name, ".ctor", TsType.Void,
                         ctor.Symbol.Parameters, ctor.Body, ctor.Receiver, ctor.Symbol.IsAsync);
                     module.AddFunction(funcIR);
+                    if (_declaredClassRows.ContainsKey(cls.Symbol))
+                        _declaredClassConstructors.Add(cls.Symbol, funcIR);
                     break;
                 }
                 case BoundMethodDeclaration method:
@@ -2011,6 +2023,13 @@ public sealed partial class IRGenerator
     private void GenerateBinary(BoundBinaryExpression bin, Action? emitLeft = null,
         bool preserveExplicitInt64Return = false)
     {
+        if (bin.InstanceofDeclaration is { } declaration)
+        {
+            GenerateExpression(bin.Left);
+            _currentBlock!.Instructions.Add(new Instruction(DeclaredClassIROpcodes.Test, _declaredClassRows[declaration]));
+            return;
+        }
+
         if (bin.Operator == TokenKind.QuestionQuestion)
         {
             GenerateNullishCoalescing(bin);
@@ -3793,6 +3812,13 @@ public sealed partial class IRGenerator
 
         for (int i = 0; i < newExpr.Arguments.Count; i++)
             GenerateExpression(newExpr.Arguments[i]);
+
+        if (newExpr.DeclaredInstanceofAllocation is { } declaration)
+        {
+            _currentBlock!.Instructions.Add(new Instruction(DeclaredClassIROpcodes.New,
+                _declaredClassRows[declaration], newExpr.Arguments.Count));
+            return;
+        }
 
         var op = new Instruction(Opcode.NewObject, 0, newExpr.Arguments.Count,
             newExpr.IsProvenBuiltinDate ? DateMemberOperand.Construct : className);

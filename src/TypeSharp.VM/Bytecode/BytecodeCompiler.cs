@@ -53,6 +53,19 @@ internal readonly record struct NumberCallSite(int FunctionOrdinal, int OpcodeOf
 
 internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOffset);
 
+// Runtime identity belongs to this row in this image, not to an executable
+// entry or to its spelling. A clone or read constructs new detached seals.
+internal sealed class DeclaredClassRow(int start, int count, string displayName, int ctorOrdinal)
+{
+    internal const int MaxRows = 16384;
+    internal const int MaxDisplayBytes = 1024;
+    internal int Start { get; } = start;
+    internal int Count { get; } = count;
+    internal string DisplayName { get; } = displayName;
+    internal int CtorOrdinal { get; } = ctorOrdinal;
+    internal object Identity { get; } = new();
+}
+
 public sealed class BytecodeModule
 {
     internal static bool IsNativeDateStaticOperand(string name) => DateStaticOperand.IsAcquisition(name);
@@ -65,6 +78,15 @@ public sealed class BytecodeModule
     internal Uint8SlotOrigins? Uint8SlotOrigins { get; }
     internal TaggedReferenceProofs? TaggedReferences { get; set; }
     internal TypedDotTagProofs? TypedDotTags { get; set; }
+    private IReadOnlyList<DeclaredClassRow>? _declaredClasses;
+    internal IReadOnlyList<DeclaredClassRow>? DeclaredClasses => _declaredClasses;
+
+    internal void SetDeclaredClasses(IEnumerable<DeclaredClassRow> rows)
+    {
+        if (_declaredClasses != null)
+            throw new InvalidOperationException("Declared class rows already installed");
+        _declaredClasses = Array.AsReadOnly(rows.ToArray());
+    }
     public BytecodeFunction[] Functions { get; }
     public Dictionary<string, int> FunctionIndex { get; }
     internal IReadOnlyList<MathHookSite> MathHookSites { get; }
@@ -221,7 +243,7 @@ public static class BytecodeCompiler
         var slotOrdinals = new Dictionary<Uint8SlotClassIR, int>(ReferenceEqualityComparer.Instance);
         var supportedSlots = new Dictionary<Uint8SlotClassIR, bool>(ReferenceEqualityComparer.Instance);
         Dictionary<FunctionIR, int>? ordinals = null;
-        if (module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null || i.TaggedReference != null || i.TaggedCallableTarget != null || i.TypedDotTag != null))))
+        if (module.DeclaredClasses.Count != 0 || module.Functions.Any(f => f.Blocks.Any(b => b.Instructions.Any(i => i.MathHooks != null || i.Uint8LengthClass != null || i.Uint8SlotClass != null || i.TaggedReference != null || i.TaggedCallableTarget != null || i.TypedDotTag != null))))
         {
             ordinals = new Dictionary<FunctionIR, int>(ReferenceEqualityComparer.Instance);
             for (int i = 0; i < module.Functions.Count; i++)
@@ -400,6 +422,16 @@ public static class BytecodeCompiler
             bytecode.TypedDotTags = new([new(0, functions.Length, "")],
                 dotResolves.Select(x => new TypedDotSite(x.Site, dotInvokes[x.Proof.Invoke].Offset,
                     ordinals![x.Proof.Target], x.Proof.Key, x.Proof.Getter)).ToArray(), dotLoads);
+        if (module.DeclaredClasses.Count != 0)
+            bytecode.SetDeclaredClasses(module.DeclaredClasses.Select(row =>
+            {
+                if (row.Constructor is not { } body)
+                    return new DeclaredClassRow(0, functions.Length, row.DisplayName, -1);
+                int ordinal = ordinals!.GetValueOrDefault(body, -1);
+                if (ordinal < 0 || body.Parameters.Count == 0 || body.Parameters[0].Name != "this")
+                    throw new BytecodeCompilationException("Lost ordinary declaration constructor identity or receiver");
+                return new DeclaredClassRow(0, functions.Length, row.DisplayName, ordinal);
+            }));
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -508,7 +540,8 @@ public static class BytecodeCompiler
         // NewArray: pops N (operand0) elements, pushes 1 array
         Opcode.NewArray => 1 - instr.Operand0,
         // NewObject: pops args (operand1), pushes 1 result
-        Opcode.NewObject => 1 - instr.Operand1,
+        Opcode.NewObject or DeclaredClassIROpcodes.New => 1 - instr.Operand1,
+        DeclaredClassIROpcodes.Test => 0,
         Opcode.Add_I32 or Opcode.Sub_I32 or Opcode.Mul_I32 or Opcode.Div_I32 or Opcode.Mod_I32 or
         Opcode.Add_I64 or Opcode.Sub_I64 or Opcode.Mul_I64 or Opcode.Div_I64 or Opcode.Mod_I64 or
         Opcode.Add_U64 or Opcode.Sub_U64 or Opcode.Mul_U64 or Opcode.Div_U64 or Opcode.Mod_U64 or
@@ -860,6 +893,15 @@ public static class BytecodeCompiler
             case Opcode.ReturnVoid: writer.Write(Opcodes.ReturnVoid); break;
 
             // ── Object ──
+            case DeclaredClassIROpcodes.New:
+                writer.Write(Opcodes.NewDeclaredClass);
+                writer.WriteInt32(instr.Operand0);
+                writer.WriteInt32(instr.Operand1);
+                break;
+            case DeclaredClassIROpcodes.Test:
+                writer.Write(Opcodes.InstanceOfDeclaredClass);
+                writer.WriteInt32(instr.Operand0);
+                break;
             case Opcode.NewObject:
                 writer.Write(Opcodes.NewObject);
                 writer.WriteInt32(instr.Operand0);

@@ -122,6 +122,7 @@ public sealed class BoundBinaryExpression : BoundNode
 
     internal bool IsOrdinarySourcePlus { get; init; }
     internal bool HasOrdinaryInReceiver { get; init; }
+    internal ClassSymbol? InstanceofDeclaration { get; set; }
 
     public BoundBinaryExpression(BoundNode left, TokenKind op, BoundNode right, TsType resultType)
         : base(BoundNodeKind.BinaryExpression, resultType)
@@ -442,6 +443,7 @@ public sealed class BoundNewExpression : BoundNode
     internal bool IsProvenBuiltinDate { get; init; }
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
     internal ClassSymbol? TaggedDeclaredAllocation { get; init; }
+    internal ClassSymbol? DeclaredInstanceofAllocation { get; set; }
     internal BoundClassDeclaration? Uint8LengthDeclaration { get; set; }
     public TsType ConstructedType { get; }
     public List<BoundNode> Arguments { get; }
@@ -981,6 +983,7 @@ public sealed class BoundImportDeclaration : BoundNode
 
 public sealed class BoundSourceFile : BoundNode
 {
+    internal IReadOnlyList<ClassSymbol> InstanceofDeclarations { get; init; } = [];
     internal IReadOnlySet<ClassSymbol> MathHookClasses { get; init; } = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     public string FileName { get; }
     public List<BoundNode> Members { get; }
