@@ -1,0 +1,4 @@
+# GC-04 numeric-domain regression checkpoint
+This branch saves the standalone regression fixture only. There is no engine fix here, and GC-04 remains open. The fixture is generic; it does not contain or modify any downstream application.
+Stock witnesses (GC-16 and R27) reproduce discrepancies in strict numeric equality and lack the proposed public JSON projection API. The candidate-mode expectations are not yet verified.
+From this directory, run `bash run.sh stock /path/to/dotnet /path/to/engine-dll-directory /path/to/new-output-directory` with SDK 9.0.321, Python 3, and a physical stock Hosting output with its 17 top-level files. Stock mode expects the known failure behavior. Candidate mode is for a future corrected build; the Node oracle records expected behavior only for the common JavaScript cases.
