@@ -2304,10 +2304,18 @@ public sealed class Parser
                 break;
             }
             var nameToken = Advance();
+            // Only an explicitly annotated optional parameter belongs to this tentative path.
+            bool isOptional = Check(TokenKind.Question) && Peek(1).Kind == TokenKind.Colon;
+            if (isOptional)
+                Advance();
+
             bool typeWasInferred = !Check(TokenKind.Colon);
             TypeSyntax paramType = !typeWasInferred
                 ? ParseTypeAnnotation()
                 : AnyType(nameToken.Location);
+            if (isOptional && paramType is not NullableTypeSyntax)
+                paramType = new NullableTypeSyntax(paramType, paramType.Range);
+
             ExpressionSyntax? defaultVal = null;
             if (Check(TokenKind.Equals))
             {
