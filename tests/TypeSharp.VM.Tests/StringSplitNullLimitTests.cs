@@ -54,7 +54,7 @@ public sealed class StringSplitNullLimitTests
         yield return new("empty-receiver-empty-null", "", S(""), TsValue.Null, []);
         yield return new("no-separator", "a,b", null, null, ["a,b"]);
         yield return new("null-separator", "anullb", TsValue.Null, TsValue.Null, []);
-        yield return new("regex-separator", "a/,/b", TsValue.FromRegex(",", ""), TsValue.Null, ["a", "b"], VmOnly: true);
+        yield return new("regex-separator", "a/,/b", TsValue.FromRegex(",", ""), TsValue.Null, [], VmOnly: true);
         yield return new("null-cap-one", "anullbnullc", TsValue.Null, N(1), ["a"]);
         yield return new("null-cap-two", "anullbnullc", TsValue.Null, N(2), ["a", "b"]);
         yield return new("null-cap-zero", "anullbnullc", TsValue.Null, N(0), []);

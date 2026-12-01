@@ -4,7 +4,7 @@ using TypeSharp.VM.Memory;
 
 namespace TypeSharp.VM.Interpreter;
 
-internal static class NativeString
+internal static partial class NativeString
 {
     private const string Prefix = "String::";
     internal const string ConstructBox = TypeSharp.IR.StringValueOperand.ConstructBox;
@@ -372,7 +372,8 @@ internal static class NativeString
         "String::indexOf" or "String::lastIndexOf" or "String::replace" or "String::replaceAll" or
         "String::padStart" or "String::padEnd" or "String::split";
 
-    internal static TsValue InvokeContextual(string name, TsValue[] args, Conversion conversion) => name switch
+    internal static TsValue InvokeContextual(string name, TsValue[] args, Conversion conversion,
+        Func<TsFunctionValue, RegexCallback?>? admitCallback = null, NativeRegex.InvokeOwnMethod? cursorHook = null) => name switch
     {
         TypeSharp.IR.StringValueOperand.IsWellFormed => WellFormed(args, repair: false, conversion),
         TypeSharp.IR.StringValueOperand.ToWellFormed => WellFormed(args, repair: true, conversion),
@@ -389,7 +390,7 @@ internal static class NativeString
         "String::endsWith" => Search(args, SearchKind.Ends, conversion),
         "String::indexOf" => Search(args, SearchKind.IndexOf, conversion),
         "String::lastIndexOf" => Search(args, SearchKind.LastIndexOf, conversion),
-        "String::replace" => Replace(args, false, conversion),
+        "String::replace" => Replace(args, false, conversion, admitCallback, cursorHook),
         "String::replaceAll" => Replace(args, true, conversion),
         "String::padStart" => Pad(args, true, conversion),
         "String::padEnd" => Pad(args, false, conversion),
@@ -996,13 +997,24 @@ internal static class NativeString
 
     internal static TsValue Replace(TsValue[] args, bool all) => Replace(args, all, null);
 
-    private static TsValue Replace(TsValue[] args, bool all, Conversion? conversion)
+    private static TsValue Replace(TsValue[] args, bool all, Conversion? conversion,
+        Func<TsFunctionValue, RegexCallback?>? admitCallback = null, NativeRegex.InvokeOwnMethod? cursorHook = null)
     {
         string text = Receiver(args);
         var needleValue = Slot(args, 1);
         var replacementValue = Slot(args, 2);
+        if (!all && needleValue is TsRegexValue regex && NativeRegex.RepresentedFlags(regex.Flags))
+        {
+            if (replacementValue is not TsFunctionValue function)
+                return ReplaceRegex(text, regex, replacementValue, conversion, callback: null, cursorHook);
+            if (admitCallback?.Invoke(function) is { } callback)
+                return ReplaceRegex(text, regex, replacementValue, conversion, callback, cursorHook);
+            // Both unproven/contextless callable paths keep the exact literal
+            // legacy behavior, including a completely untouched script cursor.
+            conversion = null;
+        }
         if (conversion != null && (!conversion.IsLiteral(needleValue) || !conversion.IsLiteral(replacementValue)))
-            return Replace(args, all); // retain the exact coupled legacy exotic behavior
+            conversion = null; // retain the exact coupled legacy exotic behavior
         bool primitivePair = IsLiteralPrimitive(needleValue) && IsLiteralPrimitive(replacementValue);
         string needle = conversion != null ? conversion.ToText(needleValue, admittedPair: true) :
             primitivePair ? Text(needleValue) : Builtins.S(needleValue);
@@ -1118,6 +1130,15 @@ internal static class NativeString
     {
         string text = Receiver(args);
         var separator = Slot(args, 1);
+        if (separator is TsRegexValue regex && NativeRegex.RepresentedFlags(regex.Flags))
+        {
+            var limitValue = Slot(args, 2);
+            var limitConversion = conversion?.IsLiteral(limitValue) == true ? conversion : null;
+            conversion?.Charge(1);
+            uint regexLimit = SplitLimit(limitValue, limitConversion);
+            conversion?.Reserve(0);
+            return SplitRegex(text, regex, regexLimit, conversion);
+        }
         // A nonprimitive separator keeps the old literal fallback, including
         // the original limit behavior and exact dense backing array capacity.
         if (conversion != null && (!conversion.IsLiteral(separator) || !conversion.IsLiteral(Slot(args, 2))))

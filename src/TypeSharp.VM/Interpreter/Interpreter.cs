@@ -4138,12 +4138,39 @@ public sealed partial class Interpreter
         {
             using var boxConversion = NewStringConversion(module, context, caller);
             args[0] = TsValue.FromString(boxConversion.ToText(args[0]));
-            return NativeString.ConsumesContext(name) ? NativeString.InvokeContextual(name, args, boxConversion) : builtin(args);
+            return NativeString.ConsumesContext(name) ? InvokeContextualString(boxConversion) : builtin(args);
         }
         if (context.IsDisposed || args.Length == 0 || args[0] is not TsStringValue || !NativeString.ConsumesContext(name))
             return builtin(args); // includes the existing receiver brand error and no hook execution
         using var conversion = NewStringConversion(module, context, caller);
-        return NativeString.InvokeContextual(name, args, conversion);
+        return InvokeContextualString(conversion);
+
+        TsValue InvokeContextualString(NativeString.Conversion operation)
+        {
+            if (name != "String::replace" || args.Length < 2 || args[1] is not TsRegexValue)
+                return NativeString.InvokeContextual(name, args, operation);
+            return NativeString.InvokeContextual(name, args, operation, Admit, RegexOwnCall(module, context, caller));
+
+            NativeString.RegexCallback? Admit(TsFunctionValue method)
+            {
+                if (LiveStringCallableTarget(method, module, context) is not { } target) return null;
+                operation.Reserve(128);
+                var captures = method.Captured;
+                int ordinal = method.StringTargetOrdinal;
+                return new NativeString.RegexCallback(method.StringDeclaredReceiver, positional =>
+                {
+                    // Recheck the admission, never reselect the target. The
+                    // image/context tokens on this value are immutable.
+                    if (context.IsDisposed || !ReferenceEquals(module.Functions[ordinal], target) ||
+                        !target.MatchesStringCallableIdentity(method.StringTarget))
+                        throw new InvalidOperationException("String hook requires a live allocation proof");
+                    operation.Charge(1);
+                    _profile.RecordCall(module.Name, target.Name);
+                    var frame = CreateCallFrame(target, caller, positional, context, captures, TsValue.Void);
+                    return ExecuteManagedFrame(target, frame, module, context);
+                });
+            }
+        }
     }
 
     private static bool IsLiveStringBox(TsValue receiver, ExecutionContext context) =>

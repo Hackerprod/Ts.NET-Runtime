@@ -109,16 +109,21 @@ internal static class NativeRegex
         // Input may mutate lastIndex. Read the carrier only after converting the input;
         // throwing during either conversion must not introduce a cursor write.
         var input = StringText(inputValue, invoke);
-        var cursor = Primitive(regex.ScriptLastIndex, stringHint: false, invoke);
-        if (cursor is TsBigIntValue)
-            throw Error("Cannot convert a BigInt value to a number");
-        var number = CursorNumber(cursor);
-        var start = number > 0 ? Math.Min(Math.Truncate(number), 9007199254740991d) : 0d;
+        var start = ScriptCursor(regex, invoke);
         bool sticky = regex.Flags.Contains('y');
         var matcher = regex.ScriptMatcher;
         if (!sticky && !regex.Flags.Contains('g'))
             return TsValue.FromBool(matcher.IsMatch(input));
         return MatchAtCursor(regex, matcher, input, start, sticky);
+    }
+
+    internal static double ScriptCursor(TsRegexValue regex, InvokeOwnMethod? invoke)
+    {
+        var cursor = invoke == null ? regex.ScriptLastIndex : Primitive(regex.ScriptLastIndex, stringHint: false, invoke);
+        if (cursor is TsBigIntValue)
+            throw Error("Cannot convert a BigInt value to a number");
+        var number = CursorNumber(cursor);
+        return number > 0 ? Math.Min(Math.Truncate(number), 9007199254740991d) : 0d;
     }
 
     private static TsValue TestContextless(TsRegexValue regex, TsValue inputValue)
@@ -203,7 +208,7 @@ internal static class NativeRegex
         return TsValue.FromString(DefaultText(value));
     }
 
-    private static bool RepresentedFlags(string flags)
+    internal static bool RepresentedFlags(string flags)
     {
         int seen = 0;
         foreach (var flag in flags)

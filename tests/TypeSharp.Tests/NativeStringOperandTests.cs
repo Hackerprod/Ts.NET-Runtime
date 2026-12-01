@@ -41,7 +41,7 @@ public sealed class NativeStringOperandTests
     [InlineData("search-own.ts", "80e7fba871d14c62bcedde93d696d693ddbc2780e1556311d3ffcaa83f6c84ad", "[[true,\"tn\"],[true,\"tn\"],[false,\"tn\"],[1,\"tn\"],[1,\"tn\"]]")]
     [InlineData("pair-delete.ts", "7a5cefa35c70e498359d1f1342145f8c1591d77334d443434e7fa29e7e946ac8", "[\"Z[object Object]\",[\"ZA\",\"B\"],\"NL\"]")]
     [InlineData("receiver-expression.ts", "56c9fbdd2c866d11c1e4310ea8cf3be41eae1cac85dd81aa1cbf0e34c4b85fdd", "[\"B\",\"\",\"Y\",\"Z\",\"Y\",2]")]
-    [InlineData("legacy-paired.ts", "e1f19f45159900ba2312d5287f783fc5a771c35cca62a1d8b458851a39c18226", "[\"A\",[\"A[object Object]A\"],\"ZA\",\"\"]")]
+    [InlineData("legacy-paired.ts", "e1f19f45159900ba2312d5287f783fc5a771c35cca62a1d8b458851a39c18226", "[\"A\",[\"A[object Object]A\"],\"ZX\",\"R\"]")]
     [InlineData("legacy-actual-template.ts", "02fc7bb6504dc979f5219f34cadb8f61da93f11a89efb2725ac5c9470814d67b", """["A$\u0026!B","ATypeSharp.VM.Memory.TsObject!B",["A","B"],["A","B"]]""")]
     [InlineData("explicit-nan.ts", "26527704a252664e7e5c71d125aeac45c9c0a5ea3999e36e48830efaa87b0dae", "[true,true,true]")]
     public async Task SameSourceThroughOfficialHosting(string name, string sha256, string expected)
