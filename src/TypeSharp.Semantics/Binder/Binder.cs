@@ -319,10 +319,25 @@ public sealed class Binder
             [RequiredNumber("sec"), OptionalPosition("ms")]);
         dateGlobal.Methods["setUTCMilliseconds"] = new TsMethod("setUTCMilliseconds", TsType.Number,
             [RequiredNumber("ms")]);
+        dateGlobal.Methods["setFullYear"] = new TsMethod("setFullYear", TsType.Number,
+            [RequiredNumber("year"), OptionalPosition("month"), OptionalPosition("date")]);
+        dateGlobal.Methods["setMonth"] = new TsMethod("setMonth", TsType.Number,
+            [RequiredNumber("month"), OptionalPosition("date")]);
+        dateGlobal.Methods["setDate"] = new TsMethod("setDate", TsType.Number,
+            [RequiredNumber("date")]);
+        dateGlobal.Methods["setHours"] = new TsMethod("setHours", TsType.Number,
+            [RequiredNumber("hour"), OptionalPosition("min"), OptionalPosition("sec"), OptionalPosition("ms")]);
+        dateGlobal.Methods["setMinutes"] = new TsMethod("setMinutes", TsType.Number,
+            [RequiredNumber("min"), OptionalPosition("sec"), OptionalPosition("ms")]);
+        dateGlobal.Methods["setSeconds"] = new TsMethod("setSeconds", TsType.Number,
+            [RequiredNumber("sec"), OptionalPosition("ms")]);
+        dateGlobal.Methods["setMilliseconds"] = new TsMethod("setMilliseconds", TsType.Number,
+            [RequiredNumber("ms")]);
         // These declarations, not a possibly shared same-name type shell,
         // identify a bound native mutator.
         foreach (string name in new[] { "setTime", "setUTCFullYear", "setUTCMonth", "setUTCDate",
-            "setUTCHours", "setUTCMinutes", "setUTCSeconds", "setUTCMilliseconds" })
+            "setUTCHours", "setUTCMinutes", "setUTCSeconds", "setUTCMilliseconds",
+            "setFullYear", "setMonth", "setDate", "setHours", "setMinutes", "setSeconds", "setMilliseconds" })
             _builtinDateMutators.Add(dateGlobal.Methods[name]);
         _classTypes["Date"] = dateGlobal;
         var dateConstructor = new ClassSymbol("Date", dateGlobal, default);

@@ -26,6 +26,7 @@ internal static partial class NativeDate
         private readonly Func<TsValue, TsValue>? _read;
         private readonly Mutation _mutation;
         private readonly int _arity;
+        private readonly bool _localMutation;
 
         internal Method(string selector, Func<TsValue, TsValue> implementation)
             : this(selector, "Date::" + selector) => _read = implementation;
@@ -37,9 +38,10 @@ internal static partial class NativeDate
             _read = receiver => GetLocal(receiver, localPart);
         }
 
-        internal Method(string selector, Mutation mutation, int arity)
+        internal Method(string selector, Mutation mutation, int arity, bool localMutation = false)
             : this(selector, $"Date::<mutator:{selector}>")
         {
+            _localMutation = localMutation;
             _mutation = mutation;
             _arity = arity;
         }
@@ -57,7 +59,7 @@ internal static partial class NativeDate
         internal bool IsLocal { get; }
         internal TsValue Invoke(TsValue receiver) => _read!(receiver);
         internal TsValue Invoke(ExecutionContext context, TsValue receiver, ReadOnlySpan<TsValue> args, InvokeOwnMethod invoke) =>
-            IsMutator ? Mutate(context, receiver, args, invoke, _mutation, _arity) : Invoke(receiver);
+            IsMutator ? Mutate(context, receiver, args, invoke, _mutation, _arity, _localMutation) : Invoke(receiver);
     }
 
     internal static readonly Method GetTimeMethod = new("getTime", Timestamp);
@@ -85,6 +87,13 @@ internal static partial class NativeDate
         new("setUTCMinutes", Mutation.Minutes, 3),
         new("setUTCSeconds", Mutation.Seconds, 2),
         new("setUTCMilliseconds", Mutation.Milliseconds, 1),
+        new("setFullYear", Mutation.Year, 3, localMutation: true),
+        new("setMonth", Mutation.Month, 2, localMutation: true),
+        new("setDate", Mutation.Date, 1, localMutation: true),
+        new("setHours", Mutation.Hours, 4, localMutation: true),
+        new("setMinutes", Mutation.Minutes, 3, localMutation: true),
+        new("setSeconds", Mutation.Seconds, 2, localMutation: true),
+        new("setMilliseconds", Mutation.Milliseconds, 1, localMutation: true),
     ];
 
     private static readonly Dictionary<string, Method> ByQualifiedName =
@@ -243,7 +252,7 @@ internal static partial class NativeDate
     }
 
     private static TsValue Mutate(ExecutionContext context, TsValue receiver, ReadOnlySpan<TsValue> args,
-        InvokeOwnMethod invoke, Mutation mutation, int arity)
+        InvokeOwnMethod invoke, Mutation mutation, int arity, bool localMutation)
     {
         // Sample the branded slot once. Argument expressions have already run;
         // recursive writes from coercion hooks must not become the outer seed.
@@ -263,13 +272,73 @@ internal static partial class NativeDate
             supplied[i] = Math.Truncate(ConvertArgument(context,
                 i < count ? args[i] : TsValue.Void, component: true, invoke));
 
-        if (double.IsNaN(seed))
-        {
-            // No outer write: an earlier hook may have repaired the live slot.
-            if (mutation != Mutation.Year) return TsValue.FromFloat64(double.NaN);
-            seed = 0;
-        }
+        bool invalidSeed = double.IsNaN(seed);
+        // No outer write: an earlier hook may have repaired the live slot.
+        if (invalidSeed && mutation != Mutation.Year) return TsValue.FromFloat64(double.NaN);
 
+        supplied = supplied[..Math.Max(count, 1)];
+        double stamp = TimeClip(localMutation
+            ? MakeLocalMutation(context, seed, supplied, mutation)
+            : MakeMutation(invalidSeed ? 0 : seed, supplied, mutation));
+        if (localMutation) context.CheckCancellation();
+        target.WriteNativeDateTimestamp(stamp);
+        return TsValue.FromFloat64(stamp);
+    }
+
+    private static double MakeLocalMutation(ExecutionContext context, double seed, ReadOnlySpan<double> supplied,
+        Mutation mutation)
+    {
+        foreach (double value in supplied)
+            if (!double.IsFinite(value)) return double.NaN;
+
+        // Invalid-year recovery starts at the epoch in CIVIL time, not
+        // the (possibly previous-day) local projection of UTC epoch zero.
+        bool recover = double.IsNaN(seed);
+        context.CheckCancellation();
+        const long reserve = DateLocalTime.SetterWork.ScratchBytes;
+        long limit = Math.Min(context.Heap.MaxBytes, context.Limits.MaximumMemoryBytes);
+        long live = context.Heap.LogicalBytes, strings = context.PendingNativeStringBytes;
+        long integers = context.PendingBigIntBytes, bytes = context.PendingUint8ArrayBytes;
+        if (limit < 0 || live < 0 || strings < 0 || integers < 0 || bytes < 0)
+            throw new InvalidOperationException("Invalid Date setter memory accounting");
+        long occupied = checked(live + strings + integers + bytes);
+        if (occupied > limit || reserve > limit - occupied)
+            throw new InvalidOperationException("Memory limit exceeded resolving local Date setter");
+
+        context.PendingNativeStringBytes = checked(strings + reserve);
+        try
+        {
+            var effort = new DateLocalTime.SetterWork(work => Charge(context, work));
+            effort.Pay(64);
+            var zone = TimeZoneInfo.Local;
+            if (zone.HasSameRules(TimeZoneInfo.Utc))
+                return MakeMutation(recover ? 0 : seed, supplied, mutation);
+
+            var rules = zone.GetAdjustmentRules();
+            effort.AcceptRules(rules.Length);
+            double civilSeed = 0;
+            if (!recover)
+            {
+                if (!DateLocalTime.TryCivilMilliseconds(seed, out long utc)) return double.NaN;
+                effort.Pay(8);
+                civilSeed = utc + zone.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(utc))
+                    .Ticks / TimeSpan.TicksPerMillisecond;
+                if (!DateLocalTime.TryCivilMilliseconds(civilSeed, out _)) return double.NaN;
+            }
+
+            double civil = MakeMutation(civilSeed, supplied, mutation);
+            return DateLocalTime.TryCivilMilliseconds(civil, out long normalized)
+                ? DateLocalTime.ResolveSetter(zone, rules, normalized, effort) : double.NaN;
+        }
+        finally
+        {
+            context.PendingNativeStringBytes -= reserve;
+        }
+    }
+
+    private static double MakeMutation(double seed, ReadOnlySpan<double> supplied, Mutation mutation)
+    {
+        // Callers supply a clipped UTC seed, or a checked integral civil seed.
         long whole = (long)seed;
         long day = Math.DivRem(whole, DayMilliseconds, out long timeWithinDay);
         if (timeWithinDay < 0)
@@ -282,14 +351,11 @@ internal static partial class NativeDate
         [
             utc.Year, utc.Month - 1, utc.Date, utc.Hours, utc.Minutes, utc.Seconds, utc.Milliseconds,
         ];
-        supplied[..Math.Max(count, 1)].CopyTo(parts[(int)mutation..]);
+        supplied.CopyTo(parts[(int)mutation..]);
 
-        double result = mutation <= Mutation.Date
+        return mutation <= Mutation.Date
             ? MakeDate(MakeSetterDay(parts[0], parts[1], parts[2]), timeWithinDay)
             : MakeDate(day, MakeSetterTime(parts[3], parts[4], parts[5], parts[6]));
-        double stamp = TimeClip(result);
-        target.WriteNativeDateTimestamp(stamp);
-        return TsValue.FromFloat64(stamp);
     }
 
     // Keep each operation in binary64, in specified order, without fused or

@@ -1,6 +1,6 @@
 namespace TypeSharp.VM.Interpreter;
 
-// Only the zone-less static Date.parse path uses this inverse of the CLR
+// Zone-less static Date.parse and bounded local Date setters use this inverse of the CLR
 // UTC timeline. Local IsInvalidTime/IsAmbiguousTime do not describe all
 // base-offset discontinuities (e.g. a skipped civil day).
 internal static class DateLocalTime
@@ -11,15 +11,88 @@ internal static class DateLocalTime
     private const long Day = TimeSpan.TicksPerDay;
     private const long Epoch = 621_355_968_000_000_000L;
 
+    internal static bool TryCivilMilliseconds(double value, out long millis)
+    {
+        if (double.IsFinite(value) && value >= Min && value <= Max && Math.Truncate(value) == value)
+        {
+            millis = (long)value;
+            return true;
+        }
+        millis = 0;
+        return false;
+    }
+
+    internal sealed class SetterWork(Action<long> charge)
+    {
+        private const int MaxRules = 1024;
+        private const int MaxInsertions = 4096;
+        private const long MaxWork = 2_000_000;
+        private const int MaxTerminals = 4;
+        private long _work;
+        private int _insertions, _terminals;
+
+        // Includes a 256 KiB host-snapshot allowance plus up to ~640 KiB
+        // for geometrically grown sets (offsets/shifts/thresholds), terminal
+        // sorting buffers and fixed closures. The trusted host's internal
+        // zone lookup/snapshot is neither precisely billable nor interruptible.
+        internal const long ScratchBytes = 1024 * 1024;
+
+        internal void Pay(long work)
+        {
+            _work = checked(_work + work);
+            if (_work > MaxWork)
+                throw new InvalidOperationException("Local Date setter timezone work limit exceeded");
+            charge(work);
+        }
+
+        internal void AcceptRules(int count)
+        {
+            if (count > MaxRules)
+                throw new InvalidOperationException("Local Date setter timezone rule limit exceeded");
+            Pay(4L * count + 16);
+        }
+
+        internal void Insert()
+        {
+            if (++_insertions > MaxInsertions)
+                throw new InvalidOperationException("Local Date setter timezone threshold limit exceeded");
+            Pay(8);
+        }
+
+        internal void Partition(int count)
+        {
+            if (++_terminals > MaxTerminals)
+                throw new InvalidOperationException("Local Date setter terminal rule limit exceeded");
+            // Four complete scans at most. Charge for filtering, buffers and
+            // ordering before LINQ starts, including an introsort fallback.
+            int depth = System.Numerics.BitOperations.Log2((uint)Math.Max(count, 1)) + 1;
+            Pay(checked(1L + count * (8L + 16L * depth)));
+        }
+    }
+
     internal static double Resolve(TimeZoneInfo zone, long civil, Action charge)
     {
         if (civil is < Min or > Max) return double.NaN;
-        var rules = zone.GetAdjustmentRules();
+        return ResolveCore(zone, zone.GetAdjustmentRules(), civil, charge, null);
+    }
+
+    internal static double ResolveSetter(TimeZoneInfo zone, TimeZoneInfo.AdjustmentRule[] rules, long civil,
+        SetterWork effort)
+    {
+        double result = ResolveCore(zone, rules, civil, () => effort.Pay(1), effort);
+        return TryCivilMilliseconds(result, out _) ? result : double.NaN;
+    }
+
+    private static double ResolveCore(TimeZoneInfo zone, TimeZoneInfo.AdjustmentRule[] rules, long civil,
+        Action charge, SetterWork? effort)
+    {
+        effort?.Pay(8);
         var offsets = new HashSet<long> { zone.BaseUtcOffset.Ticks / Ms };
         foreach (var rule in rules)
         {
             charge();
             var standard = zone.BaseUtcOffset + rule.BaseUtcOffsetDelta;
+            effort?.Pay(16);
             offsets.Add(standard.Ticks / Ms);
             offsets.Add((standard + rule.DaylightDelta).Ticks / Ms);
         }
@@ -27,6 +100,7 @@ internal static class DateLocalTime
         long Offset(long utc)
         {
             charge();
+            effort?.Pay(7);
             return zone.GetUtcOffset(DateTimeOffset.FromUnixTimeMilliseconds(utc)).Ticks / Ms;
         }
 
@@ -43,18 +117,24 @@ internal static class DateLocalTime
         }
         if (first != long.MaxValue) return first;
 
-        long lower = Math.Max(Min + 1, civil - offsets.Max());
-        long upper = Math.Min(Max, civil - offsets.Min());
+        effort?.Pay(checked(2L * offsets.Count));
+        long highOffset = offsets.Max(), lowOffset = offsets.Min();
+        // CLR offsets span at most two days under this explicit admission;
+        // this guarantees <=2 query years and <=6 recurrence years.
+        if (effort is not null && checked(highOffset - lowOffset) > 2 * Day / Ms)
+            throw new InvalidOperationException("Local Date setter timezone offset span exceeded");
+        long lower = Math.Max(Min + 1, civil - highOffset);
+        long upper = Math.Min(Max, civil - lowOffset);
         double gap = lower > upper ? double.NaN
-            : FindGap(zone, rules, offsets, civil, lower, upper, Offset, charge, out _);
+            : FindGap(zone, rules, offsets, civil, lower, upper, Offset, charge, out _, effort);
         return double.IsNaN(gap) && extrapolated != long.MaxValue ? extrapolated : gap;
     }
 
     internal static double FindGap(TimeZoneInfo zone, TimeZoneInfo.AdjustmentRule[] rules,
         HashSet<long> offsets, long civil, long lower, long upper, Func<long, long> offset, Action charge,
-        out bool fromTerminal)
+        out bool fromTerminal, SetterWork? effort = null)
     {
-        var boundaries = Candidates(zone, rules, offsets, lower, upper, charge);
+        var boundaries = Candidates(zone, rules, offsets, lower, upper, charge, effort);
         long best = long.MinValue, bestUtc = long.MaxValue;
         long projected = 0;
         bool terminal = false;
@@ -86,6 +166,7 @@ internal static class DateLocalTime
                 long day = (rule.DateStart.Date.Ticks - baseTicks - Epoch) / Ms;
                 long begin = Math.Max(lower, day), end = Math.Min(upper, day + Day / Ms - 1);
                 if (begin > end) continue;
+                effort?.Partition(boundaries.Count);
                 // Compare the lower boundary too: there may be a change
                 // exactly at the first UTC millisecond in this envelope.
                 if (!boundaries.Contains(begin)) Consider(begin, true);
@@ -119,8 +200,9 @@ internal static class DateLocalTime
     }
 
     internal static HashSet<long> Candidates(TimeZoneInfo zone, TimeZoneInfo.AdjustmentRule[] rules,
-        HashSet<long> offsets, long lower, long upper, Action charge)
+        HashSet<long> offsets, long lower, long upper, Action charge, SetterWork? effort = null)
     {
+        effort?.Pay(16);
         var points = new HashSet<long>();
         long baseTicks = zone.BaseUtcOffset.Ticks;
         int first = DateTimeOffset.FromUnixTimeMilliseconds(lower).Year;
@@ -132,15 +214,22 @@ internal static class DateLocalTime
         // integer-ms script timeline, including projected .999 endpoints.
         void Add(long ticks)
         {
+            effort?.Pay(2);
             long millis = (ticks - Epoch) / Ms;
-            if (millis >= lower && millis <= upper) points.Add(millis);
-            if (millis + 1 >= lower && millis + 1 <= upper) points.Add(millis + 1);
+            if (millis >= lower && millis <= upper) Insert(millis);
+            if (millis + 1 >= lower && millis + 1 <= upper) Insert(millis + 1);
         }
-        points.Add(lower);
-        points.Add(upper);
+        void Insert(long millis)
+        {
+            effort?.Insert();
+            points.Add(millis);
+        }
+        Insert(lower);
+        Insert(upper);
         Add(new DateTime(1, 1, 2).Ticks);
         Add(new DateTime(9999, 12, 31).Ticks);
 
+        effort?.Pay(checked(8L * (offsets.Count + 1)));
         var shifts = offsets.Select(p => p * Ms).ToHashSet();
         shifts.Add(0);
         foreach (var rule in rules)
@@ -182,6 +271,7 @@ internal static class DateLocalTime
 
             void Shift(long utc)
             {
+                effort?.Pay(4);
                 Add(utc);
                 if (utc < 0 || utc > DateTime.MaxValue.Ticks) return;
                 var projected = new DateTime(utc);
@@ -190,6 +280,7 @@ internal static class DateLocalTime
                 // the query year would lose floating-date thresholds here.
                 for (int year = first; year <= last; year++)
                 {
+                    effort?.Pay(8);
                     long moved = projected.AddYears(year - projected.Year).Ticks;
                     Add(moved);
                     var date = new DateTime(moved);
