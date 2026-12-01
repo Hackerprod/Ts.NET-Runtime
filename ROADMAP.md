@@ -8,7 +8,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | --- | --- | --- | --- |
 | 1 | GC-01 | **Cerrado:** `+` con operandos `any` | Dos cadenas se concatenan, número + cadena concatena en ambos órdenes y dos números se suman. Verificar orden de evaluación y conservar los casos correctamente tipados. |
 | 2 | GC-02 | **Cerrado:** `String.replace` y `String.split` con regex | Reproducir el fallo silencioso, comprobar `replace(/x/g, "Y")` y `split(/[,;]/)` contra Node y preservar las variantes con cadenas. |
-| 3 | GC-03 | Excepciones .NET de funciones del host | Probar una función realmente registrada que lanza en .NET. Definir la frontera capturable en el script sin ocultar cancelaciones, cuotas ni detalles internos del host. Mantener captura de excepciones del propio script. |
+| 3 | GC-03 | **Cerrado:** Excepciones .NET recuperables marcadas explícitamente por funciones del host | Probar una función realmente registrada que lanza en .NET. Definir la frontera capturable en el script sin ocultar cancelaciones, cuotas ni detalles internos del host. Mantener captura de excepciones del propio script. |
 | 4 | GC-04 | `===` con números del host: diagnóstico pendiente | Obtener el export, valor y representación exactos de un caso real. Ya pasa `decimal(1.25m) === 1.25` en ambas versiones probadas; no marcarlo como corregido ni cambiar igualdad sin un caso rojo. Si queda bloqueado por evidencia, continuar con el siguiente punto y dejarlo abierto. |
 | 5 | GC-05 | Arrays de tuplas inicializados con pares | `const x: [string, string][] = [["a", "b"], ["c", "d"]]` compila y permite indexar los pares. Los tipos de tupla con un array vacío ya se reconocen. |
 | 6 | GC-06 | Parámetros opcionales en flechas | `(x?: number) => x ?? 5` admite llamadas con y sin argumento y conserva las reglas de tipos de las flechas. |
@@ -37,3 +37,4 @@ Un explorador identifica y reproduce el punto del ciclo. A prepara el plan, B lo
 | --- | --- | --- |
 | GC-01 | GC-01 | [`4895c1675`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/4895c1675c17cd6d1540e86ddaabcba6630b2b34) · Strings y Numbers (3.820 pruebas; bytecode anterior verificado) |
 | GC-02 | GC-02 | [`9e8b086e`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/9e8b086e9ea47340914a321e27b905c9d677650d) · Expresiones regulares en `String.replace` y `String.split` (3.830 pruebas; bytecode anterior verificado) |
+| GC-03 | GC-03 | [`5bf765bd`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/5bf765bdc9fe5272a571ba49654bded68ef0b3e2) · Captura de excepciones recuperables optativas; cancelaciones, límites y otras excepciones sin cambios (3.835 pruebas) |
