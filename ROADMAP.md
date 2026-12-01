@@ -12,7 +12,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 4 | GC-04 | `===` con números del host: diagnóstico pendiente | Obtener el export, valor y representación exactos de un caso real. Ya pasa `decimal(1.25m) === 1.25` en ambas versiones probadas; no marcarlo como corregido ni cambiar igualdad sin un caso rojo. Si queda bloqueado por evidencia, continuar con el siguiente punto y dejarlo abierto. |
 | 5 | GC-05 | **Cerrado:** Arrays de tuplas fijas inicializados con pares | `const x: [string, string][] = [["a", "b"], ["c", "d"]]` compila y permite indexar los pares. Los tipos de tupla con un array vacío ya se reconocen. |
 | 6 | GC-06 | **Cerrado:** Parámetros opcionales con tipo explícito en flechas | `(x?: number) => x ?? 5` admite llamadas con y sin argumento y conserva las reglas de tipos de las flechas. |
-| 7 | GC-07 | `JSON.parse` | Parsear objetos, arrays y valores simples; distinguir JSON inválido y preservar `JSON.stringify`. |
+| 7 | GC-07 | **Cerrado:** `JSON.parse` para texto JSON ordinario | Parsear objetos, arrays y valores simples; distinguir JSON inválido y preservar `JSON.stringify`. |
 | 8 | GC-08 | `Object.keys` | Enumerar las claves propias enumerables de los casos admitidos, con orden comprobado contra Node; no confundir con propiedades heredadas. |
 | 9 | GC-09 | `TextEncoder.encode` | Producir `Uint8Array` con los bytes UTF-8 esperados para casos ASCII y no ASCII. |
 | 10 | GC-10 | Superficie de expresión regular | Añadir y verificar `RegExp.exec` con coincidencia, grupos y ausencia de coincidencia; preservar `.test`. Documentar los métodos que sigan fuera. |
@@ -40,3 +40,4 @@ Un explorador identifica y reproduce el punto del ciclo. A prepara el plan, B lo
 | GC-03 | GC-03 | [`5bf765bd`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/5bf765bdc9fe5272a571ba49654bded68ef0b3e2) · Captura de excepciones recuperables optativas; cancelaciones, límites y otras excepciones sin cambios (3.835 pruebas) |
 | GC-05 | GC-05 | [`6e2c045b`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/6e2c045b03eeaa1dc1e1991559a1243c3964228f) · Inicialización contextual de tuplas fijas sin spread interno; posición y longitud comprobadas (3.841 pruebas) |
 | GC-06 | GC-06 | [`44981ca5`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/44981ca5d143d5892b273119ada15921920f9b18) · Sintaxis `?:` con tipo anotado en flechas; reglas de llamada preservadas (3.845 pruebas) |
+| GC-07 | GC-07 | [`da56a24a`](https://github.com/Hackerprod/Ts.NET-Runtime/commit/da56a24a2c5ba58e553a212aac0ee6c0426bda94) · Objetos, arrays y valores simples; `SyntaxError` en JSON inválido; `JSON.stringify` preservado (3.849 pruebas) |
