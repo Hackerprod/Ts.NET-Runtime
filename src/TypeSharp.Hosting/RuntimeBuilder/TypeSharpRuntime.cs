@@ -241,6 +241,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         _valueReservedNames = valueReserved;
         var callReserved = new HashSet<string>(valueReserved, StringComparer.Ordinal);
         callReserved.UnionWith(_interpreter.HostFunctionNames);
+        callReserved.Add(BytecodeModule.NativeBigIntCallOperand);
         callReserved.Add(Interpreter.PackedArrayConstructorCall);
         callReserved.Add(Interpreter.PackedArrayFromCall);
         _callReservedNames = callReserved;
@@ -780,12 +781,13 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var name = stringConstants[index];
                 var reserved = opcode == Opcodes.Call ? callReservedNames : valueReservedNames;
                 bool reservedNativeLoad = opcode == Opcodes.LoadFunc &&
-                    (name == BytecodeModule.NativeStringValueOperand || BytecodeModule.IsNativeDateStaticOperand(name));
+                    (name == BytecodeModule.NativeStringValueOperand || name == BytecodeModule.NativeBigIntValueOperand ||
+                     BytecodeModule.IsNativeDateStaticOperand(name));
                 // Do not launder a misplaced allocation operand into an executable
                 // target through private-name rewriting; the verifier rejects it.
                 if (name != BytecodeModule.StringObjectLiteralOperand &&
                     renameMap.TryGetValue(name, out var renamed) &&
-                    (opcode is Opcodes.CallTemplateMethod or Opcodes.CheckTemplateReceiver || !reserved.Contains(name)) && !reservedNativeLoad)
+                    (opcode is Opcodes.CallTemplateMethod or Opcodes.CheckTemplateReceiver || name == "BigInt" || !reserved.Contains(name)) && !reservedNativeLoad)
                 {
                     patches.Add((ip + 1, index, renamed));
                 }

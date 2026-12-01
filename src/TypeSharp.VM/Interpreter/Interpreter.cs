@@ -28,6 +28,7 @@ public sealed class ExecutionContext : IDisposable
     // Synchronous, nested native String operations in this execution own
     // separate deltas in this one in-flight scratch ledger.
     internal long PendingNativeStringBytes { get; set; }
+    internal long PendingBigIntBytes { get; set; }
     internal long PendingUint8ArrayBytes { get; set; }
     private ConditionalWeakTable<TsFunctionValue, object>? _numberReferences;
 
@@ -1699,8 +1700,17 @@ public sealed partial class Interpreter
                     int argCount = ReadInt32(bytecode, ref frame.InstructionPointer);
 
                     var calleeName = strings[funcIdx];
+                    // Compiler-proven intrinsic calls select their canonical value. Legacy
+                    // bare BigInt calls may also name a managed declaration.
+                    bool managedBigInt = calleeName == "BigInt" && module.FunctionIndex.ContainsKey(calleeName);
 
-                    if (ResolveArrayCopyOperand(calleeName) is { } arrayCopy)
+                    if (calleeName == BytecodeModule.NativeBigIntCallOperand)
+                    {
+                        var values = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--) values[i] = frame.Pop();
+                        frame.Push(InvokeBigInt(NativeBigInt.Root, values, module, ctx, frame));
+                    }
+                    else if (ResolveArrayCopyOperand(calleeName) is { } arrayCopy)
                     {
                         var args = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
@@ -1747,6 +1757,24 @@ public sealed partial class Interpreter
                         // not a prepended argument or a detached legacy frame.
                         NativeDate.RequireMutatorReceiver(receiver);
                         frame.Push(InvokeCallable(NativeDate.RequireOwnCallable(selected), positional, module, ctx, frame, receiver));
+                    }
+                    else if (calleeName == TypeSharp.IR.BigIntValueOperand.CanSelect)
+                    {
+                        var key = frame.Pop();
+                        var receiver = frame.Pop();
+                        var selects = key is TsStringValue name && TypeSharp.IR.BigIntValueOperand.IsSelector(name.Value) &&
+                            (NativeBigInt.Read(receiver, name.Value) != null ||
+                             receiver is TsObjectValue obj && obj.Value.Fields.ContainsKey(name.Value));
+                        frame.Push(new TsBoolValue(selects));
+                    }
+                    else if (calleeName == TypeSharp.IR.BigIntValueOperand.Invoke)
+                    {
+                        var positional = ToArgumentArray(frame.Pop());
+                        var selected = frame.Pop();
+                        var receiver = frame.Pop();
+                        if (selected is not TsFunctionValue)
+                            throw Builtins.BigIntError("TypeError", "BigInt member is not callable");
+                        frame.Push(InvokeCallable(selected, positional, module, ctx, frame, receiver));
                     }
                     else if (calleeName == NativeString.IsBox)
                     {
@@ -1817,7 +1845,7 @@ public sealed partial class Interpreter
                             intrinsicArgs[i] = frame.Pop();
                         frame.Push(ExecuteHigherOrderIntrinsic(calleeName, intrinsicArgs, module, ctx, frame));
                     }
-                    else if (Builtins.TryGet(calleeName, out var builtin))
+                    else if (!managedBigInt && Builtins.TryGet(calleeName, out var builtin))
                     {
                         var builtinArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
@@ -1834,7 +1862,7 @@ public sealed partial class Interpreter
                             ? InvokeNumberBuiltin(numberSite, builtinArgs, module, ctx, frame)
                             : InvokeSelectedBuiltin(calleeName, builtin, builtinArgs, module, ctx, frame, typedOperands: true));
                     }
-                    else if (TryGetHostFunction(calleeName, out var hostFunc))
+                    else if (!managedBigInt && TryGetHostFunction(calleeName, out var hostFunc))
                     {
                         var hostArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
@@ -1895,7 +1923,9 @@ public sealed partial class Interpreter
                         });
                         break;
                     }
-                    var reference = name == BytecodeModule.NativeStringValueOperand
+                    var reference = name == BytecodeModule.NativeBigIntValueOperand ||
+                        name == "BigInt" && !module.FunctionIndex.ContainsKey(name)
+                        ? NativeBigInt.Root : name == BytecodeModule.NativeStringValueOperand
                         ? NativeString.Root : NativeDate.GetStaticReference(name) ?? NativeSet.GetReference(name) ?? NativeString.GetReference(name) ?? NativeMap.GetReference(name);
                     if (reference == null)
                     {
@@ -3567,6 +3597,8 @@ public sealed partial class Interpreter
         TsArrayValue array => array.Value.Get(AsInt32(index)),
         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index),
         TsStringValue text => NativeString.Read(text, index),
+        TsFunctionValue bigInt when index is TsStringValue key &&
+            NativeBigInt.Read(bigInt, key.Value) is { } member => member,
         TsFunctionValue function when index is TsStringValue key &&
             NativeString.ReadFactory(function, key.Value) is { } factory => factory,
         TsMapValue map => NativeMap.IsSizeKey(index) ? ReadFieldValue(map, "size") : map.Value.Get(index),
@@ -3620,6 +3652,7 @@ public sealed partial class Interpreter
             "throw" => GeneratorThrowReference,
             _ => TsValue.Null
         },
+        TsFunctionValue bigInt when NativeBigInt.Read(bigInt, fieldName) is { } member => member,
         TsFunctionValue function when NativeString.ReadFactory(function, fieldName) is { } factory => factory,
         TsUint8ArrayValue bytesVal when fieldName is "length" or "byteLength" => TsValue.FromFloat64(bytesVal.Length),
         TsStringValue strVal when fieldName == "length" => TsValue.FromInt32(strVal.Value.Length),
@@ -3653,6 +3686,7 @@ public sealed partial class Interpreter
         // array nuevo por evaluación, así que dos lambdas distintas no lo son.
         if (TryGeneratorReference(left, out _) || TryGeneratorReference(right, out _) ||
             NativeString.IsIntrinsicReference(left) || NativeString.IsIntrinsicReference(right) ||
+            NativeBigInt.IsReference(left) || NativeBigInt.IsReference(right) ||
             NativeString.IsFactoryReference(left) || NativeString.IsFactoryReference(right) ||
             NativeDate.IsStaticReference(left) || NativeDate.IsStaticReference(right) ||
             NativeDate.GetIntrinsicMethod(left) is { IsLocal: true } || NativeDate.GetIntrinsicMethod(right) is { IsLocal: true })
@@ -3995,6 +4029,9 @@ public sealed partial class Interpreter
     private TsValue InvokeSelectedBuiltin(string name, Func<TsValue[], TsValue> builtin, TsValue[] args,
         BytecodeModule module, ExecutionContext context, CallFrame caller, bool typedOperands = false)
     {
+        if (name == "BigInt")
+            return InvokeBigInt(NativeBigInt.Root, args, module, context, caller);
+
         if (name == NativeRegex.TestName)
             return NativeRegex.TestBuiltin(args, RegexOwnCall(module, context, caller));
 
@@ -4610,10 +4647,10 @@ public sealed partial class Interpreter
             throw new InvalidOperationException("Memory limit exceeded while coercing Number argument");
     }
 
-    // Number-only bounded iterative join. Snapshot each active array's length,
+    // Bounded iterative numeric-conversion join. Snapshot each active array's length,
     // re-read each slot at consumption time, and keep cycles local to the active path.
     private ref struct NumberJoin(Interpreter interpreter, BytecodeModule module, ExecutionContext context,
-        CallFrame caller, long allocated)
+        CallFrame caller, long allocated, bool bigInt = false)
     {
         private struct Level(TsArray array)
         {
@@ -4687,7 +4724,18 @@ public sealed partial class Interpreter
                     }
                     break;
                 case TsObjectValue obj:
-                    AppendScalar(interpreter.NumberObjectPrimitive(obj, true, module, context, caller, _allocated));
+                    if (!bigInt)
+                    {
+                        AppendScalar(interpreter.NumberObjectPrimitive(obj, true, module, context, caller, _allocated));
+                        break;
+                    }
+                    // User code can reenter BigInt while this join still owns its
+                    // buffers. Keep them visible to nested budget checks.
+                    context.PendingBigIntBytes += _allocated;
+                    TsValue primitive;
+                    try { primitive = interpreter.BigIntObjectPrimitive(obj, true, module, context, caller); }
+                    finally { context.PendingBigIntBytes -= _allocated; }
+                    AppendScalar(primitive);
                     break;
                 default:
                     AppendScalar(value);
@@ -4769,7 +4817,10 @@ public sealed partial class Interpreter
 
         private void Reserve(long bytes)
         {
-            CheckNumberSpace(context, _allocated + bytes);
+            if (bigInt)
+                CheckBigIntSpace(context, _allocated + bytes);
+            else
+                CheckNumberSpace(context, _allocated + bytes);
             _allocated += bytes;
         }
 
@@ -4852,6 +4903,9 @@ public sealed partial class Interpreter
         if (calleeValue is not TsFunctionValue fnValue)
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
 
+        if (NativeBigInt.IsReference(fnValue))
+            return InvokeBigInt(fnValue, args, module, ctx, caller);
+
         if (NativeDate.IsStaticReference(fnValue))
             return NativeDate.InvokeStatic(fnValue, ctx, args, DateOwnCall(module, ctx, caller));
 
@@ -4916,7 +4970,8 @@ public sealed partial class Interpreter
             return InvokeNativeMap(fnValue.FunctionName, nativeArgs, module, ctx, caller);
         }
 
-        if (Builtins.TryGet(fnValue.FunctionName, out var builtin))
+        if (!(fnValue.FunctionName == "BigInt" && module.FunctionIndex.ContainsKey("BigInt")) &&
+            Builtins.TryGet(fnValue.FunctionName, out var builtin))
             return ordinaryDynamic && fnValue.FunctionName == "Number" && ctx.IsNumberReference(fnValue, module.NumberIdentity)
                 ? InvokeNumberBuiltin(NumberSiteKind.CallNumber, args, module, ctx, caller)
                 : InvokeSelectedBuiltin(fnValue.FunctionName, builtin, args, module, ctx, caller);
@@ -5385,7 +5440,7 @@ public sealed partial class Interpreter
 
         var field = args[0] is TsObjectValue obj
             ? obj.Value.GetField(calleeName)
-            : NativeString.ReadFactory(args[0], calleeName);
+            : NativeBigInt.Read(args[0], calleeName) ?? NativeString.ReadFactory(args[0], calleeName);
         if (field is not TsFunctionValue)
             return false;
 

@@ -1972,6 +1972,11 @@ public sealed partial class IRGenerator
         }
         else if (varExpr.Symbol is FunctionSymbol fn)
         {
+            if (varExpr.IsNativeBigIntRoot)
+            {
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, BigIntValueOperand.Acquire));
+                return;
+            }
             if (varExpr.IsNativeStringRoot)
             {
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, StringValueOperand.Acquire));
@@ -2640,7 +2645,7 @@ public sealed partial class IRGenerator
     }
 
     private void GenerateCallCore(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null,
-        bool testedBox = false, bool testedDate = false, bool testedWellFormed = false)
+        bool testedBox = false, bool testedDate = false, bool testedWellFormed = false, bool testedBigInt = false)
     {
         if (!testedBox && GetStringBoxCallReceiver(call.Callee) is { } boxed)
         {
@@ -2660,6 +2665,15 @@ public sealed partial class IRGenerator
         if (!testedWellFormed && GetErasedWellFormedReferenceReceiver(call) is { } erasedString)
         {
             GenerateErasedWellFormedCall(call, erasedString, receiverSlot, keySlot);
+            return;
+        }
+
+        if (!testedBigInt && call.Callee is BoundMemberAccessExpression bigIntMember &&
+            BigIntValueOperand.IsSelector(bigIntMember.Member.Name) &&
+            (bigIntMember.IsNativeBigIntStatic || IsErasedMapReceiver(bigIntMember.Object.Type) ||
+             bigIntMember.Object.Type is TsTypeParameter))
+        {
+            GenerateBigIntMemberCall(call, bigIntMember, receiverSlot, keySlot);
             return;
         }
 
@@ -2866,6 +2880,7 @@ public sealed partial class IRGenerator
 
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, call.Arguments.Count, target)
             {
+                IsDirectNativeBigInt = call.Callee is BoundVariableExpression { IsNativeBigIntRoot: true },
                 IsDirectNativeString = call.IsDirectNativeString,
                 NumberSite = call.NativeNumberOrigin == NumberOrigin.CallNumber
                     ? NumberSiteKind.CallNumber : NumberSiteKind.None
@@ -3298,6 +3313,64 @@ public sealed partial class IRGenerator
         _currentBlock = end;
     }
 
+    private void GenerateBigIntMemberCall(BoundCallExpression call, BoundMemberAccessExpression member,
+        int? receiverSlot, int? keySlot)
+    {
+        if (member.IsNativeBigIntStatic)
+        {
+            if (!member.IsNullConditional && !call.IsNullConditional &&
+                !call.Arguments.Any(argument => argument is BoundSpreadExpression))
+            {
+                GenerateMemberAccess(member, receiverSlot);
+                foreach (var argument in call.Arguments) GenerateExpression(argument);
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.CallDynamic, call.Arguments.Count));
+                return;
+            }
+            GenerateMemberReferenceCall(call, member.Object, BigIntValueOperand.Invoke,
+                guardStringReceiver: member.IsNullConditional, capturedReceiver: receiverSlot);
+            return;
+        }
+
+        int capture = receiverSlot ?? _tempCounter++;
+        if (receiverSlot is null)
+        {
+            GenerateExpression(member.Object);
+            EmitStoreLocal(capture);
+        }
+        var fn = _currentFunction!;
+        var selected = fn.CreateBlock();
+        var fallback = fn.CreateBlock();
+        var end = fn.CreateBlock();
+        if (member.IsNullConditional)
+        {
+            var probe = fn.CreateBlock();
+            var skip = fn.CreateBlock();
+            EmitLoadLocal(capture);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.NullCheck));
+            EmitBranchTrue(skip.Id);
+            EmitBranch(probe.Id);
+            _currentBlock = skip;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+            EmitBranch(end.Id);
+            _currentBlock = probe;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+        }
+
+        EmitLoadLocal(capture);
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, member.Member.Name));
+        _currentBlock.Instructions.Add(new Instruction(Opcode.Call, 0, 2, BigIntValueOperand.CanSelect));
+        EmitBranchTrue(selected.Id);
+        EmitBranch(fallback.Id);
+        _currentBlock = selected;
+        GenerateMemberReferenceCall(call, member.Object, BigIntValueOperand.Invoke, capturedReceiver: capture);
+        EmitBranch(end.Id);
+        _currentBlock = fallback;
+        GenerateCallCore(call, capture, keySlot, testedBox: true, testedDate: true, testedWellFormed: true, testedBigInt: true);
+        EmitBranch(end.Id);
+        _currentBlock = end;
+    }
+
     private void GenerateMemberReferenceCall(BoundCallExpression call, BoundNode target,
         string? helper = InvokeSetMemberReference, bool guardStringReceiver = false,
         int? capturedReceiver = null, int? capturedKey = null, bool boxedString = false)
@@ -3436,7 +3509,7 @@ public sealed partial class IRGenerator
 
     private void GenerateSpreadCall(BoundCallExpression call, int? receiverSlot = null, int? keySlot = null)
     {
-        if (call.Callee is BoundVariableExpression { Symbol: FunctionSymbol funcSym })
+        if (call.Callee is BoundVariableExpression { Symbol: FunctionSymbol funcSym, IsNativeBigIntRoot: false })
         {
             var target = funcSym.TargetName ?? funcSym.Name;
             if (_capturesByFunction.TryGetValue(target, out var calleeCaptures))

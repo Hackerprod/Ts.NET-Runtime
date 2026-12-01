@@ -421,6 +421,17 @@ public static partial class BytecodeVerifier
                     (opcode != Opcodes.Call || ReadInt32(code, offset + 4) != dateArity))
                     Fail(function, "native Date member operand requires a fixed-arity CALL");
                 if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)
+                    && function.StringConstants[first] == BytecodeModule.NativeBigIntValueOperand)
+                    Fail(function, "native BigInt value operand requires LOAD_FUNC");
+                if (opcode is (Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure)
+                    && function.StringConstants[first] == BytecodeModule.NativeBigIntCallOperand)
+                    Fail(function, "native BigInt call operand requires CALL");
+                int bigIntArity = BigIntValueOperand.Arity(function.StringConstants[first]);
+                if (bigIntArity != 0 &&
+                    opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&
+                    (opcode != Opcodes.Call || ReadInt32(code, offset + 4) != bigIntArity))
+                    Fail(function, "native BigInt member operand requires a fixed-arity CALL");
+                if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)
                     && function.StringConstants[first] == BytecodeModule.NativeStringValueOperand)
                     Fail(function, "native String value operand requires LOAD_FUNC");
                 if (opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.MakeClosure)

@@ -100,6 +100,7 @@ public sealed class BoundLiteralExpression : BoundNode
 
 public sealed class BoundVariableExpression : BoundNode
 {
+    internal bool IsNativeBigIntRoot { get; init; }
     internal bool IsNativeStringRoot { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public Symbol Symbol { get; }
@@ -210,6 +211,7 @@ public sealed class BoundMemberAccessExpression : BoundNode
 {
     internal object? ManagedMethodDefinition { get; init; }
     internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
+    internal bool IsNativeBigIntStatic { get; init; }
     internal bool IsNativeStringFactory { get; init; }
     internal bool IsNativeDateMutator { get; init; }
     internal bool IsNativeDateLocalReader { get; init; }

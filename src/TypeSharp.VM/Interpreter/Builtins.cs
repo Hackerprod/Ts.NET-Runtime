@@ -822,7 +822,7 @@ public static class Builtins
 
     private static int I(TsValue v) => (int)D(v);
 
-    private static TsValue ToBigInt(TsValue value) => value switch
+    internal static TsValue ToBigInt(TsValue value) => value switch
     {
         TsBigIntValue => value,
         TsInt32Value i => TsValue.FromBigInt(new BigInteger(i.Value)),
@@ -900,7 +900,7 @@ public static class Builtins
         return result;
     }
 
-    private static TsThrownException BigIntError(string name, string message)
+    internal static TsThrownException BigIntError(string name, string message)
     {
         var error = new TsObject(name);
         error.SetField("name", TsValue.FromString(name));

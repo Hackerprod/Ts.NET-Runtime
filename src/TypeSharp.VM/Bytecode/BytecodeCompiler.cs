@@ -56,6 +56,8 @@ internal readonly record struct StringCallSite(int FunctionOrdinal, int OpcodeOf
 public sealed class BytecodeModule
 {
     internal static bool IsNativeDateStaticOperand(string name) => DateStaticOperand.IsAcquisition(name);
+    internal const string NativeBigIntValueOperand = BigIntValueOperand.Acquire;
+    internal const string NativeBigIntCallOperand = BigIntValueOperand.DirectCall;
     internal const string NativeStringValueOperand = StringValueOperand.Acquire;
     internal const string StringObjectLiteralOperand = StringValueOperand.ObjectLiteral;
     public string Name { get; }
@@ -1000,6 +1002,14 @@ public static class BytecodeCompiler
                         if (instr.Opcode != Opcode.NewObject || instr.Operand1 != 0 || s != "Object")
                             throw new InvalidOperationException("Invalid ordinary object literal IR");
                         s = BytecodeModule.StringObjectLiteralOperand;
+                    }
+                    // Preserve the public IR's named call/arity view; this
+                    // compiler-proven immutable global has its own wire operand.
+                    if (instr.IsDirectNativeBigInt)
+                    {
+                        if (instr.Opcode != Opcode.Call || s != "BigInt")
+                            throw new InvalidOperationException("Invalid native BigInt IR call");
+                        s = BytecodeModule.NativeBigIntCallOperand;
                     }
                     if (instr.Opcode is Opcode.LoadConst_String or Opcode.LoadTemplateObject or Opcode.LoadTemplateText or
                         Opcode.LoadConst_Regex or

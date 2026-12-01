@@ -42,6 +42,7 @@ public sealed class LocalSymbol : Symbol
 {
     public override SymbolKind Kind => SymbolKind.Local;
     public bool IsConst { get; set; }
+    internal bool IsInferredNativeBigIntRoot { get; init; }
     internal bool IsInferredNativeStringRawRoot { get; init; }
     public bool IsExported { get; set; }
     public BoundNode? ConstantInitializer { get; set; }

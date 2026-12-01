@@ -18,6 +18,7 @@ public sealed class Binder
     private TsMethod? _builtinNumberParseFloat;
     private ClassSymbol? _builtinArrayNamespace;
     private FunctionSymbol? _builtinNumberConversion;
+    private FunctionSymbol? _builtinBigInt;
     private FunctionSymbol? _builtinStringConversion;
     private ClassSymbol? _builtinDateClass;
     private readonly HashSet<TsMethod> _builtinDateLocalReaders = new(ReferenceEqualityComparer.Instance);
@@ -332,7 +333,7 @@ public sealed class Binder
         _builtinStringConversion = DefineGlobalFunction("String", TsType.String);
         _builtinNumberConversion = DefineGlobalFunction("Number", TsType.Number);
         DefineGlobalFunction("Boolean", TsType.Bool);
-        DefineGlobalFunction("BigInt", TsType.BigInt);
+        _builtinBigInt = DefineGlobalFunction("BigInt", TsType.BigInt);
     }
 
     private FunctionSymbol DefineGlobalFunction(string name, TsType returnType)
@@ -2328,6 +2329,8 @@ public sealed class Binder
             IsExported = varDecl.IsExported,
             DeclaredWithoutInitializer = initializer == null,
             HasKnownAssignment = initializer != null,
+            IsInferredNativeBigIntRoot = varDecl.IsConst && varDecl.TypeAnnotation == null &&
+                IsNativeBigIntRoot(initializer),
             IsInferredNativeStringRawRoot = varDecl.IsConst && varDecl.TypeAnnotation == null &&
                 IsProvenNativeStringRawRoot(initializer)
         };
@@ -3687,6 +3690,7 @@ public sealed class Binder
         if (symbol is FunctionSymbol funcSym)
             return new BoundVariableExpression(symbol, FunctionTypeOf(funcSym.Parameters, funcSym.Type, funcSym.HasDynamicSignature))
             {
+                IsNativeBigIntRoot = ReferenceEquals(symbol, _builtinBigInt),
                 IsNativeStringRoot = ReferenceEquals(symbol, _builtinStringConversion),
                 NativeNumberOrigin = ReferenceEquals(symbol, _builtinNumberConversion) ? NumberOrigin.LoadNumber : NumberOrigin.None
             };
@@ -4366,6 +4370,13 @@ public sealed class Binder
 
     // Unlike the original root load bit, alias proof never changes how IR loads
     // the symbol. In particular a closure must still read the real capture.
+    private static bool IsNativeBigIntRoot(BoundNode? receiver) =>
+        receiver is BoundVariableExpression { IsNativeBigIntRoot: true } or
+        BoundVariableExpression { Symbol: LocalSymbol { IsInferredNativeBigIntRoot: true } };
+
+    private static bool IsBigIntStatic(string name) => name is "asIntN" or "asUintN";
+    private static TsFunctionType BigIntStaticSignature() => new([], TsType.BigInt) { HasDynamicSignature = true };
+
     private static bool IsProvenNativeStringRawRoot(BoundNode? receiver) =>
         receiver is BoundVariableExpression { IsNativeStringRoot: true } or
             BoundVariableExpression { Symbol: LocalSymbol { IsInferredNativeStringRawRoot: true } };
@@ -4395,6 +4406,10 @@ public sealed class Binder
                     new TsFunctionType([], TsType.Number) { HasDynamicSignature = true }, member.Range) { IsReadonly = true })
                 { NativeDateStatic = selector };
         }
+        if (IsNativeBigIntRoot(obj) && IsBigIntStatic(member.MemberName))
+            return new BoundMemberAccessExpression(obj,
+                new PropertySymbol(member.MemberName, BigIntStaticSignature(), member.Range) { IsReadonly = true },
+                member.IsNullConditional) { IsNativeBigIntStatic = true };
         bool raw = member.MemberName == "raw" && IsProvenNativeStringRawRoot(obj);
         if (raw || (obj is BoundVariableExpression { IsNativeStringRoot: true } &&
             member.MemberName is "fromCharCode" or "fromCodePoint"))
@@ -5872,6 +5887,11 @@ public sealed class Binder
             TsStringBoxType when indexType is TsPrimitiveType { IsNumericType: true } => new TsUnionType([TsType.String, TsType.Undefined]),
             _ => TsType.Any
         };
+
+        if (IsNativeBigIntRoot(obj) &&
+            (index is BoundLiteralExpression { Value: string literal } && IsBigIntStatic(literal) ||
+             index.Type is TsLiteralType { Value: string key } && IsBigIntStatic(key)))
+            resultType = BigIntStaticSignature();
 
         if (IsProvenNativeStringRawRoot(obj) &&
             (index is BoundLiteralExpression { Value: "raw" } ||

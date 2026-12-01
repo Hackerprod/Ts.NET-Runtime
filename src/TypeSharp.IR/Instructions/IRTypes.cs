@@ -25,6 +25,18 @@ internal static class StringValueOperand
     internal const string ObjectLiteral = "<ordinary object literal>";
 }
 
+// BigInt-only acquisition and ordered erased member references; none is a public target.
+internal static class BigIntValueOperand
+{
+    internal const string Acquire = "<native BigInt value>";
+    internal const string DirectCall = "<native BigInt call>";
+    internal const string CanSelect = "BigInt::<can-select-member>";
+    internal const string Invoke = "BigInt::<invoke-selected-member>";
+
+    internal static bool IsSelector(string name) => name is "asIntN" or "asUintN";
+    internal static int Arity(string name) => name switch { CanSelect => 2, Invoke => 3, _ => 0 };
+}
+
 // Date-only operands for the existing NEW_OBJECT and CALL opcodes.
 // These spellings are outside the source class/member identifier grammar.
 internal static class DateMemberOperand
@@ -243,6 +255,7 @@ public sealed class Instruction
     internal Uint8SlotClassIR? Uint8SlotClass { get; set; }
     internal MathHookTargets? MathHooks { get; set; }
     internal NumberSiteKind NumberSite { get; init; }
+    internal bool IsDirectNativeBigInt { get; init; }
     internal bool IsDirectNativeString { get; init; }
     internal bool IsOrdinaryObjectLiteral { get; init; }
     internal bool AllowOrdinaryIndexKey { get; init; }
