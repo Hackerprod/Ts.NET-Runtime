@@ -63,6 +63,7 @@ public sealed class Binder
     private void RestoreReceiver((BoundReceiver? Receiver, bool Constructor, bool StaticInitializer) previous) =>
         (_currentReceiver, _inConstructor, _inStaticInitializer) = previous;
     private TsType? _currentFunctionReturnType;
+    private bool _currentFunctionHasExplicitInt64Return;
     private bool _currentFunctionIsAsync;
     private bool _currentFunctionIsGenerator;
     private bool _inConstructor;
@@ -933,7 +934,7 @@ public sealed class Binder
         _currentFunctionIsAsync = sym.IsAsync;
         _currentFunctionIsGenerator = sym.IsGenerator;
         _currentFunctionReturnType = BodyReturnType(sym.Type, sym.IsAsync);
-        var body = BindNode(func.Body);
+        var body = BindBodyWithInt64ReturnProvenance(func.Body, func.ReturnType, sym.Type);
         _currentFunctionReturnType = prevReturnType;
         _currentFunctionIsAsync = prevIsAsync;
         _currentFunctionIsGenerator = prevIsGenerator;
@@ -1037,7 +1038,7 @@ public sealed class Binder
         _currentFunctionIsAsync = sym.IsAsync;
         _currentFunctionIsGenerator = sym.IsGenerator;
         _currentFunctionReturnType = sym.Type is TsAnyType ? null : BodyReturnType(sym.Type, sym.IsAsync);
-        var body = BindNode(lambda.Body);
+        var body = BindBodyWithInt64ReturnProvenance(lambda.Body, lambda.ReturnType, sym.Type);
         _currentFunctionReturnType = prevReturnType;
         _currentFunctionIsAsync = prevIsAsync;
         _currentFunctionIsGenerator = prevIsGenerator;
@@ -1525,7 +1526,7 @@ public sealed class Binder
                 var prevReturnType = _currentFunctionReturnType;
                 _currentFunctionReturnType = TsType.Void;
                 _inConstructor = true;
-                var body = BindNode(ctor.Body);
+                var body = BindBodyWithInt64ReturnProvenance(ctor.Body, null, TsType.Void);
                 _currentFunctionReturnType = prevReturnType;
                 RestoreReceiver(previousReceiver);
                 _functionDepth--;
@@ -1666,7 +1667,7 @@ public sealed class Binder
                     var prevIsAsync = _currentFunctionIsAsync;
                     _currentFunctionIsAsync = method.IsAsync;
                     _currentFunctionReturnType = BodyReturnType(methodType, method.IsAsync);
-                    var body = BindNode(method.Body);
+                    var body = BindBodyWithInt64ReturnProvenance(method.Body, method.ReturnType, methodType);
                     _currentFunctionReturnType = prevReturnType;
                     _currentFunctionIsAsync = prevIsAsync;
                     RestoreReceiver(previousReceiver);
@@ -1754,7 +1755,8 @@ public sealed class Binder
                 }
                 var prevReturnType = _currentFunctionReturnType;
                 _currentFunctionReturnType = accessor.IsGetter ? BodyReturnType(accessorType, isAsync: false) : TsType.Void;
-                var body = BindNode(accessor.Body);
+                var body = BindBodyWithInt64ReturnProvenance(accessor.Body,
+                    accessor.IsGetter ? accessor.TypeAnnotation : null, accessorType);
                 _currentFunctionReturnType = prevReturnType;
                 RestoreReceiver(previousReceiver);
                 _functionDepth--;
@@ -1775,7 +1777,7 @@ public sealed class Binder
                 var prevReturnType = _currentFunctionReturnType;
                 _currentFunctionReturnType = TsType.Void;
                 var previousReceiver = EnterReceiver(AbsentReceiver);
-                var body = BindNode(staticBlock.Body);
+                var body = BindBodyWithInt64ReturnProvenance(staticBlock.Body, null, TsType.Void);
                 RestoreReceiver(previousReceiver);
                 _currentFunctionReturnType = prevReturnType;
                 _functionDepth--;
@@ -2406,6 +2408,16 @@ public sealed class Binder
         };
     }
 
+    private BoundNode? BindBodyWithInt64ReturnProvenance(SyntaxNode body, TypeSyntax? annotation, TsType declaredType)
+    {
+        // Use the resolved annotated declaration type, not the possibly
+        // unwrapped body expectation of an async function or a contextual type.
+        bool previous = _currentFunctionHasExplicitInt64Return;
+        _currentFunctionHasExplicitInt64Return = annotation != null && declaredType == TsType.Int64;
+        try { return BindNode(body); }
+        finally { _currentFunctionHasExplicitInt64Return = previous; }
+    }
+
     private BoundReturnStatement BindReturn(ReturnStatementSyntax ret)
     {
         var expectedReturnType = _currentFunctionReturnType is { } functionReturnType && functionReturnType != TsType.Void
@@ -2439,7 +2451,10 @@ public sealed class Binder
                 ret.Range.Start, DiagnosticCode.TS2011);
         }
 
-        return new BoundReturnStatement(value);
+        return new BoundReturnStatement(value)
+        {
+            HasExplicitInt64Return = _currentFunctionHasExplicitInt64Return && expectedReturnType == TsType.Int64
+        };
     }
 
     private BoundYieldStatement BindYield(YieldStatementSyntax yield)
@@ -3713,6 +3728,7 @@ public sealed class Binder
         return new BoundBinaryExpression(left, bin.OperatorToken.Kind, right, resultType)
         {
             // Keep source provenance: bound assertions can otherwise look like direct literals.
+            IsOrdinarySourcePlus = bin.IsOrdinarySourcePlus,
             HasOrdinaryInReceiver = bin.OperatorToken.Kind == TokenKind.InKeyword &&
                 bin.Right is ObjectLiteralExpressionSyntax literal && right is BoundObjectLiteralExpression &&
                 literal.Properties.All(property => property.GetType() == typeof(ObjectPropertySyntax) &&

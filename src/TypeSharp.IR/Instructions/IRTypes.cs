@@ -232,6 +232,18 @@ internal sealed record MathHookTargets(string Owner, FunctionIR? ValueOf, Functi
 
 // Dedicated private IR IDs. The existing public enum remains a complete
 // compatibility contract; the private IDs cannot renumber a public member.
+internal static class OrdinaryPlusIR
+{
+    internal const Opcode Add = (Opcode)((int)Opcode.CallTemplateMethod + 5);
+}
+
+internal enum OrdinaryPlusFallback : byte
+{
+    Int64 = 0,
+    Float64 = 1,
+    Concat = 2,
+}
+
 internal static class TaggedIROpcodes
 {
     internal const Opcode ResolveTemplateReference = (Opcode)((int)Opcode.CallTemplateMethod + 1);
@@ -282,6 +294,7 @@ public sealed class Instruction
         if (Opcode == TaggedIROpcodes.ResolveTypedDotTag) return $"ResolveTypedDotTag {TypedDotTag?.Key}";
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         if (IsOrdinaryIn) return "HasOrdinaryIn";
+        if (Opcode == OrdinaryPlusIR.Add) return $"AddOrdinaryPlus fallback={(OrdinaryPlusFallback)Operand0}";
         var operands = Opcode switch
         {
             Opcode.LoadConst_String => $"\"{OperandObject}\"",

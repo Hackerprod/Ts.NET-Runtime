@@ -237,7 +237,7 @@ public static partial class BytecodeVerifier
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
-                IsOwnDeleteOpcode(opcode) || opcode == Opcodes.HasOrdinaryIn;
+                IsOwnDeleteOpcode(opcode) || opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus;
             ValidateOperands(function, opcode, code, ip, branches);
             ip += format.OperandBytes;
             boundaries.Add(ip);
@@ -322,6 +322,15 @@ public static partial class BytecodeVerifier
         return false;
     }
 
+    // Called only on verified instruction streams.
+    internal static bool HasOrdinaryPlusExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (function.Instructions[at] == Opcodes.AddOrdinaryPlus) return true;
+        return false;
+    }
+
     private static bool IsTemplateOpcode(byte opcode) =>
         opcode is >= Opcodes.LoadTemplateObject and <= Opcodes.CallTemplateReference;
 
@@ -337,6 +346,11 @@ public static partial class BytecodeVerifier
     {
         switch (opcode)
         {
+            case Opcodes.AddOrdinaryPlus:
+                if ((OrdinaryPlusFallback)code[offset] is not
+                    (OrdinaryPlusFallback.Int64 or OrdinaryPlusFallback.Float64 or OrdinaryPlusFallback.Concat))
+                    Fail(function, $"invalid ordinary plus fallback at {offset}");
+                break;
             case Opcodes.LoadLocal:
             case Opcodes.StoreLocal:
             {

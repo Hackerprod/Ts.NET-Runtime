@@ -120,6 +120,7 @@ public sealed class BoundBinaryExpression : BoundNode
     public TokenKind Operator { get; }
     public BoundNode Right { get; }
 
+    internal bool IsOrdinarySourcePlus { get; init; }
     internal bool HasOrdinaryInReceiver { get; init; }
 
     public BoundBinaryExpression(BoundNode left, TokenKind op, BoundNode right, TsType resultType)
@@ -550,6 +551,7 @@ public sealed class BoundExpressionStatement : BoundNode
 public sealed class BoundReturnStatement : BoundNode
 {
     public BoundNode? Value { get; }
+    internal bool HasExplicitInt64Return { get; init; }
     public BoundReturnStatement(BoundNode? value)
         : base(BoundNodeKind.ReturnStatement, TsType.Void)
     {

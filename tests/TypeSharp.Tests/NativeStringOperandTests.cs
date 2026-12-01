@@ -91,8 +91,24 @@ public sealed class NativeStringOperandTests
             export function oldPlain(): any { return { valueOf: oldHook }; }
             export function oldPrimitive() { return "AB".charAt(1); }
             """);
-        var one = Reload(Compile(left), 9);
-        var two = Reload(Compile(right), 9);
+        var one = Gc01Wire.Reload(Compile(left), 17, 9);
+        var two = Gc01Wire.Reload(Compile(right), 17, 9);
+        Gc01Wire.AssertPlus(one, 1);
+        Gc01Wire.AssertPlus(two, 1);
+        var stockLeft = Gc01Wire.ReadStock("left", File.ReadAllBytes(left), 9);
+        var stockRight = Gc01Wire.ReadStock("right", File.ReadAllBytes(right), 9);
+        var stockLinked = Gc01Wire.ReadStock("linked", null, 9);
+        var standalone = new Interpreter();
+        Assert.Equal("""["leftl","CL","A"]""", Show(standalone.Execute(stockLeft, "leftMain")));
+        Assert.Equal("""["rightr","R","A"]""", Show(standalone.Execute(stockRight, "rightMain")));
+        Assert.Equal("""["leftl","CL","A"]""", Show(standalone.Execute(one, "leftMain")));
+        Assert.Equal("""["rightr","R","A"]""", Show(standalone.Execute(two, "rightMain")));
+        foreach (var image in new[] { one, two, stockLeft, stockRight })
+        {
+            var tables = Assert.IsType<Uint8SlotOrigins>(image.Uint8SlotOrigins).Tables;
+            Assert.NotEmpty(tables.Sites);
+            Assert.All(tables.Groups, group => Assert.Empty(group.LinkPrefix));
+        }
         var beforeLength = Reload(Compile(length), 8);
         var oldLiteral = Compile(legacy);
         // Construct the standard v2 unmarked representation of the same
@@ -111,8 +127,32 @@ public sealed class NativeStringOperandTests
         var relinked = TypeSharpRuntime.CreateLinkedModule(generation, none, none);
         Assert.NotSame(linked, relinked);
         Assert.Equal(2, linked.Functions.Count(fn => fn.Name.EndsWith("_local", StringComparison.Ordinal)));
-        foreach (var image in new[] { linked, relinked, Reload(linked, 9) })
+        BytecodeModule LinkPair(BytecodeModule first, BytecodeModule second) =>
+            TypeSharpRuntime.CreateLinkedModule(new RuntimeGeneration(1337,
+                new Dictionary<string, TsModule>
+                {
+                    ["left"] = new("left", left, first, 1337), ["right"] = new("right", right, second, 1337),
+                    ["length"] = new("length", length, beforeLength, 1337), ["old"] = new("old", legacy, old, 1337)
+                }), none, none);
+        var originalPair = Gc01Wire.Reload(LinkPair(stockLeft, stockRight), 9);
+        var mixed = Gc01Wire.Reload(LinkPair(one, stockRight), 17, 9);
+        Gc01Wire.AssertPlus(originalPair, 0);
+        Gc01Wire.AssertPlus(mixed, 1);
+        Gc01Wire.AssertPlus(linked, 2);
+        foreach (var image in new[]
         {
+            linked, Gc01Wire.Reload(relinked, 17, 9), Gc01Wire.Reload(linked, 17, 9),
+            stockLinked, originalPair, mixed
+        })
+        {
+            var tables = Assert.IsType<Uint8SlotOrigins>(image.Uint8SlotOrigins).Tables;
+            Assert.Contains(tables.Groups, group => group.LinkPrefix == "left");
+            Assert.Contains(tables.Groups, group => group.LinkPrefix == "right");
+            Assert.All(tables.Sites, site =>
+            {
+                var function = image.Functions[site.Function];
+                Assert.Equal(Opcodes.NewObject, function.Instructions[site.Offset]);
+            });
             var vm = new Interpreter();
             using var context = vm.CreateContext();
             Assert.Equal("""["leftl","CL","A"]""", Show(vm.Execute(image, "leftMain", context: context)));

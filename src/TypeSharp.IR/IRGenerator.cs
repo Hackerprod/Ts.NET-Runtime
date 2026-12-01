@@ -1233,7 +1233,10 @@ public sealed partial class IRGenerator
     {
         if (ret.Value != null)
         {
-            GenerateExpression(ret.Value);
+            if (ret.HasExplicitInt64Return && ret.Value is BoundBinaryExpression { IsOrdinarySourcePlus: true } binary)
+                GenerateBinary(binary, preserveExplicitInt64Return: true);
+            else
+                GenerateExpression(ret.Value);
             EmitReturn();
         }
         else
@@ -2005,7 +2008,8 @@ public sealed partial class IRGenerator
         }
     }
 
-    private void GenerateBinary(BoundBinaryExpression bin, Action? emitLeft = null)
+    private void GenerateBinary(BoundBinaryExpression bin, Action? emitLeft = null,
+        bool preserveExplicitInt64Return = false)
     {
         if (bin.Operator == TokenKind.QuestionQuestion)
         {
@@ -2083,8 +2087,32 @@ public sealed partial class IRGenerator
         if (opcode == Opcode.Nop)
             throw new InvalidOperationException(
                 $"Unsupported binary operator '{bin.Operator}' for operand type '{operandType}'");
+        if (bin.IsOrdinarySourcePlus && emitLeft is null &&
+            !(preserveExplicitInt64Return && opcode == Opcode.Add_I64) &&
+            (leftType is TsAnyType || rightType is TsAnyType) &&
+            IsOrdinaryPlusStaticType(leftType) && IsOrdinaryPlusStaticType(rightType))
+        {
+            // Retain the actual legacy lane for any pair of carriers outside
+            // the scoped primitive contract.
+            OrdinaryPlusFallback? fallback = opcode switch
+            {
+                Opcode.Add_I64 => OrdinaryPlusFallback.Int64,
+                Opcode.Add_F64 => OrdinaryPlusFallback.Float64,
+                Opcode.ConcatString => OrdinaryPlusFallback.Concat,
+                _ => null
+            };
+            if (fallback is { } mode)
+            {
+                _currentBlock!.Instructions.Add(new Instruction(OrdinaryPlusIR.Add, (int)mode));
+                return;
+            }
+        }
         _currentBlock!.Instructions.Add(new Instruction(opcode));
     }
+
+    private static bool IsOrdinaryPlusStaticType(TsType type) =>
+        type is TsAnyType || type == TsType.String || type == TsType.Int32 ||
+        type == TsType.Number || type == TsType.Float64;
 
     private void GenerateInOperator(BoundBinaryExpression bin)
     {

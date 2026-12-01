@@ -186,6 +186,7 @@ public static class Opcodes
     internal const byte DeleteOwnField         = 0xD5;
     internal const byte DeleteOwnIndex         = 0xD6;
     internal const byte HasOrdinaryIn          = 0xD7;
+    internal const byte AddOrdinaryPlus        = 0xD8;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -438,6 +439,7 @@ public static class OpcodeFormats
         Reg(Opcodes.DeleteOwnField, OperandKind.Int32);
         Reg(Opcodes.DeleteOwnIndex);
         Reg(Opcodes.HasOrdinaryIn);
+        Reg(Opcodes.AddOrdinaryPlus, OperandKind.Int8);
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD
         Reg(0xAF);                       // CALL_DYNAMIC_ARRAY

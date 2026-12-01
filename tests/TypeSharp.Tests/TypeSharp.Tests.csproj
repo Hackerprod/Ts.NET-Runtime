@@ -31,6 +31,14 @@
     <None Update="Fixtures/NativeDateMutators/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeDateMutators/*.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeStringBoxes/hooks-legacy.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/hooks.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/expando.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/wire-v2-i32-r4.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/ownkeys-unaffected.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/left.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/right.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/linked.stock.tsc" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/Gc01/ownkeys-unaffected.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/PublicTemplateCompatibility/*" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/OrdinaryIndex/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/OrdinaryOwnDelete/*.ts" CopyToOutputDirectory="PreserveNewest" />

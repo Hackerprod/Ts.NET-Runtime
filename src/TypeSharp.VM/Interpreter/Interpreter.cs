@@ -1,3 +1,4 @@
+using OrdinaryPlusFallback = TypeSharp.IR.OrdinaryPlusFallback;
 using DateMemberOperand = TypeSharp.IR.DateMemberOperand;
 using System.Collections.Concurrent;
 using System.Globalization;
@@ -872,6 +873,15 @@ public sealed partial class Interpreter
                 {
                     var val = frame.Pop();
                     frame.Push(TsValue.FromInt32(-AsInt32(val)));
+                    break;
+                }
+
+                case Opcodes.AddOrdinaryPlus:
+                {
+                    var fallback = (OrdinaryPlusFallback)bytecode[frame.InstructionPointer++];
+                    var right = frame.Pop();
+                    var left = frame.Pop();
+                    frame.Push(AddOrdinaryPlus(left, right, fallback));
                     break;
                 }
 
@@ -4602,6 +4612,32 @@ public sealed partial class Interpreter
                 throw new InvalidOperationException("Execution limit exceeded");
             context.InstructionCount = used + count;
         }
+    }
+
+    private static TsValue AddOrdinaryPlus(TsValue left, TsValue right, OrdinaryPlusFallback fallback)
+    {
+        if (IsOrdinaryPlusPrimitive(left) && IsOrdinaryPlusPrimitive(right))
+        {
+            if (left is TsStringValue || right is TsStringValue)
+                return TsValue.FromString(PrimitiveText(left) + PrimitiveText(right));
+            return TsValue.FromFloat64(
+                Builtins.ConvertNumberPrimitive(left) + Builtins.ConvertNumberPrimitive(right));
+        }
+
+        // Exact legacy expressions: do not apply new coercions to objects,
+        // Boolean/null/void, BigInt or explicit host widths.
+        return fallback switch
+        {
+            OrdinaryPlusFallback.Int64 => TsValue.FromInt64(AsInt64(left) + AsInt64(right)),
+            OrdinaryPlusFallback.Float64 => TsValue.FromFloat64(AsFloat64(left) + AsFloat64(right)),
+            OrdinaryPlusFallback.Concat => TsValue.FromString(ToJsString(left) + ToJsString(right)),
+            _ => throw new InvalidOperationException("Invalid ordinary plus fallback")
+        };
+
+        static bool IsOrdinaryPlusPrimitive(TsValue value) =>
+            value is TsStringValue or TsInt32Value or TsFloat32Value or TsFloat64Value;
+        static string PrimitiveText(TsValue value) =>
+            value is TsStringValue text ? text.Value : Builtins.FormatNumberPrimitiveText(value);
     }
 
     private TsValue InvokeNumberBuiltin(NumberSiteKind kind, TsValue[] args, BytecodeModule module,

@@ -193,6 +193,8 @@ public sealed class BinaryExpressionSyntax : ExpressionSyntax
     public Token OperatorToken { get; }
     public ExpressionSyntax Right { get; }
 
+    internal bool IsOrdinarySourcePlus { get; init; }
+
     public BinaryExpressionSyntax(ExpressionSyntax left, Token op, ExpressionSyntax right, SourceRange range)
         : base(SyntaxNodeType.BinaryExpression, range)
     {

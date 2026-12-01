@@ -235,10 +235,37 @@ public sealed class NativeOwnKeysTests
             bool erasedGeneratorCall = id is "wire-v3" or "wire-computed-generator-v4";
             if (erasedGeneratorCall)
                 Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(wire.AsSpan(4)));
-            Assert.Equal(version, BinaryPrimitives.ReadInt32LittleEndian(wire.AsSpan(erasedGeneratorCall ? 8 : 4)));
+            if (id == "wire-v2-i32-r4")
+            {
+                Gc01Wire.AssertMarkers(wire, 17, version);
+                Gc01Wire.AssertPlus(raw, 1, "main");
+                var stock = Gc01Wire.ReadStock(id, File.ReadAllBytes(path), version);
+                var vm = new TypeSharp.VM.Interpreter.Interpreter();
+                Assert.Equal(expected, Show(vm.Execute(stock, "main")));
+
+                // Fresh v2 sibling still exercises simple object rest, with
+                // typed intermediates ensuring no scoped any addition.
+                var unaffectedPath = Gc01Wire.Fixture("ownkeys-unaffected.ts");
+                await using var unaffected = await new TypeSharpRuntimeBuilder().AddSourceFile(unaffectedPath).BuildAsync();
+                Assert.Equal(expected, Show(unaffected.Invoke("main")));
+                var unaffectedImage = Assert.Single(unaffected.ActiveGeneration!.Modules).Value.Bytecode;
+                Gc01Wire.AssertPlus(unaffectedImage, 0);
+                var unaffectedBytes = Gc01Wire.Bytes(unaffectedImage);
+                Gc01Wire.AssertMarkers(unaffectedBytes, version);
+                var oldUnaffected = Gc01Wire.ReadStock("ownkeys-unaffected", File.ReadAllBytes(unaffectedPath), version);
+                var unaffectedReadback = Gc01Wire.ReadExact(unaffectedBytes);
+                Assert.Equal(unaffectedBytes, Gc01Wire.Bytes(unaffectedReadback));
+                Assert.Equal(oldUnaffected.Functions[oldUnaffected.FunctionIndex["main"]].Instructions,
+                    unaffectedReadback.Functions[unaffectedReadback.FunctionIndex["main"]].Instructions);
+                Assert.Equal(expected, Show(vm.Execute(oldUnaffected, "main")));
+                Assert.Equal(expected, Show(vm.Execute(unaffectedReadback, "main")));
+            }
+            else
+                Assert.Equal(version, BinaryPrimitives.ReadInt32LittleEndian(wire.AsSpan(erasedGeneratorCall ? 8 : 4)));
             payload.Position = 0;
             var readback = BytecodeSerializer.Deserialize(payload);
             Assert.Equal(payload.Length, payload.Position);
+            if (id == "wire-v2-i32-r4") Assert.Equal(wire, Gc01Wire.Bytes(readback));
             Assert.Equal(expected, Show(new TypeSharp.VM.Interpreter.Interpreter().Execute(readback, "main")));
             Assert.NotEmpty(group);
         }

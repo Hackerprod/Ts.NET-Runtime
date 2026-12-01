@@ -50,8 +50,10 @@ public sealed class NativeStringBoxTests
             // This fixture emits a direct delete in a callback. The boxed receiver
             // still takes the legacy runtime path. Preserve the original envelope
             // assertion separately on genuine stock bytes of this exact source.
-            Assert.Equal(15, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
-            Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(8)));
+            Gc01Wire.AssertMarkers(bytes, 17, 15, 10, 7);
+            Gc01Wire.AssertPlus(compiled, 1, "good");
+            var stockHooks = Gc01Wire.ReadStock("hooks", File.ReadAllBytes(path), 15, 10, 7);
+            Assert.Equal(expected, Show(new Interpreter().Execute(stockHooks, "main")));
             var original = File.ReadAllBytes(Path.ChangeExtension(path, null) + "-legacy.tsc");
             Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(original.AsSpan(4)));
             using var stockCache = new MemoryStream(original);
@@ -62,10 +64,22 @@ public sealed class NativeStringBoxTests
             Assert.Equal(original, rewritten.ToArray());
             Assert.Equal(expected, Show(new Interpreter().Execute(stock, "main")));
         }
+        else if (name == "expando.ts")
+        {
+            Gc01Wire.AssertMarkers(bytes, 17, 10, 2);
+            Gc01Wire.AssertPlus(compiled, 2, "old", "next");
+            var stockExpando = Gc01Wire.ReadStock("expando", File.ReadAllBytes(path), 10, 2);
+            Assert.Equal(expected, Show(new Interpreter().Execute(stockExpando, "main")));
+        }
         else
             Assert.Equal(10, BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(4)));
         cache.Position = 0;
         var warmed = BytecodeSerializer.Deserialize(cache);
+        if (name is "hooks.ts" or "expando.ts")
+        {
+            Assert.Equal(cache.Length, cache.Position);
+            Assert.Equal(bytes, Gc01Wire.Bytes(warmed));
+        }
         Assert.Equal(expected, Show(new Interpreter().Execute(warmed, "main")));
     }
 

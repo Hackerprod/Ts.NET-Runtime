@@ -1,0 +1,140 @@
+using System.Buffers.Binary;
+using System.Reflection;
+using System.Text.Json;
+using TypeSharp.Hosting;
+using TypeSharp.Hosting.Compilation;
+using TypeSharp.Runtime.Generations;
+using TypeSharp.Runtime.Modules;
+using TypeSharp.VM.Bytecode;
+using TypeSharp.VM.Interpreter;
+using TypeSharp.VM.Memory;
+
+static BytecodeModule Compile(string source)
+{
+    var c = new TypeScriptCompilation(Path.GetDirectoryName(source)!);
+    c.AddSourceFile(source);
+    var result = c.Compile();
+    if (c.Diagnostics.HasErrors) throw new Exception(string.Join("\n", c.Diagnostics.All.Select(x => x.Message)));
+    return result.Values.Single().Bytecode;
+}
+static BytecodeModule Read(string file)
+{
+    using var stream = File.OpenRead(file);
+    var result = BytecodeSerializer.Deserialize(stream);
+    if (stream.Length != stream.Position) throw new Exception("incomplete frame");
+    return result;
+}
+static void Write(string file, BytecodeModule module)
+{
+    using var stream = new FileStream(file, FileMode.CreateNew);
+    BytecodeSerializer.Serialize(stream, module);
+}
+static BytecodeModule Unmarked(BytecodeModule oldLiteral) => new(oldLiteral.Name, oldLiteral.Functions.Select(fn =>
+    new BytecodeFunction(fn.Name, fn.Instructions, fn.ParameterCount, fn.LocalCount, fn.IsAsync,
+        fn.StringConstants.Select(s => s == BytecodeModule.StringObjectLiteralOperand ? "Object" : s).ToArray(),
+        fn.IntegerConstants, fn.DoubleConstants, fn.DecimalConstants)).ToArray());
+static BytecodeModule Link(string a, BytecodeModule left, string b, BytecodeModule right, string c, BytecodeModule length,
+    string d, BytecodeModule old)
+{
+    var generation = new RuntimeGeneration(1337, new Dictionary<string, TsModule>
+    {
+        ["left"] = new("left", a, left, 1337), ["right"] = new("right", b, right, 1337),
+        ["length"] = new("length", c, length, 1337), ["old"] = new("old", d, old, 1337),
+    });
+    var none = new HashSet<string>();
+    var linker = typeof(TypeSharpRuntime).GetMethod("CreateLinkedModule", BindingFlags.Static|BindingFlags.NonPublic)!;
+    return (BytecodeModule)linker.Invoke(null, [generation, none, none])!;
+}
+static string Show(TsValue? v) => v switch
+{
+    TsArrayValue a => "[" + string.Join(",", Enumerable.Range(0,a.Value.Count).Select(i=>Show(a.Value.Get(i)))) + "]",
+    TsStringValue s => JsonSerializer.Serialize(s.Value),
+    TsBoolValue b => b.Value ? "true" : "false",
+    TsObjectValue o => $"{o.Value.TypeName}/{o.Value.StringLiteralImage is null}",
+    null => "<null>",
+    _ => v.ToString()!,
+};
+static void Run(BytecodeModule module, string file, params string[] entries)
+{
+    var vm = new Interpreter();
+    using var ctx = vm.CreateContext();
+    foreach (string entry in entries)
+    {
+        var val = vm.Execute(module, entry, [], ctx);
+        Console.WriteLine($"result|{file}|{entry}|{Show(val)}|{val?.GetType().Name}");
+    }
+    foreach (var fn in module.Functions)
+    {
+        var instructions=fn.Instructions;
+        var ops=new List<string>();
+        for (int ip=0;ip<instructions.Length;ip+=OpcodeFormats.InstructionSize(instructions[ip]))
+            ops.Add($"{ip}:{Convert.ToHexString(instructions.AsSpan(ip,OpcodeFormats.InstructionSize(instructions[ip])))}");
+        Console.WriteLine($"op|{file}|{fn.Name}|{string.Join(',',ops)}");
+    }
+}
+static string[] Entries(string name) => name switch
+{
+    "left" => ["leftMain"],
+    "right" => ["rightMain"],
+    "linked" or "relinked-stock" or "mixed" => ["leftMain","rightMain","oldPrimitive","oldLength","oldPlain"],
+    "length" => ["oldLength"],
+    "old" => ["oldPlain","oldPrimitive"],
+    _ => ["main"]
+};
+var assembly=typeof(TypeSharpRuntime).Assembly;
+Console.WriteLine($"engine|{assembly.Location}|{assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion}");
+var mode = args[0];
+var sourceDir = Path.GetFullPath(args[1]);
+var outDir = Path.GetFullPath(args[2]);
+string S(string n) => Path.Combine(sourceDir,n+".ts");
+string O(string n) => Path.Combine(outDir,n+".tsc");
+string[] hosted=["hooks","expando","wire-v2-i32-r4","ownkeys-unaffected","explicit-return"];
+string[] sources=["left","right","length","old"];
+if (mode=="produce")
+{
+    foreach (string f in hosted)
+    {
+        await using var runtime=await new TypeSharpRuntimeBuilder().AddSourceFile(S(f)).BuildAsync();
+        var module=runtime.ActiveGeneration!.Modules[f].Bytecode;
+        var val=runtime.Invoke("main");
+        Console.WriteLine($"hosting|{f}|{Show(val)}|{val?.GetType().Name}");
+        Write(O(f),module);
+        Run(Read(O(f)),f,Entries(f));
+    }
+    foreach (string f in sources)
+    {
+        var module=Compile(S(f));
+        if (f=="old") module=Unmarked(module); // original incumbent's separate v2 witness
+        Write(O(f),module);
+        Run(Read(O(f)),f,Entries(f));
+    }
+    var linked=Link(S("left"), Read(O("left")), S("right"), Read(O("right")),
+        S("length"), Read(O("length")), S("old"), Read(O("old")));
+    Write(O("linked"),linked);
+    Run(linked,"linked",Entries("linked"));
+    Run(Read(O("linked")),"linked",Entries("linked"));
+}
+else if (mode=="consume")
+{
+    foreach (var file in Directory.GetFiles(outDir,"*.tsc").Order())
+    {
+        string f=Path.GetFileNameWithoutExtension(file);
+        Run(Read(file),f,Entries(f));
+    }
+}
+else if (mode=="links")
+{
+    string oldDir=Path.GetFullPath(args[3]);
+    BytecodeModule Old(string n)=>Read(Path.Combine(oldDir,n+".tsc"));
+    var len=Old("length"); var old=Old("old");
+    foreach (string f in new[]{"mixed","relinked-stock"})
+    {
+        var a=f=="mixed"?Read(O("left")):Old("left");
+        var image=Link(S("left"),a,S("right"),Old("right"),S("length"),len,S("old"),old);
+        Write(O(f),image);
+        Run(image,f,Entries(f));
+        Run(Read(O(f)),f,Entries(f));
+    }
+}
+else if (mode=="one") Run(Read(args[3]),Path.GetFileNameWithoutExtension(args[3]),Entries(Path.GetFileNameWithoutExtension(args[3])));
+else throw new Exception("unknown mode");

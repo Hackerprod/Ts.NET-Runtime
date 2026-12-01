@@ -528,7 +528,7 @@ public static class BytecodeCompiler
         Opcode.CmpEq_Decimal or Opcode.CmpNe_Decimal or Opcode.CmpLt_Decimal or Opcode.CmpLe_Decimal or Opcode.CmpGt_Decimal or Opcode.CmpGe_Decimal or
         Opcode.CmpEq_Any or Opcode.CmpNe_Any or Opcode.CmpStrictEq_Any or Opcode.CmpStrictNe_Any or
         Opcode.And_Bool or Opcode.Or_Bool or
-        Opcode.ConcatString => -1,
+        Opcode.ConcatString or OrdinaryPlusIR.Add => -1,
 
         // Store operations
         Opcode.StoreLocal or Opcode.StoreGlobal => -1, // pop value
@@ -718,6 +718,10 @@ public static class BytecodeCompiler
             case Opcode.Neg_I32: writer.Write(Opcodes.NegI32); break;
 
             // ── I64 arithmetic ──
+            case OrdinaryPlusIR.Add:
+                writer.Write(Opcodes.AddOrdinaryPlus);
+                writer.Write(checked((byte)instr.Operand0));
+                break;
             case Opcode.Add_I64: writer.Write(Opcodes.AddI64); break;
             case Opcode.Sub_I64: writer.Write(Opcodes.SubI64); break;
             case Opcode.Mul_I64: writer.Write(Opcodes.MulI64); break;

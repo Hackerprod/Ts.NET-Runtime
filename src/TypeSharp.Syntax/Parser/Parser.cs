@@ -1754,7 +1754,11 @@ public sealed class Parser
         {
             var op = Advance();
             var right = ParseMultiplicative();
-            left = new BinaryExpressionSyntax(left, op, right, new SourceRange(left.Range.Start, right.Range.End));
+            left = new BinaryExpressionSyntax(left, op, right, new SourceRange(left.Range.Start, right.Range.End))
+            {
+                // Untagged template concatenation manufactures Plus nodes elsewhere.
+                IsOrdinarySourcePlus = op.Kind == TokenKind.Plus
+            };
         }
         return left;
     }
