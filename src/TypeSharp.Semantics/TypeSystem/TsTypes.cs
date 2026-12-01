@@ -11,6 +11,16 @@ internal sealed class TsStringBoxType : TsType
     public override bool IsReferenceType => true;
 }
 
+// Semantic-only identity; values use the ordinary object literal and access nodes.
+internal sealed class TsStringNumberRecordType : TsType
+{
+    internal static readonly TsStringNumberRecordType Instance = new();
+    private TsStringNumberRecordType() { }
+    public override string Name => "Record<string, number>";
+    public override bool IsValueType => false;
+    public override bool IsReferenceType => true;
+}
+
 public abstract class TsType : IEquatable<TsType>
 {
     public abstract string Name { get; }
