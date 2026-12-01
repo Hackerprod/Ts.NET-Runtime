@@ -1,3 +1,4 @@
+using TextEncoderOperand = TypeSharp.IR.TextEncoderOperand;
 using OrdinaryPlusFallback = TypeSharp.IR.OrdinaryPlusFallback;
 using DateMemberOperand = TypeSharp.IR.DateMemberOperand;
 using System.Collections.Concurrent;
@@ -31,6 +32,7 @@ public sealed class ExecutionContext : IDisposable
     internal bool CanSelectObjectKeys(BytecodeModule module) =>
         !_disposed && ReferenceEquals(module, ObjectKeysImage);
     internal object TypedDotContextIdentity { get; } = new();
+    internal object TextEncoderIdentity => TypedDotContextIdentity;
     // Synchronous, nested native String operations in this execution own
     // separate deltas in this one in-flight scratch ledger.
     internal long PendingNativeStringBytes { get; set; }
@@ -1724,7 +1726,12 @@ public sealed partial class Interpreter
                     // bare BigInt calls may also name a managed declaration.
                     bool managedBigInt = calleeName == "BigInt" && module.FunctionIndex.ContainsKey(calleeName);
 
-                    if (calleeName == BytecodeModule.NativeBigIntCallOperand)
+                    if (calleeName == TextEncoderOperand.Encode)
+                    {
+                        var argument = argCount == 2 ? frame.Pop() : null;
+                        frame.Push(NativeTextEncoder.Encode(this, ctx, frame.Pop(), argument));
+                    }
+                    else if (calleeName == BytecodeModule.NativeBigIntCallOperand)
                     {
                         var values = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--) values[i] = frame.Pop();
@@ -2251,6 +2258,12 @@ public sealed partial class Interpreter
                     var typeName = strings[typeIdx];
                     bool ordinaryLiteral = typeName == BytecodeModule.StringObjectLiteralOperand;
                     if (ordinaryLiteral) typeName = "Object"; // retain the stock type/constructor path
+
+                    if (typeName == TextEncoderOperand.Construct)
+                    {
+                        frame.Push(NativeTextEncoder.Construct(this, ctx));
+                        break;
+                    }
 
                     if (typeName == "Uint8Array")
                     {

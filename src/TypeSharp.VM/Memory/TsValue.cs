@@ -1250,6 +1250,8 @@ public sealed class TsHeap
     }
 
     // Charge the retained metadata when a runtime value gets a String seal.
+    internal void AccountTextEncoderBytes(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
+
     internal void AccountBigIntBytes(long bytes) => Interlocked.Add(ref _logicalBytes, bytes);
 
     internal void AccountStringMetadata(int bytes) => Interlocked.Add(ref _logicalBytes, bytes);

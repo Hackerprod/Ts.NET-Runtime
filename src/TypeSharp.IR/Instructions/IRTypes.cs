@@ -4,6 +4,12 @@ using TypeSharp.Semantics.TypeSystem;
 
 namespace TypeSharp.IR;
 
+internal static class TextEncoderOperand
+{
+    internal const string Construct = "<text-encoder>::construct";
+    internal const string Encode = "<text-encoder>::encode";
+}
+
 internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
 
 // Internal value operand, outside the script identifier grammar. Not a

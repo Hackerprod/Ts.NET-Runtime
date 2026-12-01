@@ -279,6 +279,8 @@ public sealed class Binder
             [RequiredNumber("target"), RequiredNumber("start"), OptionalPosition("end")]);
         uint8ArrayGlobal.Methods["with"] = new TsMethod("with", uint8ArrayGlobal,
             [RequiredNumber("index"), RequiredNumber("value")]);
+        _nativeTextEncode = new MethodSymbol("encode", uint8ArrayGlobal, default);
+        _nativeTextEncode.Parameters.Add(new ParameterSymbol("input", TsType.String, default) { HasDefault = true });
         _classTypes["Uint8Array"] = uint8ArrayGlobal;
         _symbolTable.Define(new ClassSymbol("Uint8Array", uint8ArrayGlobal, default));
 
@@ -469,6 +471,8 @@ public sealed class Binder
         _mathClasses.Clear();
         _taggedReferences.Clear();
         _taggedLocals.Clear();
+        _nativeEncoderLocals.Clear();
+        _pendingLexicalTextEncoder = sourceFile.Members.Any(DeclaresTextEncoderValue);
         _objectNamespaceAliases.Clear();
         _objectAliasesWithNamedExports = FindNamedValueExportDeclarations(sourceFile);
         _currentSourceFileName = sourceFile.FileName;
@@ -2177,6 +2181,8 @@ public sealed class Binder
     {
         _symbolTable.PushScope();
         var originalNarrowedTypes = new Dictionary<Symbol, TsType>();
+        bool outerLexicalTextEncoder = _pendingLexicalTextEncoder;
+        _pendingLexicalTextEncoder |= block.Statements.Any(DeclaresTextEncoderValue);
 
         try
         {
@@ -2208,6 +2214,7 @@ public sealed class Binder
         {
             foreach (var (symbol, type) in originalNarrowedTypes)
                 symbol.Type = type;
+            _pendingLexicalTextEncoder = outerLexicalTextEncoder;
             _symbolTable.PopScope();
         }
     }
@@ -2395,6 +2402,10 @@ public sealed class Binder
         else if (initializer is BoundVariableExpression { Symbol: LocalSymbol { ClassValue: { } classValue } } &&
             !ReferenceEquals(classValue, _builtinObjectNamespace))
             symbol.ClassValue = classValue;
+        if (_functionDepth > 0 && !varDecl.IsExported && varDecl.TypeAnnotation == null &&
+            varDecl.Initializer is NewExpressionSyntax && initializer is BoundNewExpression { IsNativeTextEncoder: true })
+            _nativeEncoderLocals.Add(symbol);
+
         if (symbol.IsConst && initializer != null &&
             (IsCompileTimeConstant(initializer) || IsModuleConstantExpression(initializer)))
             symbol.ConstantInitializer = initializer;
@@ -3897,6 +3908,12 @@ public sealed class Binder
             return;
         }
 
+        if (operand is BoundVariableExpression { Symbol: LocalSymbol nativeLocal } && _nativeEncoderLocals.Contains(nativeLocal))
+        {
+            _diagnostics.Error("Cannot increment or decrement an inferred native TextEncoder local", unary.OperatorToken.Location);
+            return;
+        }
+
         if (operand is BoundVariableExpression { Symbol: LocalSymbol or ParameterSymbol })
             return;
 
@@ -3951,6 +3968,39 @@ public sealed class Binder
             unary.OperatorToken.Location);
     }
 
+    // No source annotation or managed declaration can name this inference identity.
+    private sealed class NativeTextEncoderType : TsType
+    {
+        public override string Name => "TextEncoder";
+        public override bool IsValueType => false;
+        public override bool IsReferenceType => true;
+        public override bool Equals(TsType? other) => ReferenceEquals(this, other);
+        public override int GetHashCode() => System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(this);
+    }
+
+    // The ordinary binder visits variable declarations in source order.
+    // A lexical declaration in a surrounding scope must still suppress the
+    // fallback before its initializer/slot has been entered in SymbolTable.
+    private bool _pendingLexicalTextEncoder;
+    private static bool DeclaresTextEncoderValue(SyntaxNode statement) => statement switch
+    {
+        VariableDeclarationSyntax { Name: "TextEncoder" } => true,
+        VariableDeclarationListSyntax list => list.Declarations.Any(d => d.Name == "TextEncoder"),
+        DestructuringVariableDeclarationSyntax destructuring => destructuring.Elements.Any(e => e.Name == "TextEncoder"),
+        _ => false
+    };
+
+    private readonly NativeTextEncoderType _nativeTextEncoder = new();
+    private MethodSymbol _nativeTextEncode = null!;
+    private readonly HashSet<LocalSymbol> _nativeEncoderLocals = new(ReferenceEqualityComparer.Instance);
+
+    private bool IsDirectTextEncoderReceiver(BoundNode receiver) => receiver switch
+    {
+        BoundNewExpression { IsNativeTextEncoder: true } => true,
+        BoundVariableExpression { Symbol: LocalSymbol local } => _nativeEncoderLocals.Contains(local),
+        _ => false
+    };
+
     private BoundNode BindCall(CallExpressionSyntax call)
     {
         bool tagged = call is TaggedTemplateSyntax;
@@ -3961,9 +4011,22 @@ public sealed class Binder
                     && call.TypeArguments.Count == 0
                     && member.MemberName is ("parseInt" or "parseFloat" or "isFinite" or "isNaN" or "isSafeInteger" or "isInteger")
                     && call.Arguments.All(arg => arg is not SpreadExpressionSyntax),
-                constantUse: NumberConstantUse.Call, taggedReceiver: tagged)
+                constantUse: NumberConstantUse.Call, taggedReceiver: tagged,
+                allowTextEncoderCall: !tagged && !call.IsNullConditional && !member.IsNullConditional &&
+                    call.TypeArguments.Count == 0 && call.Arguments.All(arg => arg is not SpreadExpressionSyntax))
             : BindExpression(call.Callee);
         MarkIndexReferenceRoot(callee);
+
+        if (callee is BoundMemberAccessExpression nativeMember && ReferenceEquals(nativeMember.Member, _nativeTextEncode))
+        {
+            var args = BindCallArguments(call.Arguments, null);
+            ValidateCallArguments(args, _nativeTextEncode.Parameters.Select(ToCallParameter).ToList(), call.Range.Start);
+            if (args.Any(arg => !TsType.String.Equals(arg.Type) &&
+                    arg.Type is not TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } }))
+                _diagnostics.Error("TextEncoder.encode accepts zero arguments or one primitive string", call.Range.Start);
+            return new BoundCallExpression(callee, args, _nativeTextEncode.Type) { IsNativeTextEncode = true };
+        }
+
 
         TsType returnType = tagged && callee.Type is TsAnyType ? TsType.Any : TsType.Void;
         List<CallParameter>? expectedParams = null;
@@ -4458,9 +4521,20 @@ public sealed class Binder
         TsType.String);
 
     private BoundNode BindMemberAccess(MemberAccessExpressionSyntax member, bool allowBuiltinNumberStaticCall = false,
-        NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false)
+        NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false,
+        bool allowTextEncoderCall = false)
     {
         var obj = BindExpression(member.Object);
+        if (ReferenceEquals(obj.Type, _nativeTextEncoder))
+        {
+            if (allowTextEncoderCall && member.MemberName == "encode" &&
+                member.Object is NewExpressionSyntax or IdentifierExpressionSyntax && IsDirectTextEncoderReceiver(obj))
+                return new BoundMemberAccessExpression(obj, _nativeTextEncode, false,
+                    FunctionTypeOf(_nativeTextEncode.Parameters, _nativeTextEncode.Type));
+
+            _diagnostics.Error("Native TextEncoder supports only a direct encode call", member.Range.Start);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
         if (!member.IsNullConditional && constantUse != NumberConstantUse.Write &&
             member.MemberName == "keys" && member.Object is IdentifierExpressionSyntax &&
             obj is BoundVariableExpression objectNamespace && IsProvenObjectNamespace(objectNamespace.Symbol))
@@ -5006,7 +5080,10 @@ public sealed class Binder
 
         var targetType = target.Type;
         var valueType = value.Type;
-        if (!TsType.IsCompatibleWith(valueType, targetType))
+        if ((target is BoundVariableExpression { Symbol: LocalSymbol nativeLocal } &&
+                _nativeEncoderLocals.Contains(nativeLocal) &&
+                (compoundOp != null || !IsDirectTextEncoderReceiver(value))) ||
+            !TsType.IsCompatibleWith(valueType, targetType))
         {
             _diagnostics.Error(
                 $"Cannot assign '{valueType}' to variable of type '{targetType}'",
@@ -5258,6 +5335,8 @@ public sealed class Binder
         MarkIndexReferenceRoot(bound);
         if (bound is not (BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression))
             _diagnostics.Error("Invalid destructuring assignment target", target.Range.Start);
+        if (bound is BoundVariableExpression { Symbol: LocalSymbol local } && _nativeEncoderLocals.Contains(local))
+            _diagnostics.Error("Cannot destructure into an inferred native TextEncoder local", target.Range.Start);
         return bound;
     }
 
@@ -5281,6 +5360,10 @@ public sealed class Binder
 
     private static TsType InferConditionalResultType(TsType whenTrue, TsType whenFalse)
     {
+        if ((whenTrue is NativeTextEncoderType || whenFalse is NativeTextEncoderType) &&
+            !ReferenceEquals(whenTrue, whenFalse))
+            return TsType.Any;
+
         if (whenTrue is TsAnyType || whenFalse is TsAnyType)
             return TsType.Any;
 
@@ -5303,6 +5386,18 @@ public sealed class Binder
 
     private BoundNode BindNew(NewExpressionSyntax newExpr)
     {
+        if (newExpr.Type is NamedTypeSyntax { Name: "TextEncoder", TypeArguments.Count: 0 } &&
+            _symbolTable.Lookup("TextEncoder") == null && !_pendingLexicalTextEncoder &&
+            !_classTypes.ContainsKey("TextEncoder") && !_interfaceTypes.ContainsKey("TextEncoder") &&
+            !_typeAliases.ContainsKey("TextEncoder") && !_typeAliasDeclarations.ContainsKey("TextEncoder") &&
+            LookupTypeParameter("TextEncoder") == null)
+        {
+            var nativeArgs = newExpr.Arguments.Select(BindExpression).ToList();
+            if (nativeArgs.Count != 0)
+                _diagnostics.Error("TextEncoder construction requires zero arguments", newExpr.Range.Start);
+            return new BoundNewExpression(_nativeTextEncoder, nativeArgs) { IsNativeTextEncoder = true };
+        }
+
         bool intrinsicArray = false, ordinaryClassBranch = false;
         bool nativeString = newExpr.Type is NamedTypeSyntax { Name: "String", TypeArguments.Count: 0 } &&
             _builtinStringConversion != null && ReferenceEquals(_symbolTable.Lookup("String"), _builtinStringConversion);
@@ -6012,6 +6107,8 @@ public sealed class Binder
     private BoundIndexExpression BindIndexExpression(IndexExpressionSyntax indexExpr)
     {
         var obj = BindExpression(indexExpr.Object);
+        if (ReferenceEquals(obj.Type, _nativeTextEncoder))
+            _diagnostics.Error("Native TextEncoder does not support computed member access", indexExpr.Range.Start);
         var index = BindExpression(indexExpr.Index);
         var indexType = WidenLiteralType(index.Type);
         var objType = EffectiveIndexReceiver(obj.Type, indexExpr.IsNullConditional);

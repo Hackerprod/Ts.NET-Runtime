@@ -166,6 +166,7 @@ public sealed class BoundCallExpression : BoundNode
     internal BoundTaggedReference? TaggedReference { get; set; }
     internal bool IsDirectIdentifierCall { get; init; }
     internal bool IsDirectNativeString { get; init; }
+    internal bool IsNativeTextEncode { get; init; }
     internal bool IsTagged { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
     public bool PacksArrayFromSpread { get; internal init; }
@@ -437,6 +438,7 @@ public sealed class BoundConditionalExpression : BoundNode
 public sealed class BoundNewExpression : BoundNode
 {
     internal bool IsNativeStringBox { get; init; }
+    internal bool IsNativeTextEncoder { get; init; }
     internal bool IsProvenBuiltinDate { get; init; }
     internal ClassSymbol? MathDeclaredAllocation { get; init; }
     internal ClassSymbol? TaggedDeclaredAllocation { get; init; }

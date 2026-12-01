@@ -2556,6 +2556,14 @@ public sealed partial class IRGenerator
 
     private void GenerateCall(BoundCallExpression call)
     {
+        if (call.IsNativeTextEncode)
+        {
+            GenerateExpression(((BoundMemberAccessExpression)call.Callee).Object);
+            foreach (var argument in call.Arguments) GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, call.Arguments.Count + 1, TextEncoderOperand.Encode));
+            return;
+        }
+
         if (call.IsTagged)
         {
             GenerateTaggedCall(call);
@@ -3742,6 +3750,12 @@ public sealed partial class IRGenerator
 
     private void GenerateNew(BoundNewExpression newExpr)
     {
+        if (newExpr.IsNativeTextEncoder)
+        {
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, TextEncoderOperand.Construct));
+            return;
+        }
+
         if (newExpr.IsNativeStringBox)
         {
             _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, StringValueOperand.Acquire));

@@ -252,6 +252,9 @@ public static partial class BytecodeVerifier
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
                 IsOwnDeleteOpcode(opcode) || opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus;
             ValidateOperands(function, opcode, code, ip, branches);
+            if (opcode is Opcodes.Call or Opcodes.NewObject)
+                needsScopedStackCheck |= function.StringConstants[ReadInt32(code, ip)] is
+                    TextEncoderOperand.Construct or TextEncoderOperand.Encode;
             if (collectObjectKeys && !objectKeys && opcode is (Opcodes.Call or Opcodes.LoadFunc))
                 objectKeys = function.StringConstants[ReadInt32(code, ip)] == Interpreter.NativeObjectKeys.Name;
             ip += format.OperandBytes;
@@ -398,7 +401,8 @@ public static partial class BytecodeVerifier
                 if ((uint)selector >= (uint)function.StringConstants.Length ||
                     !function.StringConstants[selector].Contains("::", StringComparison.Ordinal) ||
                     function.StringConstants[selector].EndsWith("::.ctor", StringComparison.Ordinal) ||
-                    IsPrivateDateOperand(function.StringConstants[selector]))
+                    IsPrivateDateOperand(function.StringConstants[selector]) ||
+                    function.StringConstants[selector] is (TextEncoderOperand.Construct or TextEncoderOperand.Encode))
                     Fail(function, "invalid declared template method target");
                 if (opcode == Opcodes.CallTemplateMethod &&
                     ReadInt32(code, offset + 4) is < 2 or > (TemplateDescriptor.MaxSlots + 1))
@@ -472,6 +476,17 @@ public static partial class BytecodeVerifier
                     Fail(function, "ordinary object literal operand requires zero-arity NEW_OBJECT");
                 if (opcode is Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject && ReadInt32(code, offset + 4) < 0)
                     Fail(function, "negative argument count");
+                if (opcode is Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or
+                    Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure)
+                {
+                    var operand = function.StringConstants[first];
+                    if (operand == TextEncoderOperand.Construct &&
+                        (opcode != Opcodes.NewObject || ReadInt32(code, offset + 4) != 0))
+                        Fail(function, "native TextEncoder allocation requires zero-arity NEW_OBJECT");
+                    if (operand == TextEncoderOperand.Encode &&
+                        (opcode != Opcodes.Call || ReadInt32(code, offset + 4) is not (1 or 2)))
+                        Fail(function, "native TextEncoder encode requires receiver-bearing CALL");
+                }
                 break;
             }
             case Opcodes.LoadConstDecimal:

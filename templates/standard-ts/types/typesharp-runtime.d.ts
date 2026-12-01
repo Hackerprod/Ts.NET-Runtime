@@ -288,3 +288,10 @@ declare module "@runtime/host" {
         options?: HostCallOptions
     ): TResult;
 }
+
+// Ordinary construction and direct primitive-string UTF-8 encoding only.
+interface TextEncoder {
+    encode(): Uint8Array;
+    encode(input: string): Uint8Array;
+}
+declare const TextEncoder: { new (): TextEncoder };
