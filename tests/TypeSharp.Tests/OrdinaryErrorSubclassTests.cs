@@ -304,7 +304,7 @@ public sealed class OrdinaryErrorSubclassTests
     }
 
     private static string Key(string moduleId) =>
-        Prefix + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(moduleId))) + "/00000000";
+        Prefix + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(moduleId))).ToLowerInvariant() + "/00000000";
 
     private static void CheckAllocation(BytecodeModule image, string function, string expected)
     {

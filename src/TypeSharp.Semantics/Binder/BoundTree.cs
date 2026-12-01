@@ -30,7 +30,7 @@ internal sealed class OrdinaryErrorConstruction(string key, BoundClassDeclaratio
             var encoding = new System.Text.UTF8Encoding(false, true);
             if (encoding.GetByteCount(moduleId) > 4096)
                 return null;
-            return Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(encoding.GetBytes(moduleId)));
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(encoding.GetBytes(moduleId))).ToLowerInvariant();
         }
         catch (System.Text.EncoderFallbackException)
         {
