@@ -8,6 +8,8 @@ The purpose of the project is to let application developers write familiar
 TypeScript-style code for embedded workflows without requiring a JavaScript
 engine, a production Node.js process, or a project-specific scripting language.
 
+See the [GC compatibility roadmap](ROADMAP.md) for the current implementation priorities.
+
 ## Design Goals
 
 - Keep the production runtime fully hosted by .NET.

@@ -1,0 +1,37 @@
+# Roadmap de compatibilidad de Ts.NET Runtime
+
+Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator (GC), un punto por ciclo. El estado del motor publicado y el de la integración del GC se verifican por separado. Este documento no promete compatibilidad completa con JavaScript o TypeScript.
+
+## Orden de trabajo
+
+| Orden | ID | Pendiente | Prueba de cierre |
+| --- | --- | --- | --- |
+| 1 | GC-01 | `+` con operandos `any` | Dos cadenas se concatenan, número + cadena concatena en ambos órdenes y dos números se suman. Verificar orden de evaluación y conservar los casos correctamente tipados. |
+| 2 | GC-02 | `String.replace` y `String.split` con regex | Reproducir el fallo silencioso, comprobar `replace(/x/g, "Y")` y `split(/[,;]/)` contra Node y preservar las variantes con cadenas. |
+| 3 | GC-03 | Excepciones .NET de funciones del host | Probar una función realmente registrada que lanza en .NET. Definir la frontera capturable en el script sin ocultar cancelaciones, cuotas ni detalles internos del host. Mantener captura de excepciones del propio script. |
+| 4 | GC-04 | `===` con números del host: diagnóstico pendiente | Obtener el export, valor y representación exactos de un caso real. Ya pasa `decimal(1.25m) === 1.25` en ambas versiones probadas; no marcarlo como corregido ni cambiar igualdad sin un caso rojo. Si queda bloqueado por evidencia, continuar con el siguiente punto y dejarlo abierto. |
+| 5 | GC-05 | Arrays de tuplas inicializados con pares | `const x: [string, string][] = [["a", "b"], ["c", "d"]]` compila y permite indexar los pares. Los tipos de tupla con un array vacío ya se reconocen. |
+| 6 | GC-06 | Parámetros opcionales en flechas | `(x?: number) => x ?? 5` admite llamadas con y sin argumento y conserva las reglas de tipos de las flechas. |
+| 7 | GC-07 | `JSON.parse` | Parsear objetos, arrays y valores simples; distinguir JSON inválido y preservar `JSON.stringify`. |
+| 8 | GC-08 | `Object.keys` | Enumerar las claves propias enumerables de los casos admitidos, con orden comprobado contra Node; no confundir con propiedades heredadas. |
+| 9 | GC-09 | `TextEncoder.encode` | Producir `Uint8Array` con los bytes UTF-8 esperados para casos ASCII y no ASCII. |
+| 10 | GC-10 | Superficie de expresión regular | Añadir y verificar `RegExp.exec` con coincidencia, grupos y ausencia de coincidencia; preservar `.test`. Documentar los métodos que sigan fuera. |
+| 11 | GC-11 | Métodos de `Date` aún faltantes | Inventariar primero la superficie que usa el GC; verificar el grupo de métodos que falta, empezando por `setDate`. Conservar los métodos ya probados, como `getFullYear`, `getDate`, `Date.UTC` y `setUTCDate`. |
+| 12 | GC-12 | Acceso a miembros de `enum` | Un enum numérico básico compila y devuelve el valor de un miembro con inicialización implícita; documentar el alcance de otros enums. |
+| 13 | GC-13 | `Record<K, V>` | Una asignación válida a `Record<string, number>` compila y permite leer sus valores; tipos de valor incompatibles siguen rechazados. |
+| 14 | GC-14 | `instanceof` | Una instancia de clase devuelve el resultado correcto contra su clase y una clase distinta. |
+| 15 | GC-15 | `class extends Error` | Construir un error derivado con `super("mensaje")`, comprobar el mensaje y que se puede lanzar y capturar. |
+| 16 | GC-16 | API global de `Promise` | `Promise.resolve()` funciona con `await`. Una flecha `async` con tipo `Promise<number>` ya compila y entrega el resultado mediante `InvokeAsync`; no es el mismo pendiente. |
+
+## Integración y estado comprobado
+
+- La comparación inicial usó [R27 del motor](https://github.com/Hackerprod/Ts.NET-Runtime/commit/ab02046382a419b6ffdf1ee31cb83102e86dede2) y la revisión `0975bff` fijada por el GC. `i++` sobre un `let` de módulo, inicializadores de campos de clase e `indexOf` con índice inicial ya pasan en el motor publicado y seguían fallando en esa revisión fijada del GC.
+- La integración tiene su propia puerta de salida: comprobar la revisión realmente cargada por el GC, probar el validador y confirmar cada caso antes de retirar sus rodeos. Publicar aquí no modifica el repositorio ni la versión del GC.
+- Las cuotas son del anfitrión y se expresan en instrucciones de VM, no iteraciones. En la configuración del GC revisada eran 100 millones de instrucciones y la profundidad por defecto de la VM era 256. Es una nota de configuración, no un fallo que cerrar con un cambio al motor.
+
+## Cierre de ciclos
+
+Un explorador identifica y reproduce el punto del ciclo. A prepara el plan, B lo valida, C implementa y D y D′ verifican de forma independiente el candidato exacto. Para un fallo reproducible se guarda un caso rojo en la base y se ejecuta el mismo caso verde tras la corrección, con controles sanos y la batería existente. El orquestador integra solo tras ambos PASS, verifica `main` y anota aquí el identificador y enlace del commit. Una limitación previa o un caso sin reproducir no se presenta como corregido.
+
+| Punto cerrado | Ciclo | Commit verificado |
+| --- | --- | --- |
