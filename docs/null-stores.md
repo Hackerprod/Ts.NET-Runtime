@@ -25,7 +25,8 @@ Casos que ahora lanzan: `const n: Record<string, Record<string, number>> = {}; n
 - Lecturas de miembros de `null`/`undefined` (`n.x`, `n["x"]` sobre `undefined`, `n.a.b`): siguen dando `null` (etapa 3, con opción).
 - `delete` sobre un receptor nulo y llamadas `o.f()` sobre `null`/`undefined` (`Function 'f' not found for receiver ...`): etapa 2.
 - Desestructurar una fuente `null`/`undefined`: etapa 3.
-- Cadenas opcionales (`n?.a`), `??`, `??=`, `== null`: no pasan por el almacén y no cambian. Para escribir en una fila ausente se inicializa antes: `n["q"] ??= {}; n["q"]["w"] = 1`.
+- Cadenas opcionales (`n?.a`), `??` y `== null` no escriben y no cambian. Las asignaciones lógicas (`??=`, `||=`, `&&=`) sí escriben: sobre un receptor nulo (`undefinedValue.x ??= v`) lanzan igual que `=`; `n[k] ??= {}` funciona porque `n` es un objeto válido. Para escribir en una fila ausente se inicializa antes: `n["q"] ??= {}; n["q"]["w"] = 1`.
+- Destinos de asignación por desestructuración (`[o.x] = [1]`) y un método separado de su objeto (`const f = c.set; f()` con `this.x = 1`, `this` indefinido) lanzan, como JavaScript en modo estricto. Los campos estáticos nulos (`C.s.x = 1`) lanzan; los almacenes válidos (arreglo más allá de su longitud, `Uint8Array`, `Map`) no cambian.
 - Escrituras sobre objetos, arreglos, mapas, JSON analizado y demás receptores válidos, y el viaje de ida y vuelta de `JSON.parse`/`JSON.stringify`.
 - Los receptores no nulos y no objeto (números, cadenas, booleanos) conservan su no-op silencioso actual.
 

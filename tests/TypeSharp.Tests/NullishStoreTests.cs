@@ -95,4 +95,66 @@ public sealed class NullishStoreTests
             o.a.b = 2; o["c"][1] = 3;
             return JSON.stringify(JSON.parse(JSON.stringify(o)));
             """));
+
+    [Fact]
+    public async Task LogicalAssignmentsOnANullishReceiverThrow()
+    {
+        foreach (var op in new[] { "??=", "||=", "&&=" })
+        {
+            var recv = op == "&&=" ? "undefined" : "null";
+            Assert.Equal("TypeError", await Text("const o: any = " + recv + "; try { o.x " + op + " 1; return \"no\"; } catch (e: any) { return e.name; }"));
+        }
+    }
+
+    [Fact]
+    public async Task LogicalAssignmentOnAValidReceiverStillWorks() =>
+        Assert.Equal("1", await Text("""
+            const n: Record<string, Record<string, number>> = {};
+            n["q"] ??= {};
+            n["q"]["w"] ??= 1;
+            return "" + n["q"]["w"];
+            """));
+
+    [Fact]
+    public async Task DestructuringAssignTargetsOnNullishReceiversThrow()
+    {
+        Assert.Equal("TypeError", await Text("""
+            const o: any = undefined;
+            try { [o.x] = [1]; return "no"; } catch (e: any) { return e.name; }
+            """));
+        Assert.Equal("TypeError", await Text("""
+            const o: any = undefined;
+            try { ({ a: o.x } = { a: 1 }); return "no"; } catch (e: any) { return e.name; }
+            """));
+    }
+
+    // A method detached from its object runs with an undefined `this`; as in JS strict mode the store throws.
+    [Fact]
+    public async Task DetachedMethodThisStoreThrows() =>
+        Assert.Equal("TypeError", await Text("""
+            class C { x = 0; set(): void { this.x = 1; } }
+            const c = new C();
+            const f = c.set;
+            try { f(); return "no"; } catch (e: any) { return e.name; }
+            """));
+
+    [Fact]
+    public async Task StaticFieldReceiversAreCheckedAndPlainStaticStoresWork() =>
+        Assert.Equal("TypeError:5", await Text("""
+            class C { static s: any = null; static n: number = 1; }
+            C.n += 4;
+            try { C.s.x = 1; return "no"; } catch (e: any) { return e.name + ":" + C.n; }
+            """));
+
+    [Fact]
+    public async Task ValidStoresAreUnaffected() =>
+        Assert.Equal("6:3:2:7", await Text("""
+            const a: number[] = [1];
+            a[5] = 3;
+            const u = new Uint8Array(2);
+            u[1]++; u[1]++; u[7] = 9;
+            const m: any = new Map<string, number>();
+            m["k"] = 7;
+            return a.length + ":" + a[5] + ":" + u[1] + ":" + m["k"];
+            """));
 }
