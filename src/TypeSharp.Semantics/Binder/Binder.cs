@@ -7555,8 +7555,10 @@ public sealed partial class Binder
                     continue;
                 }
 
-                properties.Add(new BoundObjectPropertyNode(prop.Key, value, value.Type));
-                structuralType.Fields[prop.Key] = new TsField(prop.Key, value.Type)
+                // RT-60: a mutable property widens a fresh literal (`{ n: 0 }.n` is `number`); `as const` keeps it.
+                var fieldType = constContext ? value.Type : WidenFreshPropertyType(value);
+                properties.Add(new BoundObjectPropertyNode(prop.Key, value, fieldType));
+                structuralType.Fields[prop.Key] = new TsField(prop.Key, fieldType)
                 {
                     IsReadonly = constContext
                 };
@@ -8689,6 +8691,18 @@ public sealed partial class Binder
             1 => members[0],
             _ => new TsUnionType(members)
         };
+    }
+
+    // RT-60: widening of a fresh literal stored in a mutable slot (object-literal property). Literal types read
+    // through a variable, member, index or call keep their type (RT-53 fresh-literal rule). An integer literal
+    // widens to int32 (its literal base), not number, so { requestId: 4006 } still fits an int32 field.
+    private static TsType WidenFreshPropertyType(BoundNode value)
+    {
+        if (!HasLiteralMember(value.Type))
+            return value.Type;
+        if (value is BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression or BoundCallExpression)
+            return value.Type;
+        return WidenLiteralType(value.Type);
     }
 
     private static TsType WidenLiteralType(TsType type)
