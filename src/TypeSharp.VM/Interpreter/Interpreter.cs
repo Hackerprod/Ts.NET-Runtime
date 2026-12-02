@@ -822,7 +822,7 @@ public sealed partial class Interpreter
                     // RT-61: a string, Set, Map or typed-array source is iterated like `[...source]`; a
                     // non-iterable (5, {}, true) throws a script TypeError.
                     if (source is not TsArrayValue arrayValue)
-                        arrayValue = new TsArrayValue(MaterializeIterableValues(source));
+                        arrayValue = new TsArrayValue(MaterializeIterable(source, module, ctx, frame));
                     // Allocate only the observable suffix; do not retain a backing
                     // array or expose host collections through the rest binding.
                     int first = Math.Clamp(start, 0, arrayValue.Value.Count);
@@ -2607,7 +2607,7 @@ public sealed partial class Interpreter
                     var target = frame.Pop();
                     if (target is not TsArrayValue arrayValue)
                         throw new InvalidOperationException("Array spread requires an array target");
-                    AppendSpread(arrayValue.Value, source);
+                    AppendSpread(arrayValue.Value, MaterializeIterable(source, module, ctx, frame));
                     ctx.CheckMemory();
                     break;
                 }
@@ -2615,6 +2615,11 @@ public sealed partial class Interpreter
                 case Opcodes.IterableValues:
                 {
                     var source = frame.Pop();
+                    // RT-61: for...of over a generator stays an error until lazy iteration exists (RT-64). Draining it here
+                    // would run the whole generator before the first body iteration and never call return() on break.
+                    if (source is TsGeneratorValue)
+                        throw Builtins.ArrayScriptError("TypeError",
+                            "for...of over a generator is not supported yet; use [...generator] or Array.from(generator)");
                     frame.Push(new TsArrayValue(MaterializeIterableValues(source)));
                     break;
                 }
@@ -3322,7 +3327,7 @@ public sealed partial class Interpreter
                 }
             }
 
-            var values = MaterializeIterableValues(source);
+            var values = MaterializeIterable(source, module, ctx, frame);
             for (int i = 0; i < values.Count; i++)
                 AddMapped(values.Get(i), i);
             return new TsArrayValue(result);
@@ -5819,9 +5824,31 @@ public sealed partial class Interpreter
         }
     }
 
-    private static void AppendSpread(TsArray target, TsValue source)
+    // RT-61: spread, array rest and Array.from consume everything, so a generator is drained through its protocol
+    // (same per-step accounting as the Set constructor, so an infinite generator stops at the execution limits).
+    // Everything else is materialised by the static helper, which throws a script TypeError for non-iterables.
+    private TsArray MaterializeIterable(TsValue source, BytecodeModule module, ExecutionContext ctx, CallFrame caller)
     {
-        var values = MaterializeIterableValues(source);
+        if (source is not TsGeneratorValue generator)
+            return MaterializeIterableValues(source);
+        if (generator.Frame?.Function.IsAsync == true)
+            throw NotIterableError(source);
+        var result = new TsArray();
+        while (true)
+        {
+            ctx.IncrementInstruction();
+            ctx.CheckRecursionDepth();
+            ctx.CheckMemory();
+            ctx.CheckCancellation();
+            var step = (TsObjectValue)ResumeGenerator(generator, module, ctx, caller, GeneratorResume.Next, TsValue.Void);
+            if (step.Value.GetField("done") is TsBoolValue { Value: true })
+                return result;
+            result.Add(step.Value.GetField("value"));
+        }
+    }
+
+    private static void AppendSpread(TsArray target, TsArray values)
+    {
         for (int i = 0; i < values.Count; i++)
             target.Add(values.Get(i));
     }
