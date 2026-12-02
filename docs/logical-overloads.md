@@ -30,7 +30,7 @@ En ejecución `||` y `&&` siempre devolvieron un operando (`0 || 5` es `5`, `"" 
 
 ## RT-46: tipo esperado a través de `||`, `&&`, `??` y en argumentos
 
-El tipo esperado llega a un literal fresco (arreglo u objeto) en el lado derecho de `||`, `&&` y `??`, también cuando el lado izquierdo estrecha (`x || [1, 2]` con `x: number[] | null`), y a `||=`, `&&=` y `??=` (`a ||= [4]` con `a: number[] | null`). En posición de argumento el tipo del parámetro llega a `a || [1, 2, 3]`, `a && [1, 2]`, `a ?? [..]` y `c ? [1] : [2, 3]` (antes `Argument 1: cannot assign 'number[] | int32[]'`). Los arreglos siguen siendo invariantes: una variable `int32[]` no se acepta como `number[]`, y `string[] = [1]` sigue fallando. `g(a && [1, 2])` con `g(x: number[])` sigue siendo error porque `null` no es `number[]` (como en tsc).
+El tipo esperado llega a un literal fresco (arreglo u objeto) en el lado derecho de `||`, `&&` y `??`, también cuando el lado izquierdo estrecha (`x || [1, 2]` con `x: number[] | null`), y a `||=`, `&&=` y `??=` (`a ||= [4]` con `a: number[] | null`). En posición de argumento el tipo del parámetro llega a `a || [1, 2, 3]`, `a && [1, 2]`, `a ?? [..]` y `c ? [1] : [2, 3]` (antes `Argument 1: cannot assign 'number[] | int32[]'`). Los arreglos siguen siendo invariantes: una variable `int32[]` no se acepta como `number[]`, y `string[] = [1]` sigue fallando. `g(a && [1, 2])` con `g(x: number[])` sigue siendo error porque `null` no es `number[]` (como en tsc). Desde RT-59 el tipo esperado también atraviesa uniones y parámetros opcionales para literales de arreglo, objeto y tupla, y llega a los argumentos de `new`; ver [`union-expected-types.md`](union-expected-types.md).
 
 ## RT-57: sobrecargas locales y diagnósticos
 

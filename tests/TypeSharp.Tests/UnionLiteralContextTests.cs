@@ -222,6 +222,16 @@ public sealed class UnionLiteralContextTests
         Assert.NotEmpty(Rt08Harness.Errors("const t: [number, string] | [number] = ['a'];"));
     }
 
+    // Documented limits (docs/union-expected-types.md), pinned so a later fix is a conscious change.
+    [Fact]
+    public void KnownLimitsAreStillErrors()
+    {
+        // The literal is bound before overload selection, so it has no expected type.
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[]): void; function f(a: string[]): void; function f(a: any): void {} f([1, 2]);"));
+        // Arrays of enum members are not accepted even in a plain declaration.
+        Assert.NotEmpty(Rt08Harness.Errors("enum E { A, B } const a: E[] = [E.A];"));
+    }
+
     [Fact]
     public void WrongLiteralsStillError()
     {
