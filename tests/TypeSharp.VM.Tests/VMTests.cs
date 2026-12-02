@@ -7381,6 +7381,43 @@ public class InterpreterTests
         Assert.Contains("(reading 'p')", getter.Message, StringComparison.Ordinal);
     }
 
+    // The low-level IR generator keeps emitting the IR it always did: receiver guards are opt-in there.
+    [Fact]
+    public void RawIRGeneratorEmitsNoReceiverGuardsByDefault()
+    {
+        const string source = "class C { m(): int32 { return 7; } get p(): int32 { return 1; } } function main(): int32 { let c: C | null = null; return c!.m() + c!.p; }";
+        Assert.False(new IRGenerator().EmitNullishReceiverGuards);
+        static int Guards(bool on)
+        {
+            var parser = new TypeSharp.Syntax.Parser.Parser(new TypeSharp.Syntax.Lexer(source).Tokenize());
+            var bound = new TypeSharp.Semantics.Binder.Binder().Bind(parser.Parse());
+            var image = BytecodeCompiler.Compile(new IRGenerator { EmitNullishReceiverGuards = on }.Generate(bound));
+            int count = 0;
+            foreach (var f in image.Functions)
+                for (int at = 0; at < f.Instructions.Length; at += OpcodeFormats.InstructionSize(f.Instructions[at]))
+                    if (f.Instructions[at] == 0xDE /* CheckReceiver */) count++;
+            return count;
+        }
+        Assert.Equal(0, Guards(false));
+        Assert.Equal(2, Guards(true));
+        // Running the default-generated image: no guard, legacy behaviour.
+        Assert.Equal(8, Assert.IsType<TsInt32Value>(Run(source)).Value);
+    }
+
+    [Theory]
+    [InlineData("let o: any = \"abc\"; let [x, ...r] = o; return 1;")]
+    [InlineData("let o: any = new Set<number>(); let [x, ...r] = o; return 1;")]
+    [InlineData("let o: any = new Map<string, number>(); let [x, ...r] = o; return 1;")]
+    public void ArrayRestOfANonArraySource_IsStillAHostError_InBothModes(string body)
+    {
+        var source = "function main(): int32 { " + body + " }";
+        foreach (var options in new TypeSharp.VM.Interpreter.VMRuntimeOptions?[] { null, LenientReads })
+        {
+            var ex = Assert.ThrowsAny<Exception>(() => Run(source, options: options));
+            Assert.IsNotType<TypeSharpScriptException>(ex);
+        }
+    }
+
     [Fact]
     public void DotWrite_OnObject_Control()
     {

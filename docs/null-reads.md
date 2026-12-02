@@ -49,7 +49,7 @@ Las llamadas de instancia compiladas como llamada directa y los getters tipados 
 - `this.m()` dentro de un método separado de su objeto no tiene guardia; el método se ejecuta y lanza en la primera lectura de `this` (`this.x`), con el `TypeError` de lectura.
 - Con `ThrowOnNullishMemberRead(false)` el compilador no emite las guardias: el bytecode y su versión son idénticos a los de antes de la etapa 3. Una imagen compilada con la opción activada y ejecutada con ella desactivada trata cada guardia como un no-op.
 - Las imágenes de bytecode compiladas antes de la etapa 3 (`BytecodeSerializer`, versión ≤ 20) no contienen guardias: obtienen las comprobaciones de lectura pero no las de receptor tipado hasta recompilarlas. La recarga en caliente recompila, así que sí las incorpora.
-- Una guardia es una instrucción más por llamada de instancia con receptor protegido. Medido (microbucles de 300 000 llamadas protegidas): entre 0 y ~4 % en bucles que solo hacen llamadas protegidas; las lecturas `x.y` / `x[k]` no tienen coste medible.
+- Una guardia es una instrucción más por llamada de instancia con receptor protegido. Medido (microbucles de 300 000 llamadas protegidas): el getter tipado `this.c.p` cuesta alrededor de un 7 % (una instrucción extra en un bucle trivial) y el resto de bucles de llamadas protegidas entre 3 y 4 %; las lecturas `x.y` / `x[k]` quedan dentro del ruido de medición.
 
 ## Opción desactivada
 
@@ -75,6 +75,7 @@ Las pruebas de desestructuración comprueban `instanceof TypeError` y el prefijo
 ## Límites conocidos (siguen fuera de esta etapa)
 
 - `[...undefined]` y `for (x of undefined)` lanzan una `InvalidOperationException` del anfitrión (`Cannot spread null or undefined`), no un `TypeError`, en ambos modos.
+- El resto de un arreglo sobre fuentes que no son arreglos (`const [x, ...r] = "abc"`, un `Set`, un `Map`, un generador) sigue lanzando `InvalidOperationException` del anfitrión ("Array rest binding requires an array value") en ambos modos; sin cambios.
 - `"x" in undefined` y `"x" in null` devuelven `true` (en JS lanzan `TypeError`).
 - `o.m(args)` sobre un receptor no tipado (despacho dinámico) evalúa los argumentos antes de lanzar el `TypeError`; en JS se lanza antes. Para receptores tipados con guardia, el orden es el de JS.
 - La aritmética tipada trata `undefined` como 0 (`a.x + 1` con `x` ausente sigue dando 1, ver [`absent-undefined.md`](absent-undefined.md)); eso no es una lectura de un receptor nulo y no cambia.
