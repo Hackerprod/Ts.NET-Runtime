@@ -62,6 +62,50 @@ public sealed partial class Binder
         return null;
     }
 
+    // RT-62: a class without its own constructor forwards its arguments to the base constructor
+    // (`constructor(...base params) { super(...); <initializers> }`) when the base reaches the
+    // builtin Error family (RT-12b) or any script ancestor declares a constructor.
+    private static bool NeedsForwardingConstructor(TsClassType? baseType) =>
+        baseType != null && (ReachesBuiltinError(baseType) || InheritedConstructor(baseType) != null);
+
+    private static List<TsParameter> ForwardedParameters(TsMethod baseConstructor) =>
+        baseConstructor.Parameters.Select(p => new TsParameter(p.Name, p.Type)
+            { HasDefault = p.HasDefault, IsRest = p.IsRest }).ToList();
+
+    // RT-62: registers the implicit constructor of every constructor-less class of the file before
+    // any body is bound, so `new B(..)` and a derived class declared textually before its base see
+    // the same constructor whatever the declaration order. Binding the class body later attaches the
+    // real implicit constructor with the same parameters.
+    private void PreDeclareImplicitConstructors(IEnumerable<SyntaxNode> declarations)
+    {
+        var declared = new Dictionary<TsClassType, ClassDeclarationSyntax>(ReferenceEqualityComparer.Instance);
+        foreach (var cls in declarations.OfType<ClassDeclarationSyntax>())
+            if (_classTypes.TryGetValue(cls.Name, out var type))
+                declared[type] = cls;
+        var done = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+
+        void Resolve(TsClassType type)
+        {
+            if (!declared.TryGetValue(type, out var cls) || !done.Add(type)) return;
+            if (cls.Members.Any(m => m is ConstructorDeclarationSyntax)) return;
+            if (type.BaseType is { } baseType)
+            {
+                Resolve(baseType);
+                if (ReachesBuiltinError(baseType)) return; // RT-12b lineage: unchanged.
+                if (InheritedConstructor(baseType) is { } inherited)
+                {
+                    type.Constructor = new TsMethod("constructor", TsType.Void, ForwardedParameters(inherited));
+                    return;
+                }
+            }
+            if (cls.Members.Any(m => m is FieldDeclarationSyntax { Initializer: not null, IsStatic: false }))
+                type.Constructor = new TsMethod("constructor", TsType.Void, new List<TsParameter>());
+        }
+
+        foreach (var type in declared.Keys.ToList())
+            Resolve(type);
+    }
+
     private static bool ReachesBuiltinError(TsClassType? type)
     {
         var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
@@ -1309,6 +1353,7 @@ public sealed partial class Binder
         SeedErrorOwners(sourceFile);
         foreach (var member in sourceFile.Members)
             PreDeclareTypeMembers(member);
+        PreDeclareImplicitConstructors(sourceFile.Members);
         foreach (var alias in sourceFile.Members.OfType<TypeAliasDeclarationSyntax>())
             RegisterTypeAliasExport(alias);
 
@@ -2412,12 +2457,16 @@ public sealed partial class Binder
         _symbolTable.PopScope();
         PopTypeParameters();
 
-        // RT-12b: a class deriving from the builtin Error family without its own constructor gets
-        // the implicit `constructor(...base params) { super(...); <initializers> }` of TypeScript,
-        // so `class NotFound extends Failure {}` forwards (code, message) up to Error.
-        if (!members.Any(m => m is BoundConstructorDeclaration) && classType.BaseType is { } errorBase &&
-            ReachesBuiltinError(errorBase))
+        // RT-12b / RT-62: a derived class without its own constructor gets the implicit
+        // `constructor(...base params) { super(...); <initializers> }` of TypeScript, so
+        // `class NotFound extends Failure {}` forwards (code, message) up to Error and
+        // `class B extends A {}` forwards its arguments to the constructor of any script ancestor.
+        if (!members.Any(m => m is BoundConstructorDeclaration) && classType.BaseType is { } forwardBase &&
+            NeedsForwardingConstructor(forwardBase))
         {
+            var inheritedParameters = InheritedConstructor(forwardBase)?.Parameters ?? new List<TsParameter>();
+            if (!ReachesBuiltinError(forwardBase) && inheritedParameters.Any(p => p.IsRest))
+                _diagnostics.Error($"Class '{name}' needs an explicit constructor: the base constructor has a rest parameter", range.Start);
             var implicitCtor = new MethodSymbol("constructor", TsType.Void, range)
             {
                 IsStatic = false,
@@ -2425,9 +2474,10 @@ public sealed partial class Binder
             };
             var implicitParameters = new List<TsParameter>();
             var forwarded = new List<BoundNode>();
-            foreach (var (baseParameter, index) in (InheritedConstructor(errorBase)?.Parameters ?? new List<TsParameter>()).Select((p, i) => (p, i)))
+            foreach (var (baseParameter, index) in inheritedParameters.Select((p, i) => (p, i)))
             {
-                var forwardedSymbol = new ParameterSymbol($"$arg{index}", baseParameter.Type, range)
+                var forwardedSymbol = new ParameterSymbol(
+                    string.IsNullOrEmpty(baseParameter.Name) ? $"$arg{index}" : baseParameter.Name, baseParameter.Type, range)
                 {
                     HasDefault = baseParameter.HasDefault,
                     IsRest = baseParameter.IsRest
@@ -2441,7 +2491,7 @@ public sealed partial class Binder
             var implicitBody = new List<BoundNode>
             {
                 new BoundExpressionStatement(new BoundCallExpression(
-                    new BoundSuperExpression(errorBase) { Receiver = constructorReceiver, IsLexicalReceiver = false },
+                    new BoundSuperExpression(forwardBase) { Receiver = constructorReceiver, IsLexicalReceiver = false },
                     forwarded, TsType.Void, false))
             };
             implicitBody.AddRange(instanceInitializerStatements);
@@ -2449,9 +2499,10 @@ public sealed partial class Binder
                 { Receiver = constructorReceiver });
         }
 
-        // Z-D3: clase con inicializadores de instancia pero sin ctor explícito:
-        // se sintetiza un `.ctor` que solo ejecuta los inicializadores. No llama
-        // a super() ni reenvía argumentos (eso es AE, no Z). Se registra en
+        // Z-D3: clase con inicializadores de instancia pero sin ctor explícito
+        // y sin ancestro con ctor (ese caso lo cubre el bloque RT-12b / RT-62 de
+        // arriba, que reenvía los argumentos): se sintetiza un `.ctor` que solo
+        // ejecuta los inicializadores. No llama a super(). Se registra en
         // classType.Constructor para que el sistema de tipos refleje que el
         // `.ctor` existe (consecuencias: §2.3).
         if (instanceInitializerStatements.Count > 0
@@ -7378,10 +7429,11 @@ public sealed partial class Binder
             ReferenceEquals(selected.ClassType, type))
             mathAllocation = selected;
         // RT-59: literal arguments take the constructor parameter types as expected types, the same
-        // way call arguments do. A class without an own constructor, generic parameters and the
-        // Map entry literal keep the untyped binding.
-        var ctorParams = type is TsClassType { Constructor: not null } ctorForArgs
-            ? ctorForArgs.Constructor.Parameters.Select(ToCallParameter).ToList()
+        // way call arguments do. RT-62: a class without an own constructor takes the (forwarded)
+        // parameters of its nearest ancestor constructor. Generic parameters and the Map entry
+        // literal keep the untyped binding.
+        var ctorParams = type is TsClassType ctorForArgs && InheritedConstructor(ctorForArgs) is { } ctorForArgsMethod
+            ? ctorForArgsMethod.Parameters.Select(ToCallParameter).ToList()
             : null;
         var args = type is TsMapType && newExpr.Arguments.Count > 0 && newExpr.Arguments[0] is ArrayLiteralExpressionSyntax
             ? newExpr.Arguments.Select((argument, i) =>
@@ -7407,10 +7459,9 @@ public sealed partial class Binder
                 ctorClass.Constructor.Parameters.Select(ToCallParameter).ToList(),
                 newExpr.Range.Start);
         }
-        else if (type is TsClassType errorDerived && ReachesBuiltinError(errorDerived) &&
-            InheritedConstructor(errorDerived) is { } inheritedConstructor)
+        else if (type is TsClassType derivedClass && InheritedConstructor(derivedClass) is { } inheritedConstructor)
         {
-            // Not yet bound constructor-less Error subclass: it forwards its base parameters.
+            // Not yet bound constructor-less derived class: it forwards its base parameters.
             ValidateCallArguments(args, inheritedConstructor.Parameters.Select(ToCallParameter).ToList(),
                 newExpr.Range.Start);
         }
