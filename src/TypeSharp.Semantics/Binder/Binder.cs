@@ -43,6 +43,7 @@ public sealed partial class Binder
             type.Fields["name"] = new TsField("name", TsType.String);
             type.Fields["stack"] = new TsField("stack", TsType.String);
             type.Fields["cause"] = new TsField("cause", TsType.Any);
+            type.Methods["toString"] = new TsMethod("toString", TsType.String, []);
         }
         else
             type.BaseType = BuiltinErrorType("Error");

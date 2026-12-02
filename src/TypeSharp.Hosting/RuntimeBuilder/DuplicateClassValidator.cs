@@ -34,8 +34,22 @@ internal static class DuplicateClassValidator
         // target must be unique even when it has no members (empty same-named classes pass
         // otherwise, see EmptyClassesWithTheSameNameAreNotRejected).
         var instanceofTargets = new HashSet<string>(StringComparer.Ordinal);
+        // RT-54: the linker refuses two modules that give one class name different bases; report it here, at
+        // build, instead of as a BytecodeVerificationException on the first invocation. Recorded while scanning
+        // and thrown after the member-conflict check below, so that check keeps precedence (and its exception type).
+        var firstBase = new Dictionary<string, (string Base, ModuleImage Module)>(StringComparer.Ordinal);
+        string? lineageConflict = null;
         foreach (var module in modules)
         {
+            if (module.Bytecode.ClassLineage is { } rows)
+                foreach (var row in rows.Rows)
+                {
+                    if (!firstBase.TryGetValue(row.Name, out var seen)) firstBase[row.Name] = (row.Base, module);
+                    else if (seen.Base != row.Base)
+                        lineageConflict ??=
+                            $"Class '{row.Name}' is declared in both '{seen.Module.FilePath}' and '{module.FilePath}' with different base classes; " +
+                            "same-named classes in different modules are not supported yet. Rename one of them.";
+                }
             foreach (var (name, use) in CollectClasses(module.Bytecode))
             {
                 if (!byClass.TryGetValue(name, out var list))
@@ -60,6 +74,9 @@ internal static class DuplicateClassValidator
             message.Append("; same-named classes with members in different modules are not supported yet. Rename one of them.");
             throw new InvalidOperationException(message.ToString());
         }
+
+        if (lineageConflict != null)
+            throw new BytecodeVerificationException(lineageConflict);
     }
 
     private static Dictionary<string, ClassUse> CollectClasses(BytecodeModule image)

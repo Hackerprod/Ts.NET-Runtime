@@ -227,4 +227,43 @@ public sealed class DuplicateClassDiagnosticTests
         Assert.NotNull(runtime.Invoke("first"));
         Assert.NotNull(runtime.Invoke("second"));
     }
+
+    // RT-54: same-named empty classes with different bases used to fail only at the first invocation
+    // (BytecodeVerificationException from the linker); they are now rejected by BuildAsync.
+    [Theory, MemberData(nameof(BothOrders))]
+    public async Task EmptyClassesWithDifferentBasesAreRejectedAtBuild(bool reversed)
+    {
+        using var p = new Project()
+            .Add("a.ts", "export class E extends Error {}")
+            .Add("b.ts", "export class E {}")
+            .Add("app.ts", "export function run(): string { return \"ok\"; }");
+        var failure = await Assert.ThrowsAsync<TypeSharp.VM.Bytecode.BytecodeVerificationException>(() => p.Builder(reversed).BuildAsync());
+        Assert.Contains("'E'", failure.Message);
+        Assert.Contains("different base classes", failure.Message);
+        Assert.Contains("a.ts", failure.Message);
+        Assert.Contains("b.ts", failure.Message);
+    }
+
+    [Theory, MemberData(nameof(BothOrders))]
+    public async Task EmptyClassesWithTheSameBaseAreStillAccepted(bool reversed)
+    {
+        using var p = new Project()
+            .Add("a.ts", "export class Base {} export class E extends Base {}")
+            .Add("b.ts", "export class Base {} export class E extends Base {}")
+            .Add("app.ts", "export function run(): string { return \"ok\"; }");
+        Assert.Equal("ok", await RunAsync(p, reversed));
+    }
+
+    // The existing member-conflict diagnostic keeps precedence (message and exception type) when both problems exist.
+    [Theory, MemberData(nameof(BothOrders))]
+    public async Task MemberConflictKeepsPrecedenceOverTheLineageCheck(bool reversed)
+    {
+        using var p = new Project()
+            .Add("a.ts", "export class E extends TypeError { m(): number { return 1; } }")
+            .Add("b.ts", "export class E extends RangeError { m(): number { return 2; } }")
+            .Add("app.ts", "export function run(): string { return \"ok\"; }");
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => p.Builder(reversed).BuildAsync());
+        Assert.Contains("'E'", failure.Message);
+        Assert.Contains("members in different modules", failure.Message);
+    }
 }

@@ -2387,6 +2387,12 @@ public sealed partial class Interpreter
                     {
                         frame.Push(NativeDate.LocalReader(lateDateSelector)!.Invoke(date));
                     }
+                    else if (callArgs.Length == 1 && callArgs[0] is TsObjectValue errorReceiver &&
+                        ErrorMembers.IsErrorObject(errorReceiver.Value) &&
+                        (calleeName == "toString" || calleeName.EndsWith("::toString", StringComparison.Ordinal)))
+                    {
+                        frame.Push(TsValue.FromString(ErrorMembers.Display(errorReceiver.Value)));
+                    }
                     else
                     {
                         throw Builtins.ArrayScriptError("TypeError", $"{calleeName} is not a function");

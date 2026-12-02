@@ -379,12 +379,19 @@ public sealed partial class Binder
         }
 
         var target = BindSilently(() => InstanceofTargetType(binary.Right));
-        if (target == null || target.TypeParameters.Count != 0)
+        if (target == null)
             return null;
 
-        bool Matches(TsType candidate) => candidate is TsClassType candidateClass && candidateClass.IsAssignableTo(target);
+        // RT-54: a generic class target (`x instanceof G`) tests the class, not the type arguments: it matches
+        // the instantiations `G<number>` of the union and narrows `any` to `G<any>`.
+        TsType narrowedTarget = target.TypeParameters.Count == 0
+            ? target
+            : new TsGenericType(target, target.TypeParameters.Select(_ => (TsType)TsType.Any).ToList());
+        bool Matches(TsType candidate) =>
+            candidate is TsClassType candidateClass && candidateClass.IsAssignableTo(target) ||
+            candidate is TsGenericType { Definition: TsClassType generic } && generic.IsAssignableTo(target);
         if (original is TsAnyType or TsUnknownType)
-            return new NullCheckNarrowing(symbol, key, original, target, original);
+            return new NullCheckNarrowing(symbol, key, original, narrowedTarget, original);
 
         var members = original is TsUnionType union ? union.Types.ToList() : new List<TsType> { original };
         var matching = members.Where(Matches).ToList();
@@ -392,7 +399,7 @@ public sealed partial class Binder
         {
             // A wider class (or interface) narrows to the tested subclass when that is a real subtype.
             if (members.Any(m => m is TsClassType declared && target.IsAssignableTo(declared)))
-                return new NullCheckNarrowing(symbol, key, original, target, original);
+                return new NullCheckNarrowing(symbol, key, original, narrowedTarget, original);
             return null;
         }
         var rest = members.Where(m => !Matches(m)).ToList();
