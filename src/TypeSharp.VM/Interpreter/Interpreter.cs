@@ -1829,6 +1829,21 @@ public sealed partial class Interpreter
                     int argCount = ReadInt32(bytecode, ref frame.InstructionPointer);
 
                     var calleeName = strings[funcIdx];
+                    // RT-58 fast path: same semantics as the Tdz:: Builtins entries (fixed arity is verified), without
+                    // the intrinsic dispatch chain below and the argument array.
+                    if (calleeName == TypeSharp.IR.TdzOperand.Uninit)
+                    {
+                        frame.Push(TsVoid.Uninitialized(((TsStringValue)frame.Pop()).Value));
+                        break;
+                    }
+                    if (calleeName == TypeSharp.IR.TdzOperand.Check)
+                    {
+                        frame.Pop();
+                        var tdzValue = frame.Pop();
+                        if (tdzValue is TsVoid { TdzName: { } uninitialised }) throw Builtins.TdzError(uninitialised);
+                        frame.Push(tdzValue);
+                        break;
+                    }
                     if (calleeName == BytecodeModule.NativePromiseResolveCallOperand)
                     {
                         if (argCount is not (0 or 1))
