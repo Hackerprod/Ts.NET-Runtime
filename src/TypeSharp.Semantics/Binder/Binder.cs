@@ -1314,6 +1314,7 @@ public sealed partial class Binder
 
         // Pass 2: function signatures are hoisted so forward references and
         // mutual recursion resolve against complete signatures before bodies bind.
+        CheckOverloadImplementations(sourceFile.Members.OfType<FunctionDeclarationSyntax>());
         foreach (var function in sourceFile.Members.OfType<FunctionDeclarationSyntax>())
             DeclareFunctionSignature(function);
         foreach (var varDecl in sourceFile.Members.OfType<VariableDeclarationSyntax>())
@@ -1987,6 +1988,20 @@ public sealed partial class Binder
         var declaration = new BoundFunctionDeclaration(sym, body!) { Receiver = ownedReceiver };
         declaration.CapturedVariables.AddRange(collector);
         return declaration;
+    }
+
+    // RT-57: signatures are type-level only, so a name that has signatures needs a body in the same scope (tsc TS2391).
+    // Adjacency is not required (the engine keeps accepting separated signatures). Reported at the last signature.
+    private void CheckOverloadImplementations(IEnumerable<FunctionDeclarationSyntax> functions)
+    {
+        var declarations = functions.ToList();
+        foreach (var group in declarations.Where(f => f.IsOverloadSignature).GroupBy(f => f.Name))
+        {
+            if (declarations.Any(f => !f.IsOverloadSignature && f.Name == group.Key))
+                continue;
+            _diagnostics.Error("Function implementation is missing or not immediately following the declaration",
+                group.Last().Range.Start, DiagnosticCode.TS2391);
+        }
     }
 
     private FunctionSymbol DeclareFunctionSignature(FunctionDeclarationSyntax func)
@@ -3339,6 +3354,7 @@ public sealed partial class Binder
                 PreDeclareTypeMembers(localClass);
 
             // Nested function declarations hoist within their block.
+            CheckOverloadImplementations(block.Statements.OfType<FunctionDeclarationSyntax>());
             foreach (var nested in block.Statements.OfType<FunctionDeclarationSyntax>())
                 DeclareFunctionSignature(nested);
 
@@ -4028,12 +4044,13 @@ public sealed partial class Binder
         {
             // Function declarations are hoisted across the switch body just as
             // they are across a normal block.
-            foreach (var declaration in switchStmt.Clauses
-                         .SelectMany(clause => clause.Statements)
-                         .OfType<FunctionDeclarationSyntax>())
-            {
+            var switchFunctions = switchStmt.Clauses
+                .SelectMany(clause => clause.Statements)
+                .OfType<FunctionDeclarationSyntax>()
+                .ToList();
+            CheckOverloadImplementations(switchFunctions);
+            foreach (var declaration in switchFunctions)
                 DeclareFunctionSignature(declaration);
-            }
 
             var clauses = new List<BoundSwitchClause>();
             var hasDefault = false;

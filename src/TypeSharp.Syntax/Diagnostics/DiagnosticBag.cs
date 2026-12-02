@@ -38,6 +38,8 @@ public enum DiagnosticCode
     TS2017 = 2017,
     TS2018 = 2018,
     TS2019 = 2019,
+    TS2391 = 2391, // function implementation is missing (the number matches tsc)
+    TS2393 = 2393, // duplicate function implementation (the number matches tsc)
 
     // Compilation (3xxx)
     TS3001 = 3001,

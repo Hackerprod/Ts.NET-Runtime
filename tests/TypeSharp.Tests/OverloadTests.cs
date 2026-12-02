@@ -212,4 +212,83 @@ public sealed class OverloadTests
             }
             """), e => e.Contains("No overload matches"));
     }
+
+    private const string MissingImplementation = "Function implementation is missing or not immediately following the declaration";
+
+    [Fact]
+    public void ModuleLevelSignatureWithoutImplementationIsAnError() =>
+        Assert.Single(Rt08Harness.Errors("""
+            function f(x: number): number;
+            export function main(): number { return 1; }
+            """), e => e.Contains(MissingImplementation));
+
+    [Fact]
+    public void LocalSignatureWithoutImplementationIsAnError() =>
+        Assert.Single(Rt08Harness.Errors("""
+            export function main(): number {
+                function f(x: number): number;
+                function f(x: string): number;
+                return 1;
+            }
+            """), e => e.Contains(MissingImplementation));
+
+    [Fact]
+    public void MissingImplementationInASwitchBlockIsAnError() =>
+        Assert.Single(Rt08Harness.Errors("""
+            export function main(): number {
+                switch (1) { case 1: { function g(x: number): number; return 1; } }
+                return 0;
+            }
+            """), e => e.Contains(MissingImplementation));
+
+    [Fact]
+    public void MissingImplementationIsReportedAtTheLastSignature()
+    {
+        var source = """
+            function f(x: number): number;
+            function f(x: string): number;
+            export function main(): number { return 1; }
+            """;
+        var parser = new TypeSharp.Syntax.Parser.Parser(new TypeSharp.Syntax.Lexer(source, "t.ts").Tokenize());
+        var syntax = parser.Parse("t.ts");
+        var binder = new TypeSharp.Semantics.Binder.Binder();
+        binder.Bind(syntax);
+        var error = Assert.Single(binder.Diagnostics.All, d => d.Message == MissingImplementation);
+        Assert.Equal(TypeSharp.Syntax.Diagnostics.DiagnosticCode.TS2391, error.Code);
+        Assert.Equal(2, error.Location.Line);
+    }
+
+    [Fact]
+    public async Task SignatureWithoutImplementationFailsTheBuildWithTheDiagnostic()
+    {
+        var failure = await Assert.ThrowsAnyAsync<Exception>(() => Rt08Harness.Run<double>("""
+            function f(x: number): number;
+            export function main(): number { return f(1); }
+            """));
+        Assert.Contains(MissingImplementation, failure.ToString());
+    }
+
+    [Fact]
+    public void ImplementationInTheSameScopeSatisfiesTheSignatures()
+    {
+        Assert.DoesNotContain(Rt08Harness.Errors("""
+            function f(x: number): number;
+            function f(x: string): number;
+            function f(x: any): number { return 1; }
+            export function main(): number { function g(x: number): number; function g(x: any): number { return 2; } return g(1); }
+            """), e => e.Contains(MissingImplementation));
+        // A body in another scope does not count: each scope needs its own implementation.
+        Assert.Single(Rt08Harness.Errors("""
+            function g(x: number): number { return 1; }
+            export function main(): number { function g(x: number): number; return 1; }
+            """), e => e.Contains(MissingImplementation));
+    }
+
+    [Fact]
+    public void ClassMethodAndInterfaceSignaturesAreNotChecked() =>
+        Assert.DoesNotContain(Rt08Harness.Errors("""
+            interface I { m(x: number): number; m(x: string): number; }
+            abstract class A { abstract m(x: number): number; }
+            export function main(): number { return 1; }
+            """), e => e.Contains(MissingImplementation));
 }
