@@ -797,7 +797,7 @@ public sealed class Parser
         if (!Check(TokenKind.LessThan)) return result;
 
         Advance();
-        while (!Check(TokenKind.GreaterThan) && !IsAtEnd())
+        while (!CheckCloseAngle() && !IsAtEnd())
         {
             int loopStart = _position;
             bool isConst = false;
@@ -823,7 +823,7 @@ public sealed class Parser
             if (Check(TokenKind.Comma)) Advance();
             if (_position == loopStart) Advance();
         }
-        Expect(TokenKind.GreaterThan);
+        ExpectCloseAngle();
         return result;
     }
 
@@ -1046,7 +1046,7 @@ public sealed class Parser
             Advance();
             Expect(TokenKind.LessThan);
             var elemType = ParseType();
-            Expect(TokenKind.GreaterThan);
+            ExpectCloseAngle();
             return new PromiseTypeSyntax(elemType, elemType.Range);
         }
 
@@ -1203,14 +1203,14 @@ public sealed class Parser
         if (Check(TokenKind.LessThan))
         {
             Advance();
-            while (!Check(TokenKind.GreaterThan) && !IsAtEnd())
+            while (!CheckCloseAngle() && !IsAtEnd())
             {
                 int loopStart = _position;
                 type.TypeArguments.Add(ParseType());
                 if (Check(TokenKind.Comma)) Advance();
                 if (_position == loopStart) Advance();
             }
-            Expect(TokenKind.GreaterThan);
+            ExpectCloseAngle();
         }
 
         return type;
@@ -2084,7 +2084,7 @@ public sealed class Parser
         var typeArguments = new List<TypeSyntax>();
 
         Advance();
-        while (!Check(TokenKind.GreaterThan) && !IsAtEnd())
+        while (!CheckCloseAngle() && !IsAtEnd())
         {
             int loopStart = _position;
             typeArguments.Add(ParseType());
@@ -2092,13 +2092,13 @@ public sealed class Parser
             if (_position == loopStart) Advance();
         }
 
-        if (!Check(TokenKind.GreaterThan))
+        if (!CheckCloseAngle())
         {
             RestoreTentativeParse(savedPosition, savedDiagnostics);
             return null;
         }
 
-        Advance();
+        ConsumeCloseAngle();
         if (!Check(TokenKind.OpenParen))
         {
             RestoreTentativeParse(savedPosition, savedDiagnostics);
@@ -2830,8 +2830,41 @@ public sealed class Parser
         return token;
     }
 
+    // RT-36: a closing `>>`, `>>>`, `>=` or `>>=` is split in place when it ends type arguments (the lexer is context free).
+    // Invariant: only RestoreTentativeParse rewinds _position, so it is also the only place that has to undo splits.
+    private readonly List<(int Index, Token Original)> _angleSplits = new();
+
+    private static bool IsCloseAngleStart(TokenKind k) => k is TokenKind.GreaterThan or TokenKind.ShiftRight
+        or TokenKind.ShiftRightUnsigned or TokenKind.GreaterOrEqual or TokenKind.ShiftRightEquals;
+
+    private bool CheckCloseAngle() => _position < _tokens.Count && IsCloseAngleStart(Peek().Kind);
+
+    private void ConsumeCloseAngle()
+    {
+        var t = Peek();
+        if (t.Kind == TokenKind.GreaterThan) { Advance(); return; }
+        _angleSplits.Add((_position, t));
+        var rest = t.Text.Substring(1);
+        var kind = rest switch { ">" => TokenKind.GreaterThan, ">>" => TokenKind.ShiftRight, "=" => TokenKind.Equals, ">=" => TokenKind.GreaterOrEqual, _ => TokenKind.Error };
+        var loc = new SourceLocation(t.Location.Source, t.Location.Line, t.Location.Column + 1, t.Location.Offset + 1);
+        _tokens[_position] = new Token(kind, rest, loc);
+    }
+
+    private Token ExpectCloseAngle()
+    {
+        if (!CheckCloseAngle()) return Expect(TokenKind.GreaterThan);
+        var t = Peek();
+        ConsumeCloseAngle();
+        return t;
+    }
+
     private void RestoreTentativeParse(int position, int diagnosticCount)
     {
+        for (int i = _angleSplits.Count - 1; i >= 0 && _angleSplits[i].Index >= position; i--)
+        {
+            _tokens[_angleSplits[i].Index] = _angleSplits[i].Original;
+            _angleSplits.RemoveAt(i);
+        }
         _position = position;
         if (Diagnostics.Count > diagnosticCount)
         {

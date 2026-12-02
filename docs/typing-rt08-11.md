@@ -11,8 +11,8 @@ Notas de comportamiento de los cambios de tipado; se amplía con cada lote.
 - Una función o lambda `async` con tipo de retorno contextual `C` devuelve `Promise<Awaited<C>>`; el cuerpo
   se comprueba contra `Awaited<C>`. Por eso `reg(async (n) => new R())` se acepta donde se espera `(n) => R | Promise<R>`.
 - Al sustituir parámetros de tipo, `Promise<T>` con `T = R | Promise<R>` se aplana.
-- Fuera de alcance: objetos con `then` (thenables) no se desenvuelven. Defecto previo sin tocar: `>>` en genéricos
-  anidados (`Promise<Promise<T>>`) se lexa como desplazamiento.
+- Fuera de alcance: objetos con `then` (thenables) no se desenvuelven. El defecto de `>>` en genéricos
+  anidados (`Promise<Promise<T>>`) se corrigió en RT-36 ([`typing-rt36-38.md`](typing-rt36-38.md)).
 
 ## RT-08: métodos abreviados, `extends` e interfaces
 

@@ -2770,17 +2770,52 @@ public sealed class Binder
                 _diagnostics.Error($"Interface '{iface.Name}' circularly extends itself", baseSyntax.Range.Start);
                 continue;
             }
-            if (!ifaceType.ExtendedInterfaces.Contains(baseInterface))
-                ifaceType.ExtendedInterfaces.Add(baseInterface);
+            // RT-38: keep the reference with its type arguments (TsGenericType) so inherited members can be substituted;
+            // identical references (by name, arguments included) dedupe, differing ones on the same definition are diagnosed later.
+            var baseEntry = resolved is TsGenericType ? resolved : baseInterface;
+            if (!ifaceType.ExtendedInterfaces.Contains(baseEntry))
+                ifaceType.ExtendedInterfaces.Add(baseEntry);
         }
     }
 
     private static bool InterfaceExtends(TsInterfaceType candidate, TsInterfaceType target)
     {
-        foreach (var extended in candidate.ExtendedInterfaces.OfType<TsInterfaceType>())
-            if (ReferenceEquals(extended, target) || InterfaceExtends(extended, target))
+        foreach (var entry in candidate.ExtendedInterfaces)
+            if (TsInterfaceType.TryUnwrapBase(entry, out var extended, out _) &&
+                (ReferenceEquals(extended, target) || InterfaceExtends(extended, target)))
                 return true;
         return false;
+    }
+
+    // RT-38: `interface X extends A<string>, B` where A is reached again through another path with different arguments.
+    private readonly HashSet<TsInterfaceType> _diamondChecked = new(ReferenceEqualityComparer.Instance);
+
+    private void CheckConflictingBaseArguments(InterfaceDeclarationSyntax iface, TsInterfaceType ifaceType)
+    {
+        if (ifaceType.ExtendedInterfaces.Count == 0 || !_diamondChecked.Add(ifaceType))
+            return;
+        var reached = new List<(TsInterfaceType Definition, string Arguments)>();
+        void Walk(TsInterfaceType current, IReadOnlyDictionary<string, TsType> map)
+        {
+            foreach (var entry in current.ExtendedInterfaces)
+            {
+                if (!TsInterfaceType.TryUnwrapBase(entry, out var definition, out var arguments)) continue;
+                var baseMap = TsInterfaceType.BaseMap(definition, arguments, map);
+                var text = string.Join(", ", definition.TypeParameters.Select(p => baseMap.TryGetValue(p.Name, out var t) ? t.Name : p.Name));
+                reached.Add((definition, text));
+                Walk(definition, baseMap);
+            }
+        }
+        Walk(ifaceType, new Dictionary<string, TsType>());
+        foreach (var group in reached.GroupBy(r => r.Definition, ReferenceEqualityComparer.Instance))
+        {
+            var distinct = group.Select(r => r.Arguments).Distinct(StringComparer.Ordinal).ToList();
+            if (distinct.Count < 2) continue;
+            var definition = (TsInterfaceType)group.Key;
+            _diagnostics.Error($"Interface '{iface.Name}' cannot simultaneously extend types '{definition.Name}<{distinct[0]}>' and '{definition.Name}<{distinct[1]}>'",
+                iface.Range.Start);
+            return;
+        }
     }
 
     private BoundInterfaceDeclaration BindInterface(InterfaceDeclarationSyntax iface)
@@ -2799,6 +2834,7 @@ public sealed class Binder
         _symbolTable.Define(sym);
         PushTypeParameters(iface.GenericParameters);
         ResolveExtendedInterfaces(iface, ifaceType);
+        CheckConflictingBaseArguments(iface, ifaceType);
 
         foreach (var member in iface.Members)
         {
@@ -5393,6 +5429,10 @@ public sealed class Binder
                 for (int i = 0; i < expectedTuple.ElementTypes.Count && i < actualTuple.ElementTypes.Count; i++)
                     InferGenericArguments(expectedTuple.ElementTypes[i], actualTuple.ElementTypes[i], genericArguments);
                 return;
+            case TsRecordType expectedRecord when actual is TsRecordType actualRecord:
+                InferGenericArguments(expectedRecord.KeyType, actualRecord.KeyType, genericArguments);
+                InferGenericArguments(expectedRecord.ValueType, actualRecord.ValueType, genericArguments);
+                return;
             case TsMapType expectedMap when actual is TsMapType actualMap:
                 InferGenericArguments(expectedMap.KeyType, actualMap.KeyType, genericArguments);
                 InferGenericArguments(expectedMap.ValueType, actualMap.ValueType, genericArguments);
@@ -5854,6 +5894,12 @@ public sealed class Binder
         {
             memberSym = BindStringMember(member.MemberName, member.Range, objType is TsStringBoxType);
         }
+        else if (objType is TsRecordType memberRecord)
+        {
+            // RT-37: any identifier is a bag key of type V (Object.prototype names stay dynamic).
+            memberSym = new PropertySymbol(member.MemberName,
+                IsOrdinaryRecordKey(member.MemberName) ? memberRecord.ValueType : TsType.Any, member.Range);
+        }
         else if (objType is TsAnyType or TsTypeParameter)
         {
             // Dynamic / erased-generic receivers: member exists with type any.
@@ -6093,7 +6139,8 @@ public sealed class Binder
             return RejectRecordWrite(assign.OperatorToken.Location);
 
         MarkIndexReferenceRoot(target);
-        var value = target.Type is TsStringNumberRecordType
+        var value = target.Type is TsStringNumberRecordType ||
+                    (target is BoundIndexExpression or BoundMemberAccessExpression && IsRecordSlotOf(target))
             ? BindExpressionWithExpectedType(assign.Value, target.Type)
             : BindExpression(assign.Value);
 
@@ -6677,6 +6724,8 @@ public sealed class Binder
     {
         if (expectedType is TsStringNumberRecordType)
             return BindStringNumberRecordLiteral(objLit);
+        if (expectedType is TsRecordType expectedRecord)
+            return BindRecordLiteral(objLit, expectedRecord);
         if (expectedType != null && ContainsStringNumberRecord(expectedType))
             _diagnostics.Error("Record<string, number> literal requires an exact, unwrapped Record context", objLit.Range.Start);
 
@@ -6806,6 +6855,73 @@ public sealed class Binder
 
         return new BoundObjectLiteralExpression(properties, resultType);
     }
+
+    // RT-37: an object literal against Record<K, V>. Every value is bound against V (so lambdas get contextual
+    // parameter types), numeric/identifier/string keys are all plain bag keys, computed keys must be string/number.
+    private BoundObjectLiteralExpression BindRecordLiteral(ObjectLiteralExpressionSyntax literal, TsRecordType record)
+    {
+        var properties = new List<BoundObjectPropertyNode>();
+        var valueType = record.ValueType;
+        foreach (var prop in literal.Properties)
+        {
+            if (prop is ObjectSpreadPropertySyntax)
+            {
+                var spread = BindExpression(prop.Value);
+                if (spread.Type is not TsAnyType && !record.AcceptsSource(spread.Type))
+                    _diagnostics.Error($"Spread of type '{spread.Type}' is not assignable to '{record.Name}'", prop.Range.Start);
+                properties.Add(new BoundObjectPropertyNode(string.Empty, spread, spread.Type, isSpread: true));
+                continue;
+            }
+
+            BoundNode? computedKey = null;
+            if (prop is ComputedObjectPropertySyntax computed)
+            {
+                computedKey = BindExpression(computed.KeyExpression);
+                var keyType = WidenLiteralType(computedKey.Type);
+                if (keyType is not (TsAnyType or TsPrimitiveType { Name: "string" } or TsPrimitiveType { IsNumericType: true }) &&
+                    keyType is not TsEnumType)
+                    _diagnostics.Error($"Computed key of type '{keyType}' is not valid for '{record.Name}'", prop.Range.Start);
+            }
+            else if (prop.Key == "__proto__")
+            {
+                _diagnostics.Error($"Record key '__proto__' is not supported in '{record.Name}'", prop.Range.Start);
+            }
+            else if (record.KeyType is TsPrimitiveType { IsNumericType: true } &&
+                     !double.TryParse(prop.Key, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out _))
+            {
+                _diagnostics.Error($"Object literal property '{prop.Key}' is not a valid key for '{record.Name}'", prop.Range.Start);
+            }
+
+            var value = BindExpressionWithExpectedType(prop.Value, valueType);
+            if (!TsType.IsCompatibleWith(value.Type, valueType) && !IsToInt32Normalized(value, valueType))
+            {
+                _diagnostics.Error(
+                    $"Property '{prop.Key}': cannot assign '{value.Type}' to '{valueType}'{IntegerHint(value, valueType)}",
+                    prop.Range.Start);
+            }
+            properties.Add(computedKey != null
+                ? new BoundObjectPropertyNode(string.Empty, CoerceForBigInt(value, valueType), valueType, computedKey: computedKey)
+                : new BoundObjectPropertyNode(prop.Key, CoerceForBigInt(value, valueType), valueType));
+        }
+        return new BoundObjectLiteralExpression(properties, record);
+    }
+
+    private static bool IsRecordKeyCompatible(TsType index, TsType key)
+    {
+        if (index is TsAnyType || key is TsAnyType || key is TsTypeParameter)
+            return true;
+        var widened = index is TsLiteralType literal ? literal.BaseType : index;
+        if (key is TsPrimitiveType { Name: "string" })
+            return widened is TsPrimitiveType { Name: "string" } or TsPrimitiveType { IsNumericType: true };
+        return IsIndexKeyCompatible(index, key);
+    }
+
+    private static bool IsRecordSlotOf(BoundNode target) => target switch
+    {
+        BoundIndexExpression index => EffectiveIndexReceiver(index.Object.Type, false) is TsRecordType,
+        BoundMemberAccessExpression member => EffectiveIndexReceiver(member.Object.Type, false) is TsRecordType,
+        _ => false
+    };
 
     private BoundObjectLiteralExpression BindStringNumberRecordLiteral(ObjectLiteralExpressionSyntax literal)
     {
@@ -7223,7 +7339,7 @@ public sealed class Binder
         BoundNode enumerable;
         using (new PromiseValueMask(this, forIn.VariableName == PromiseValueName))
             enumerable = BindExpression(forIn.Enumerable);
-        bool supported = enumerable.Type is TsAnyType or TsArrayType or TsClassType or TsInterfaceType ||
+        bool supported = enumerable.Type is TsAnyType or TsArrayType or TsClassType or TsInterfaceType or TsRecordType ||
                          enumerable.Type == TsType.String;
         if (!supported)
         {
@@ -7414,6 +7530,7 @@ public sealed class Binder
             TsClassType when classIndexSignature != null => classIndexSignature.ValueType,
             TsTupleType tuple when index is BoundLiteralExpression { Value: int constIdx } &&
                 constIdx >= 0 && constIdx < tuple.ElementTypes.Count => tuple.ElementTypes[constIdx],
+            TsRecordType record => record.ValueType,
             TsTupleType tuple => tuple.UnifiedElementType(),
             TsMapType map => new TsNullableType(map.ValueType),
             TsPrimitiveType { Name: "string" } => TsType.String,
@@ -7455,6 +7572,11 @@ public sealed class Binder
             indexType is not TsAnyType)
         {
             _diagnostics.Error($"Index must be numeric, got '{indexType}'",
+                indexExpr.Index.Range.Start);
+        }
+        else if (objType is TsRecordType keyedRecord && !IsRecordKeyCompatible(indexType, keyedRecord.KeyType))
+        {
+            _diagnostics.Error($"Index type '{indexType}' is not compatible with Record key '{keyedRecord.KeyType}'",
                 indexExpr.Index.Range.Start);
         }
         else if (objType is TsClassType { IndexSignatures.Count: > 0 } && classIndexSignature == null && indexType is not TsAnyType)
@@ -7929,20 +8051,19 @@ public sealed class Binder
                 }
                 break;
             case TsInterfaceType iface:
-                if (iface.Properties.TryGetValue(name, out var ifaceProperty))
+                foreach (var (declaring, baseMap) in iface.Bases())
                 {
-                    type = ifaceProperty.Type;
-                    return true;
-                }
-                if (iface.Methods.TryGetValue(name, out var ifaceMethod))
-                {
-                    type = new TsFunctionType(ifaceMethod.Parameters, ifaceMethod.ReturnType);
-                    return true;
-                }
-                foreach (var extended in iface.ExtendedInterfaces)
-                {
-                    if (TryGetReadableMemberType(extended, name, out type))
+                    if (declaring.Properties.TryGetValue(name, out var ifaceProperty))
+                    {
+                        type = ifaceProperty.WithMap(baseMap).Type;
                         return true;
+                    }
+                    if (declaring.Methods.TryGetValue(name, out var ifaceMethod))
+                    {
+                        var seen = ifaceMethod.WithMap(baseMap);
+                        type = new TsFunctionType(seen.Parameters, seen.ReturnType);
+                        return true;
+                    }
                 }
                 break;
             case TsArrayType array:
@@ -8001,8 +8122,16 @@ public sealed class Binder
                     AddName(property.Name);
                 foreach (var method in iface.Methods.Values)
                     AddName(method.Name);
-                foreach (var extended in iface.ExtendedInterfaces)
-                    keys.AddRange(GetPropertyKeys(extended));
+                foreach (var (declaring, _) in iface.Bases().Skip(1))
+                {
+                    foreach (var property in declaring.Properties.Values)
+                        AddName(property.Name);
+                    foreach (var method in declaring.Methods.Values)
+                        AddName(method.Name);
+                }
+                break;
+            case TsRecordType record:
+                keys.Add(record.KeyType);
                 break;
             case TsArrayType:
                 keys.Add(TsType.Number);
@@ -8312,6 +8441,9 @@ public sealed class Binder
         if (exactRecord)
             return TsStringNumberRecordType.Instance;
 
+        if (named.Name == "Record")
+            return ResolveRecordType(named);
+
         if (named is { Name: "String", TypeArguments.Count: 0 })
             return TsStringBoxType.Instance;
 
@@ -8322,6 +8454,44 @@ public sealed class Binder
         }
 
         return new TsClassType(named.Name);
+    }
+
+    // RT-37: `Record<K, V>` (not the exact `Record<string, number>`, which stays TsStringNumberRecordType, and only
+    // when no user declaration named Record shadows it: those return earlier in ResolveNamedType).
+    private TsType ResolveRecordType(NamedTypeSyntax named)
+    {
+        if (named.TypeArguments.Count != 2)
+        {
+            _diagnostics.Error($"Type 'Record' requires 2 type arguments, got {named.TypeArguments.Count}", named.Range.Start);
+            return TsType.Any;
+        }
+
+        var key = ResolveType(named.TypeArguments[0]);
+        var value = ResolveType(named.TypeArguments[1]);
+        var members = key is TsUnionType keyUnion ? keyUnion.Types : [key];
+
+        if (members.Any(m => m is TsPrimitiveType { Name: "string" } or TsAnyType))
+            return new TsRecordType(TsType.String, value);
+        if (members.Any(m => m is TsPrimitiveType { IsNumericType: true }) &&
+            members.All(m => m is TsPrimitiveType { IsNumericType: true } or TsLiteralType { BaseType: TsPrimitiveType { IsNumericType: true } }))
+            return new TsRecordType(TsType.Number, value);
+
+        if (key is TsTypeParameter or TsEnumType)
+            return new TsRecordType(key, value);
+
+        if (members.Count > 0 && members.All(m => m is TsLiteralType { Value: string or int or long or double }))
+        {
+            var expanded = new TsInterfaceType($"Record<{key.Name}, {value.Name}>");
+            foreach (var member in members.Cast<TsLiteralType>())
+            {
+                var name = Convert.ToString(member.Value, System.Globalization.CultureInfo.InvariantCulture)!;
+                expanded.Properties[name] = new TsProperty(name, value);
+            }
+            return expanded;
+        }
+
+        _diagnostics.Error($"Record key type '{key.Name}' must be string, number or a literal union", named.Range.Start);
+        return new TsRecordType(TsType.String, value);
     }
 
     private TsType ResolveTypeAliasReference(NamedTypeSyntax named, TypeAliasDeclarationSyntax alias)

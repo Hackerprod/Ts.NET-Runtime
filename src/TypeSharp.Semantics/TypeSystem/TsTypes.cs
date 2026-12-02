@@ -21,6 +21,51 @@ internal sealed class TsStringNumberRecordType : TsType
     public override bool IsReferenceType => true;
 }
 
+/// <summary>
+/// RT-37: `Record&lt;K, V&gt;` for `K` of string, number or a type parameter (literal-union keys expand to an anonymous
+/// interface instead). Values are ordinary property bags at runtime; the type is semantic only. Reads give `V`.
+/// `Record&lt;string, number&gt;` keeps its own restrictive <see cref="TsStringNumberRecordType"/> (GC-13).
+/// </summary>
+public sealed class TsRecordType : TsType
+{
+    public TsType KeyType { get; }
+    public TsType ValueType { get; }
+    public override string Name => $"Record<{KeyType.Name}, {ValueType.Name}>";
+    public override bool IsValueType => false;
+    public override bool IsReferenceType => true;
+
+    public TsRecordType(TsType keyType, TsType valueType)
+    {
+        KeyType = keyType;
+        ValueType = valueType;
+    }
+
+    internal bool AcceptsStringKeys => KeyType is TsAnyType or TsTypeParameter ||
+        KeyType is TsPrimitiveType { Name: "string" };
+
+    /// <summary>Whether a source of this shape can fill a record: every member value must be compatible with V.</summary>
+    internal bool AcceptsSource(TsType source)
+    {
+        switch (source)
+        {
+            case TsRecordType other:
+                return (other.KeyType.Equals(KeyType) || other.KeyType is TsAnyType || KeyType is TsAnyType ||
+                        other.KeyType is TsTypeParameter || KeyType is TsTypeParameter ||
+                        KeyType is TsPrimitiveType { Name: "string" } || IsCompatibleWith(other.KeyType, KeyType)) &&
+                       IsCompatibleWith(other.ValueType, ValueType);
+            case TsStringNumberRecordType:
+                return AcceptsStringKeys && IsCompatibleWith(Number, ValueType);
+            case TsClassType { Name: "Object" } literal when literal.IndexSignatures.Count == 0:
+                return literal.Fields.Values.All(f => IsCompatibleWith(f.Type, ValueType));
+            case TsClassType or TsInterfaceType or TsMapType:
+                return ValueType is TsAnyType;
+            default:
+                return false;
+        }
+    }
+}
+
+
 public abstract class TsType : IEquatable<TsType>
 {
     public abstract string Name { get; }
@@ -67,6 +112,13 @@ public abstract class TsType : IEquatable<TsType>
             return target is TsUndefinedType || target.Equals(Void) || target is TsNullableType || target is TsUnionType;
 
         if (source.Equals(target)) return true;
+
+        // RT-37: Record<K, V> targets accept records, object literals and (for any values) other objects member-wise.
+        if (target is TsRecordType recordTarget)
+            return recordTarget.AcceptsSource(source);
+        if (source is TsRecordType && target is TsClassType { Name: "Object" } plainObject &&
+            plainObject.Fields.Count == 0 && plainObject.Properties.Count == 0)
+            return true;
 
         if (source is not TsNullableType &&
             target is TsNullableType { ElementType: TsUnionType nullableUnion } &&
@@ -191,6 +243,9 @@ public abstract class TsType : IEquatable<TsType>
             TsMapType map => new TsMapType(
                 Substitute(map.KeyType, genericArguments),
                 Substitute(map.ValueType, genericArguments)),
+            TsRecordType record => new TsRecordType(
+                Substitute(record.KeyType, genericArguments),
+                Substitute(record.ValueType, genericArguments)),
             TsNullableType nullable => new TsNullableType(Substitute(nullable.ElementType, genericArguments)),
             TsPromiseType promise => new TsPromiseType(AwaitedType(Substitute(promise.ElementType, genericArguments))),
             TsUnionType union => new TsUnionType(union.Types.Select(t => Substitute(t, genericArguments)).ToList()),
@@ -215,33 +270,33 @@ public abstract class TsType : IEquatable<TsType>
 
     private static bool SatisfiesInterface(TsType source, TsInterfaceType target)
     {
-        foreach (var extended in target.ExtendedInterfaces.OfType<TsInterfaceType>())
+        // RT-38: every base is checked against its members as seen from `target` (generic base arguments applied).
+        foreach (var (declaring, map) in target.Bases())
         {
-            if (!SatisfiesInterface(source, extended))
-                return false;
-        }
-
-        foreach (var required in target.Properties.Values)
-        {
-            if (!TryGetReadableMemberType(source, required.Name, out var actualType))
+            foreach (var declared in declaring.Properties.Values)
             {
-                if (required.Type is TsNullableType)
-                    continue;
-                return false;
+                var required = declared.WithMap(map);
+                if (!TryGetReadableMemberType(source, required.Name, out var actualType))
+                {
+                    if (required.Type is TsNullableType)
+                        continue;
+                    return false;
+                }
+                if (!IsCompatibleWith(actualType, required.Type))
+                    return false;
             }
-            if (!IsCompatibleWith(actualType, required.Type))
-                return false;
-        }
 
-        foreach (var required in target.Methods.Values)
-        {
-            if (!TryGetMethod(source, required.Name, out var actualMethod))
-                return false;
+            foreach (var declared in declaring.Methods.Values)
+            {
+                var required = declared.WithMap(map);
+                if (!TryGetMethod(source, required.Name, out var actualMethod))
+                    return false;
 
-            var actualFunction = new TsFunctionType(actualMethod.Parameters, actualMethod.ReturnType);
-            var requiredFunction = new TsFunctionType(required.Parameters, required.ReturnType);
-            if (!IsFunctionAssignable(actualFunction, requiredFunction))
-                return false;
+                var actualFunction = new TsFunctionType(actualMethod.Parameters, actualMethod.ReturnType);
+                var requiredFunction = new TsFunctionType(required.Parameters, required.ReturnType);
+                if (!IsFunctionAssignable(actualFunction, requiredFunction))
+                    return false;
+            }
         }
 
         return true;
@@ -269,15 +324,10 @@ public abstract class TsType : IEquatable<TsType>
                 }
                 break;
             case TsInterfaceType iface:
-                if (iface.Properties.TryGetValue(name, out var ifaceProperty))
+                if (iface.TryFindProperty(name, out var ifaceProperty))
                 {
                     type = ifaceProperty.Type;
                     return true;
-                }
-                foreach (var extended in iface.ExtendedInterfaces)
-                {
-                    if (TryGetReadableMemberType(extended, name, out type))
-                        return true;
                 }
                 break;
         }
@@ -300,13 +350,8 @@ public abstract class TsType : IEquatable<TsType>
                 }
                 break;
             case TsInterfaceType iface:
-                if (iface.Methods.TryGetValue(name, out method!))
+                if (iface.TryFindMethod(name, out method!))
                     return true;
-                foreach (var extended in iface.ExtendedInterfaces)
-                {
-                    if (TryGetMethod(extended, name, out method))
-                        return true;
-                }
                 break;
         }
 
@@ -581,65 +626,110 @@ public sealed class TsInterfaceType : TsType
         Name = name;
     }
 
-    /// <summary>Own property, else the first one found walking the extended interfaces.</summary>
-    public bool TryFindProperty(string name, out TsProperty property) =>
-        TryFindProperty(name, new HashSet<TsInterfaceType>(ReferenceEqualityComparer.Instance), out property);
-
-    /// <summary>Own method, else the first one found walking the extended interfaces.</summary>
-    public bool TryFindMethod(string name, out TsMethod method) =>
-        TryFindMethod(name, new HashSet<TsInterfaceType>(ReferenceEqualityComparer.Instance), out method);
-
-    private bool TryFindProperty(string name, HashSet<TsInterfaceType> seen, out TsProperty property)
+    /// <summary>Own property, else the first one found walking the extended interfaces (type arguments of generic bases applied).</summary>
+    public bool TryFindProperty(string name, out TsProperty property)
     {
+        foreach (var (iface, map) in Bases())
+        {
+            if (iface.Properties.TryGetValue(name, out var found))
+            {
+                property = found.WithMap(map);
+                return true;
+            }
+        }
         property = null!;
-        if (!seen.Add(this)) return false;
-        if (Properties.TryGetValue(name, out property!)) return true;
-        foreach (var extended in ExtendedInterfaces.OfType<TsInterfaceType>())
-            if (extended.TryFindProperty(name, seen, out property)) return true;
         return false;
     }
 
-    private bool TryFindMethod(string name, HashSet<TsInterfaceType> seen, out TsMethod method)
+    /// <summary>Own method, else the first one found walking the extended interfaces (type arguments of generic bases applied).</summary>
+    public bool TryFindMethod(string name, out TsMethod method)
     {
+        foreach (var (iface, map) in Bases())
+        {
+            if (iface.Methods.TryGetValue(name, out var found))
+            {
+                method = found.WithMap(map);
+                return true;
+            }
+        }
         method = null!;
-        if (!seen.Add(this)) return false;
-        if (Methods.TryGetValue(name, out method!)) return true;
-        foreach (var extended in ExtendedInterfaces.OfType<TsInterfaceType>())
-            if (extended.TryFindMethod(name, seen, out method)) return true;
         return false;
     }
 
-    /// <summary>Own plus inherited properties; a member declared nearer wins.</summary>
+    /// <summary>Own plus inherited properties; a member declared nearer wins. Types are seen from this interface.</summary>
     public IEnumerable<TsProperty> AllProperties()
     {
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var iface in SelfAndBases())
+        foreach (var (iface, map) in Bases())
             foreach (var property in iface.Properties.Values)
-                if (seenNames.Add(property.Name)) yield return property;
+                if (seenNames.Add(property.Name)) yield return property.WithMap(map);
     }
 
-    /// <summary>Own plus inherited methods; a member declared nearer wins.</summary>
+    /// <summary>Own plus inherited methods; a member declared nearer wins. Types are seen from this interface.</summary>
     public IEnumerable<TsMethod> AllMethods()
     {
         var seenNames = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var iface in SelfAndBases())
+        foreach (var (iface, map) in Bases())
             foreach (var method in iface.Methods.Values)
-                if (seenNames.Add(method.Name)) yield return method;
+                if (seenNames.Add(method.Name)) yield return method.WithMap(map);
     }
 
-    private IEnumerable<TsInterfaceType> SelfAndBases()
+    private static readonly IReadOnlyDictionary<string, TsType> NoMap = new Dictionary<string, TsType>();
+
+    /// <summary>
+    /// RT-38: this interface and every base (depth first, each definition once, nearest wins), each with the map
+    /// from that base's own type parameters to types expressed in this interface's terms. Arguments are composed
+    /// through the chain (`E extends D&lt;string&gt;`, `D&lt;U&gt; extends B&lt;U[]&gt;` gives B.T := string[]); a missing argument takes the
+    /// parameter default, otherwise the parameter stays (erased) as before. Bases are TsInterfaceType or TsGenericType.
+    /// </summary>
+    public List<(TsInterfaceType Iface, IReadOnlyDictionary<string, TsType> Map)> Bases()
     {
         var seen = new HashSet<TsInterfaceType>(ReferenceEqualityComparer.Instance);
-        var order = new List<TsInterfaceType>();
-        void Visit(TsInterfaceType iface)
+        var order = new List<(TsInterfaceType, IReadOnlyDictionary<string, TsType>)>();
+        void Visit(TsInterfaceType iface, IReadOnlyDictionary<string, TsType> map)
         {
             if (!seen.Add(iface)) return;
-            order.Add(iface);
-            foreach (var extended in iface.ExtendedInterfaces.OfType<TsInterfaceType>())
-                Visit(extended);
+            order.Add((iface, map));
+            foreach (var entry in iface.ExtendedInterfaces)
+                if (TryUnwrapBase(entry, out var definition, out var arguments))
+                    Visit(definition, BaseMap(definition, arguments, map));
         }
-        Visit(this);
+        Visit(this, NoMap);
         return order;
+    }
+
+    internal static bool TryUnwrapBase(TsType entry, out TsInterfaceType definition, out IReadOnlyList<TsType> arguments)
+    {
+        switch (entry)
+        {
+            case TsInterfaceType plain:
+                definition = plain;
+                arguments = Array.Empty<TsType>();
+                return true;
+            case TsGenericType { Definition: TsInterfaceType generic } reference:
+                definition = generic;
+                arguments = reference.TypeArguments;
+                return true;
+        }
+        definition = null!;
+        arguments = Array.Empty<TsType>();
+        return false;
+    }
+
+    internal static IReadOnlyDictionary<string, TsType> BaseMap(
+        TsInterfaceType definition, IReadOnlyList<TsType> arguments, IReadOnlyDictionary<string, TsType> outer)
+    {
+        if (definition.TypeParameters.Count == 0) return NoMap;
+        var map = new Dictionary<string, TsType>(StringComparer.Ordinal);
+        for (int i = 0; i < definition.TypeParameters.Count; i++)
+        {
+            var parameter = definition.TypeParameters[i];
+            if (i < arguments.Count)
+                map[parameter.Name] = Substitute(arguments[i], outer);
+            else if (parameter.DefaultType != null)
+                map[parameter.Name] = Substitute(parameter.DefaultType, map);
+        }
+        return map;
     }
 
     public override bool IsAssignableTo(TsType other)
@@ -943,6 +1033,20 @@ public sealed class TsProperty
         Name = name;
         Type = type;
     }
+
+    /// <summary>RT-38: this property with its type seen through a base map (same instance when nothing changes).</summary>
+    internal TsProperty WithMap(IReadOnlyDictionary<string, TsType> map)
+    {
+        if (map.Count == 0) return this;
+        var type = TsType.Substitute(Type, map);
+        if (ReferenceEquals(type, Type)) return this;
+        return new TsProperty(Name, type)
+        {
+            IsReadonly = IsReadonly, IsStatic = IsStatic, IsAbstract = IsAbstract, IsPrivateName = IsPrivateName,
+            HasGetter = HasGetter, HasSetter = HasSetter, GetterName = GetterName, SetterName = SetterName,
+            RuntimeName = RuntimeName, DeclaringClassName = DeclaringClassName, AccessModifier = AccessModifier
+        };
+    }
 }
 
 public sealed class TsMethod
@@ -965,6 +1069,29 @@ public sealed class TsMethod
         Name = name;
         ReturnType = returnType;
         Parameters = parameters;
+    }
+
+    /// <summary>RT-38: this method with parameter and return types seen through a base map; its own type parameters shadow the map.</summary>
+    internal TsMethod WithMap(IReadOnlyDictionary<string, TsType> map)
+    {
+        if (map.Count == 0) return this;
+        if (TypeParameters.Count > 0 && TypeParameters.Any(p => map.ContainsKey(p.Name)))
+        {
+            var shadowed = new Dictionary<string, TsType>(map, StringComparer.Ordinal);
+            foreach (var p in TypeParameters) shadowed.Remove(p.Name);
+            map = shadowed;
+            if (map.Count == 0) return this;
+        }
+        var copy = new TsMethod(Name, TsType.Substitute(ReturnType, map), Parameters.Select(p => new TsParameter(p.Name, TsType.Substitute(p.Type, map))
+        {
+            HasDefault = p.HasDefault, DefaultValue = p.DefaultValue, IsRest = p.IsRest
+        }).ToList())
+        {
+            ManagedDeclaration = ManagedDeclaration, HasManagedBody = HasManagedBody, IsStatic = IsStatic, IsAsync = IsAsync,
+            IsAbstract = IsAbstract, IsPrivateName = IsPrivateName, RuntimeName = RuntimeName, AccessModifier = AccessModifier
+        };
+        copy.TypeParameters.AddRange(TypeParameters);
+        return copy;
     }
 }
 
