@@ -291,4 +291,67 @@ public sealed class OverloadTests
             abstract class A { abstract m(x: number): number; }
             export function main(): number { return 1; }
             """), e => e.Contains(MissingImplementation));
+
+    private const string DuplicateImplementation = "Duplicate function implementation 'f'";
+
+    [Fact]
+    public void ModuleLevelDuplicateImplementationIsADiagnosticNotAVerifierError() =>
+        Assert.Single(Rt08Harness.Errors("""
+            function f(): number { return 1; }
+            function f(): number { return 2; }
+            export function main(): number { return f(); }
+            """), e => e == DuplicateImplementation);
+
+    [Fact]
+    public void LocalDuplicateImplementationIsAnError() =>
+        Assert.Single(Rt08Harness.Errors("""
+            export function main(): number {
+                function f(): number { return 1; }
+                function f(): number { return 2; }
+                return f();
+            }
+            """), e => e == DuplicateImplementation);
+
+    [Fact]
+    public void DuplicateImplementationInASwitchBlockIsAnError() =>
+        Assert.Single(Rt08Harness.Errors("""
+            export function main(): number {
+                switch (1) { case 1: { function f(): number { return 1; } function f(): number { return 2; } return f(); } }
+                return 0;
+            }
+            """), e => e == DuplicateImplementation);
+
+    [Fact]
+    public async Task DuplicateImplementationFailsTheBuildWithTheDiagnostic()
+    {
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => Rt08Harness.Run<double>("""
+            function f(): number { return 1; }
+            function f(): number { return 2; }
+            export function main(): number { return f(); }
+            """));
+        Assert.Contains(DuplicateImplementation, failure.Message);
+        Assert.DoesNotContain("Bytecode verification", failure.Message);
+    }
+
+    [Fact]
+    public async Task SameNameInDifferentScopesIsNotADuplicate() =>
+        Assert.Equal(123, await Rt08Harness.Run<double>("""
+            function f(): number { return 100; }
+            function other(): number { function f(): number { return 20; } return f(); }
+            export function main(): number {
+                let r = f() + other();
+                { function f(): number { return 1; } r += f(); }
+                { function f(): number { return 2; } r += f(); }
+                return r;
+            }
+            """));
+
+    [Fact]
+    public void OverloadSignaturesPlusOneImplementationAreNotDuplicates() =>
+        Assert.DoesNotContain(Rt08Harness.Errors("""
+            function f(x: number): number;
+            function f(x: string): number;
+            function f(x: any): number { return 1; }
+            export function main(): number { return f(1); }
+            """), e => e.StartsWith("Duplicate function implementation"));
 }

@@ -1995,6 +1995,11 @@ public sealed partial class Binder
     private void CheckOverloadImplementations(IEnumerable<FunctionDeclarationSyntax> functions)
     {
         var declarations = functions.ToList();
+        // RT-57: two bodies of one name in a scope (tsc TS2393). Module level used to reach the verifier ('duplicate
+        // function name', no location); a local duplicate was silently accepted with the last one winning.
+        foreach (var group in declarations.Where(f => !f.IsOverloadSignature).GroupBy(f => f.Name))
+            foreach (var duplicate in group.Skip(1))
+                _diagnostics.Error($"Duplicate function implementation '{group.Key}'", duplicate.Range.Start, DiagnosticCode.TS2393);
         foreach (var group in declarations.Where(f => f.IsOverloadSignature).GroupBy(f => f.Name))
         {
             if (declarations.Any(f => !f.IsOverloadSignature && f.Name == group.Key))
