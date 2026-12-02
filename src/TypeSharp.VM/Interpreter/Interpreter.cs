@@ -3846,9 +3846,20 @@ public sealed partial class Interpreter
         Builtins.ArrayScriptError("TypeError",
             $"Cannot read properties of {(receiver is TsNull ? "null" : "undefined")} (reading '{key}')");
 
+    // Never leak CLR type names: heap values print as V8 does for a bare object or array.
+    private static string DescribeCallee(TsValue callee) => callee switch
+    {
+        TsNull => "null",
+        TsVoid => "undefined",
+        TsArrayValue => "[object Array]",
+        TsStringValue text => $"\"{text.Value}\"",
+        TsInt32Value or TsInt64Value or TsFloat64Value or TsBoolValue or TsDecimalValue => callee.ToString() ?? "value",
+        _ => "[object Object]",
+    };
+
     private static TsThrownException NotAFunctionError(TsValue callee) =>
         Builtins.ArrayScriptError("TypeError",
-            $"{(callee is TsNull ? "null" : callee is TsVoid ? "undefined" : callee.ToString())} is not a function");
+            $"{DescribeCallee(callee)} is not a function");
 
     private static TsThrownException NullishReadError(TsValue index) =>
         Builtins.ArrayScriptError("TypeError",

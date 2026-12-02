@@ -7268,6 +7268,29 @@ public class InterpreterTests
     }
 
     [Fact]
+    public void NullCall_SurvivesBytecodeRoundTrip()
+    {
+        var tokens = new TypeSharp.Syntax.Lexer("function main(): int32 { let o: any = null; try { o.f(); return 0; } catch (e: any) { return e instanceof TypeError ? 1 : 2; } }").Tokenize();
+        var bound = new TypeSharp.Semantics.Binder.Binder().Bind(new TypeSharp.Syntax.Parser.Parser(tokens).Parse());
+        var compiled = BytecodeCompiler.Compile(new IRGenerator().Generate(bound));
+        using var stream = new MemoryStream();
+        BytecodeSerializer.Serialize(stream, compiled);
+        stream.Position = 0;
+        var restored = BytecodeSerializer.Deserialize(stream);
+        BytecodeVerifier.Verify(restored);
+        var result = new TypeSharp.VM.Interpreter.Interpreter().Execute(restored, "main", null);
+        Assert.Equal(1, Assert.IsType<TsInt32Value>(result).Value);
+    }
+
+    [Fact]
+    public void BuiltinCallbackNullIsStillAHostError()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            Run("function main(): int32 { let a: any = [1]; a.map(null); return 1; }"));
+        Assert.Contains("Value 'null' is not callable", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void NullDotRead_ReturnsNull()
     {
         const string source = "function main(): int32 { let o: any = null; return o.x; }";

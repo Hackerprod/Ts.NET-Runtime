@@ -128,4 +128,56 @@ public sealed class NullishCallTests
             try { fetchNull().m(); return "no"; } catch (e: any) { return e.name + ":" + e.message; }
             """));
     }
+
+    [Fact]
+    public async Task NotAFunctionMessageNeverLeaksClrTypeNames()
+    {
+        Assert.Equal("TypeError:[object Object] is not a function", await Text("""
+            const f: any = {};
+            try { f(); return "no"; } catch (e: any) { return e.name + ":" + e.message; }
+            """));
+        Assert.Equal("TypeError:[object Array] is not a function", await Text("""
+            const f: any = [1];
+            try { f(); return "no"; } catch (e: any) { return e.name + ":" + e.message; }
+            """));
+        Assert.Equal("TypeError:\"str\" is not a function", await Text("""
+            const f: any = "str";
+            try { f(); return "no"; } catch (e: any) { return e.name + ":" + e.message; }
+            """));
+    }
+
+    [Fact]
+    public async Task ThrownErrorIsATypeErrorInstance() =>
+        Assert.Equal("yes", await Text("""
+            const o: any = null;
+            try { o.m(); return "no"; } catch (e: any) { return e instanceof TypeError ? "yes" : "other"; }
+            """));
+
+    [Fact]
+    public async Task DeleteOnAssertedUndefinedThrows() =>
+        Assert.Equal("TypeError:Cannot convert undefined or null to object", await Text("""
+            const o: { x?: number } | undefined = undefined;
+            try { delete o!.x; return "no"; } catch (e: any) { return e.name + ":" + e.message; }
+            """));
+
+    [Fact]
+    public async Task CallThroughAbsentMapEntryThrows() =>
+        Assert.Equal("TypeError", await Text("""
+            const m = new Map<string, () => number>();
+            try { m.get("a")!(); return "no"; } catch (e: any) { return e.name; }
+            """));
+
+    [Fact]
+    public async Task CallThroughAbsentRecordEntryThrows() =>
+        Assert.Equal("TypeError", await Text("""
+            const r: Record<string, () => number> = {};
+            try { r["a"](); return "no"; } catch (e: any) { return e.name; }
+            """));
+
+    [Fact]
+    public async Task CallOfANullClassFieldCallbackThrows() =>
+        Assert.Equal("TypeError", await Text("""
+            class H { cb: (() => number) | null = null; run(): number { return this.cb!(); } }
+            try { return String(new H().run()); } catch (e: any) { return e.name; }
+            """));
 }

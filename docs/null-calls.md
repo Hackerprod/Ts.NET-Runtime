@@ -31,8 +31,15 @@ Diferencia con V8: el tiempo de ejecución no conserva el texto fuente de la exp
 - Llamadas y `delete` sobre receptores válidos, métodos de objetos del anfitrión, etiquetas de método separadas (`TypedDotTag`), y los callbacks nativos con callee nulo (`Array.from(x, null)`, `sort(null)`, `reduce`): conservan sus mensajes y tipos de excepción actuales (`Value 'null' is not callable` desde dentro de un builtin).
 - Desestructurar una fuente nula: etapa 3.
 
-## Límite conocido
+## Límites conocidos (etapa 3)
 
-Las llamadas a métodos de clase con receptor tipado (`const c: C | null = null; c!.m()`, o `this.m()` dentro de un método separado de su objeto) se compilan como llamadas directas a `C::m` y no pasan por el despacho dinámico: siguen ejecutando el método con `this` nulo. Cubrirlas necesita una marca en el IR (guardia de receptor en cada llamada tipada) y queda para la etapa 3 o un seguimiento propio.
+Receptores tipados con valor nulo siguen fuera de esta etapa, porque no pasan por el despacho dinámico:
+
+- Métodos de clase: `const c: C | null = null; c!.m()` y `this.m()` dentro de un método separado de su objeto se compilan como llamada directa a `C::m` y ejecutan el método con `this` nulo.
+- Métodos de tipos nativos con receptor tipado nulo: `a!.map(f)` sobre un arreglo nulo sigue lanzando `InvalidOperationException` del anfitrión ("'Array::map' requires an array receiver, got null"); `s!.toUpperCase()`, `m!.get(k)` y `d!.getTime()` sobre `String`, `Map` o `Date` nulos lanzan errores capturables pero con texto propio ("String method requires a String receiver", "Receiver is not a Map/Date"), no `TypeError` de V8. `a!.length` sobre un arreglo nulo devuelve `null` (lectura).
+
+Cubrirlos exige una guardia de receptor en el IR (solo para receptores estáticamente anulables o con `!`) y va junto con la política de lecturas de la etapa 3, bajo su opción.
+
+El texto de "no es una función" nunca muestra nombres de tipos CLR: objeto `[object Object]`, arreglo `[object Array]`, cadena entre comillas.
 
 No hay opción de configuración ni variable de entorno en esta etapa: el cambio es incondicional.
