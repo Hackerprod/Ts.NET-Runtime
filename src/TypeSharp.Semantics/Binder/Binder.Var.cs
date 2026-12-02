@@ -180,7 +180,8 @@ public sealed partial class Binder
         _varScopes.Pop();
         if (varScope.Prelude.Count > 0 && bound is BoundBlockStatement block)
         {
-            var statements = varScope.Prelude.Select(v => (BoundNode)new BoundVariableDeclaration(v, null)).ToList();
+            // Initialised to undefined (not null) so a read through a closure before the first assignment sees undefined.
+            var statements = varScope.Prelude.Select(v => (BoundNode)new BoundVariableDeclaration(v, new BoundLiteralExpression(null, TsType.Undefined))).ToList();
             statements.AddRange(block.Statements);
             return new BoundBlockStatement(statements);
         }

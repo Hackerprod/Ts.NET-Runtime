@@ -1,6 +1,6 @@
 # RT-51: `var` y el operador coma
 
-Sin cambio de bytecode ni de versión de imagen, sin opcodes ni builtins nuevos. Los programas que ya compilaban no cambian de significado; lo que antes era un error de compilación ahora funciona.
+Sin opcodes ni builtins nuevos ni cambio de versión de imagen. El bytecode de los programas que no usan `var` ni coma no cambia (GC 570, ejemplos y plantillas idénticos). Una función con `for (var ...)` que ya compilaba emite ahora bytecode distinto (la variable se eleva a la función en lugar de ser local del `for`) con los mismos resultados (`3,3,3`). Un único programa que compilaba cambia de significado: `let i = 5; for (var i = 0; ...)` daba un resultado erróneo en silencio y ahora es un error de compilación (como en JavaScript). Lo que antes era un error de compilación ahora funciona.
 
 ## Operador coma
 
@@ -34,6 +34,8 @@ Dentro de funciones (declaraciones, flechas, métodos, constructores, accesores,
 
 ### Límites
 
+- `var e = 2` dentro de `catch (e)` asigna la variable `e` de la función, no el parámetro del `catch` (`var e = 1; try { throw 5 } catch (e) { var e = 2 } return e` da 2; JavaScript, Anexo B, da 1).
+- Un `var` de nivel de módulo se lee como un `let`: leerlo antes de su declaración es un error de compilación, no `undefined`.
 - Desestructuración con `var` (`var [a, b] = ...`, `var { a } = ...`) se rechaza con `'var' destructuring is not supported; use 'let' or 'const'` (antes era un error de sintaxis; no se acepta con semántica de `let`).
 - Un uso de una variable `var` a nivel de módulo desde una función declarada antes de ella es `Undefined symbol`, igual que con `let`.
 - La comprobación de choques ignora los nombres de desestructuraciones `let`/`const` y el parámetro de `catch`; un `function` homónimo en el nivel superior de una función es error aquí aunque JavaScript lo permita.

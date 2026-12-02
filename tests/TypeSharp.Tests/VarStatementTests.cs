@@ -89,6 +89,18 @@ public sealed class VarStatementTests
         Assert.Equal("undefined,0,1", await InMain("const out: string[] = []; for (let k = 0; k < 3; k++) { out.push(String(z)); var z = k; } return out.join(',');"));
 
     [Fact]
+    public async Task ReadThroughACapturedPathBeforeAssignmentIsUndefinedNotNull() =>
+        Assert.Equal("undefined|true|8", await Run("""
+            function f(): string {
+              function g(): any { return z; }
+              const r = g();
+              var z = 8;
+              return typeof r + '|' + (r === undefined) + '|' + g();
+            }
+            export function main(): string { return f(); }
+            """));
+
+    [Fact]
     public async Task ParameterNamedLikeTheVarIsReused() =>
         Assert.Equal("7|5", await Run("function f(a: number): number { var a; return a; } function g(a: number): number { var a = 5; return a; } export function main(): string { return f(7) + '|' + g(7); }"));
 
