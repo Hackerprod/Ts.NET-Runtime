@@ -7691,8 +7691,9 @@ public sealed partial class Binder
     }
 
     // RT-59: the member of an expected union that a fresh literal is bound against. null, undefined
-    // and never members are ignored; an array literal picks the member whose shape fits; no unique
-    // member leaves the union untouched, so the existing diagnostics are unchanged.
+    // and never members are ignored; an array literal picks the member whose shape fits, an object
+    // literal the one its discriminants and property names select; no unique member leaves the
+    // union untouched, so the existing diagnostics are unchanged.
     private TsType PickContextualMember(ExpressionSyntax expression, TsType expected)
     {
         if (expression is not (ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax))
@@ -7703,8 +7704,31 @@ public sealed partial class Binder
         return expression switch
         {
             ArrayLiteralExpressionSyntax array => PickUnionArrayMember(array, union),
+            ObjectLiteralExpressionSyntax obj => PickUnionObjectMember(obj, union),
             _ => union
         };
+    }
+
+    // Object literal against a union of object types: the members are filtered by the literal
+    // (discriminant) values of the properties given as literals, then by the property names. Only a
+    // unique match is taken; otherwise the union is left alone and the diagnostics are unchanged.
+    private static TsType PickUnionObjectMember(ObjectLiteralExpressionSyntax obj, TsUnionType union)
+    {
+        var candidates = union.Types.OfType<TsInterfaceType>().ToList();
+        if (candidates.Count == 0)
+            return union;
+        foreach (var prop in obj.Properties)
+        {
+            if (prop is ObjectSpreadPropertySyntax or ComputedObjectPropertySyntax || prop.Value is not LiteralExpressionSyntax lit)
+                continue;
+            var narrowed = candidates.Where(c => c.TryFindProperty(prop.Key, out var p) &&
+                p.Type is TsLiteralType lt && Equals(lt.Value?.ToString(), lit.Token.Value?.ToString())).ToList();
+            if (narrowed.Count > 0)
+                candidates = narrowed;
+        }
+        var keys = obj.Properties.Where(p => p is not (ObjectSpreadPropertySyntax or ComputedObjectPropertySyntax)).Select(p => p.Key).ToList();
+        var byKeys = candidates.Where(c => keys.All(k => c.TryFindProperty(k, out _))).ToList();
+        return byKeys.Count == 1 ? byKeys[0] : candidates.Count == 1 ? candidates[0] : union;
     }
 
     private static bool ElementFitsSyntactically(ExpressionSyntax element, TsType elementType)

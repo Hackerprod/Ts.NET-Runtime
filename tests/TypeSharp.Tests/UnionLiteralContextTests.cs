@@ -152,6 +152,49 @@ public sealed class UnionLiteralContextTests
         Assert.Empty(Rt08Harness.Errors(K + "new K([1, 2.5]);"));
     }
 
+    private const string Shapes = """
+        interface A { k: "a"; v: number[]; }
+        interface B { k: "b"; w: string; }
+        interface C { x: number[]; }
+        interface D { y: string[]; }
+        type S = A | B;
+        type T = C | D;
+        """;
+
+    [Fact]
+    public async Task DiscriminatedObjectUnionPicksByLiteralValue()
+    {
+        Assert.Equal("2,z,1,2,2", await Run(Shapes + """
+
+            function f(s: S): string { return s.k === "a" ? s.v.length + "" : s.w; }
+            function g(s: S | null): string { return s!.k; }
+            export function main(): string {
+                const a: S = { k: "a", v: [1, 2] };
+                const arr: S[] = [{ k: "a", v: [1] }, { k: "b", w: "x" }];
+                return J([f({ k: "a", v: [1, 2] }), f({ k: "b", w: "z" }), g({ k: "a", v: [1] }).length, a.k === "a" ? a.v.length : 0, arr.length]);
+            }
+            """));
+    }
+
+    [Fact]
+    public void WrongObjectLiteralsStillError()
+    {
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "const s: S = { k: 'a', v: ['x'] };"));
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "const s: S = { k: 'b', v: [1] };"));
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "const s: S = { k: 'c', w: 'x' };"));
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "const s: S = { k: 'a', v: [1], extra: 1 };"));
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "function f(s: S) {} f({ k: 'a', v: ['x'] });"));
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "function f(s: T | null) {} f({ x: ['a'] });"));
+        Assert.NotEmpty(Rt08Harness.Errors(Shapes + "function f(s: T | null) {} f({ z: [1] });"));
+    }
+
+    [Fact]
+    public void ValidObjectUnionsHaveNoDiagnostics()
+    {
+        Assert.Empty(Rt08Harness.Errors(Shapes + "const s: S = { k: 'a', v: [1, 2] }; const t: S = { k: 'b', w: 'q' };"));
+        Assert.Empty(Rt08Harness.Errors(Shapes + "function f(s: T | null) {} f({ x: [1] }); f({ y: ['a'] }); f(null);"));
+    }
+
     [Fact]
     public void WrongLiteralsStillError()
     {
