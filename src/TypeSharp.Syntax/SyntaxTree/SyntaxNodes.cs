@@ -104,6 +104,8 @@ public enum SyntaxNodeType
 
     // Appended at the end so the numeric values of the existing members do not move.
     OmittedExpression,
+    // RT-51: comma operator.
+    SequenceExpression,
 }
 
 public abstract class SyntaxNode
@@ -348,6 +350,20 @@ public sealed class ConditionalExpressionSyntax : ExpressionSyntax
     }
 
     public override IEnumerable<SyntaxNode> GetChildren() => new SyntaxNode[] { Condition, WhenTrue, WhenFalse };
+}
+
+/// <summary>RT-51: comma operator `a, b, c` (for headers, statement position, parentheses).</summary>
+public sealed class SequenceExpressionSyntax : ExpressionSyntax
+{
+    public IReadOnlyList<ExpressionSyntax> Expressions { get; }
+
+    public SequenceExpressionSyntax(IReadOnlyList<ExpressionSyntax> expressions, SourceRange range)
+        : base(SyntaxNodeType.SequenceExpression, range)
+    {
+        Expressions = expressions;
+    }
+
+    public override IEnumerable<SyntaxNode> GetChildren() => Expressions;
 }
 
 public sealed class AssignmentExpressionSyntax : ExpressionSyntax

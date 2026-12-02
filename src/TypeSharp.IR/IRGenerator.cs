@@ -607,6 +607,9 @@ public sealed partial class IRGenerator
                 CollectCaptureInfo(assign.Target);
                 CollectCaptureInfo(assign.Value);
                 break;
+            case BoundSequenceExpression sequence:
+                foreach (var part in sequence.Expressions) CollectCaptureInfo(part);
+                break;
             case BoundConditionalExpression cond:
                 CollectCaptureInfo(cond.Condition);
                 CollectCaptureInfo(cond.WhenTrue);
@@ -746,6 +749,8 @@ public sealed partial class IRGenerator
                 return ContainsCapturedThis(call.Callee) || call.Arguments.Any(ContainsCapturedThis);
             case BoundAssignmentExpression assign:
                 return ContainsCapturedThis(assign.Target) || ContainsCapturedThis(assign.Value);
+            case BoundSequenceExpression sequence:
+                return sequence.Expressions.Any(ContainsCapturedThis);
             case BoundConditionalExpression cond:
                 return ContainsCapturedThis(cond.Condition)
                     || ContainsCapturedThis(cond.WhenTrue)
@@ -1980,6 +1985,14 @@ public sealed partial class IRGenerator
             case BoundIterableValuesExpression iterable:
                 GenerateExpression(iterable.Source);
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.IterableValues));
+                break;
+            case BoundSequenceExpression sequence:
+                for (int i = 0; i < sequence.Expressions.Count; i++)
+                {
+                    GenerateExpression(sequence.Expressions[i]);
+                    if (i < sequence.Expressions.Count - 1)
+                        _currentBlock!.Instructions.Add(new Instruction(Opcode.Pop));
+                }
                 break;
             case BoundConditionalExpression cond:
                 GenerateConditional(cond);

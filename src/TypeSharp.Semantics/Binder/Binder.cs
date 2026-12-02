@@ -5028,6 +5028,7 @@ public sealed partial class Binder
             MemberAccessExpressionSyntax member => BindMemberAccess(member),
             AssignmentExpressionSyntax assign => BindAssignment(assign),
             ConditionalExpressionSyntax cond => BindConditional(cond),
+            SequenceExpressionSyntax seq => new BoundSequenceExpression(seq.Expressions.Select(BindExpression).ToList()),
             NewExpressionSyntax newExpr => BindNew(newExpr),
             ThisExpressionSyntax thisExpr => BindThis(thisExpr),
             OmittedExpressionSyntax omitted => BindOmitted(omitted),

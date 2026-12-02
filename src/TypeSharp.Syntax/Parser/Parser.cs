@@ -1563,7 +1563,15 @@ public sealed class Parser
             // pasaba `false` siempre y `for (const i = 0; ...)` se ligaba
             // como `let`: el símbolo perdía `IsConst`, no se plegaba y
             // ningún diagnóstico de `const` disparaba sobre él.
-            initializer = ParseVariableStatement(Check(TokenKind.ConstKeyword));
+            if (Check(TokenKind.LetKeyword) || Check(TokenKind.ConstKeyword) || IsVarDeclarationStart())
+                initializer = ParseVariableStatement(Check(TokenKind.ConstKeyword));
+            else
+            {
+                // RT-51: expression initializer, comma allowed: for (i = 0, j = 5; ...)
+                var initExpr = ParseCommaExpression();
+                Expect(TokenKind.Semicolon);
+                initializer = new ExpressionStatementSyntax(initExpr, initExpr.Range);
+            }
         }
         else
         {
@@ -1580,7 +1588,7 @@ public sealed class Parser
         ExpressionSyntax? iterator = null;
         if (!Check(TokenKind.CloseParen))
         {
-            iterator = ParseExpression();
+            iterator = ParseCommaExpression();
         }
         Expect(TokenKind.CloseParen);
 
@@ -1793,7 +1801,7 @@ public sealed class Parser
 
     private ExpressionStatementSyntax ParseExpressionStatement()
     {
-        var expr = ParseExpression();
+        var expr = ParseCommaExpression();
         if (Check(TokenKind.Semicolon)) Advance();
         return new ExpressionStatementSyntax(expr, expr.Range);
     }
@@ -1811,6 +1819,30 @@ public sealed class Parser
     {
         return ParseAssignment();
     }
+
+    // RT-51: comma operator. Only entered where a comma cannot be an argument/element/declarator
+    // separator: for headers, expression statements and parenthesised expressions.
+    // `return a, b;` and `throw a, b;` are not supported (they keep ParseExpression).
+    private ExpressionSyntax ParseCommaExpression()
+    {
+        var first = ParseAssignment();
+        if (!Check(TokenKind.Comma)) return first;
+        var list = new List<ExpressionSyntax> { first };
+        while (Check(TokenKind.Comma))
+        {
+            Advance();
+            list.Add(ParseAssignment());
+        }
+        return new SequenceExpressionSyntax(list, new SourceRange(first.Range.Start, list[^1].Range.End));
+    }
+
+    // RT-51: `var` is a contextual keyword recognised only at the start of a statement or `for`
+    // initialiser, when a binding name (or pattern) follows. Everywhere else it stays an ordinary
+    // identifier, so `.var`, `{ var: 1 }` and a class member called `var` keep parsing.
+    private bool IsVarDeclarationStart() =>
+        Check(TokenKind.Identifier) && Peek().Text == "var" &&
+        (IsMemberNameToken(Peek(1).Kind) ||
+         Peek(1).Kind is TokenKind.OpenBracket or TokenKind.OpenBrace && Peek(1).Location.Line == Peek().Location.Line);
 
     private ExpressionSyntax ParseAssignment()
     {
@@ -2412,7 +2444,7 @@ public sealed class Parser
                 return arrow;
 
             Advance();
-            var expr = ParseExpression();
+            var expr = ParseCommaExpression();
             Expect(TokenKind.CloseParen);
             if (expr is SuperExpressionSyntax super)
                 super.WasParenthesized = true;

@@ -140,6 +140,8 @@ public enum BoundNodeKind
     SourceFile,
     NormalizeObjectRestKeyExpression,
     LoadObjectRestKeyExpression,
+    // RT-51: comma operator.
+    SequenceExpression,
 }
 
 // Bound expressions
@@ -512,6 +514,17 @@ public sealed class BoundConditionalExpression : BoundNode
         Condition = condition;
         WhenTrue = whenTrue;
         WhenFalse = whenFalse;
+    }
+}
+
+public sealed class BoundSequenceExpression : BoundNode
+{
+    public IReadOnlyList<BoundNode> Expressions { get; }
+
+    public BoundSequenceExpression(IReadOnlyList<BoundNode> expressions)
+        : base(BoundNodeKind.SequenceExpression, expressions[^1].Type)
+    {
+        Expressions = expressions;
     }
 }
 
