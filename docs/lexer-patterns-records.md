@@ -19,7 +19,7 @@ El lexer decide entre regex y división según el token significativo anterior y
 Ahora se lexan como un solo token. El binder ya los desazucaraba a `x = x op y`, por lo que: escriben siempre (también si no cambia el valor),
 y evaluarían dos veces el objeto y la clave del destino, así que un destino con efectos (llamadas, `++`/`--`, asignaciones: `arr[i++] ??= 1`, `g().x ??= 1`, `o[f()] ??= v`)
 es un error de compilación ("must not contain calls..."): hay que sacar el receptor o la clave a una variable local. Destinos simples (identificador, miembro, índice con operandos sin efectos) son correctos y el lado derecho solo se evalúa cuando hace falta. No estrechan el tipo (`x ??= 3` deja `x: number | null`;
-RT-10 pendiente). `||` y `&&` tienen tipo `bool` en este motor, así que `||=` y `&&=` solo valen sobre `boolean`; sobre `number` es error de tipos.
+RT-10 pendiente). Desde RT-53 `||` y `&&` tienen el tipo del operando que devuelven (ver [`logical-overloads.md`](logical-overloads.md)), así que `||=` y `&&=` valen sobre `boolean`, `number`, `string`, miembros e índices; un lado derecho que no encaja sigue siendo error de tipos. Tampoco estrechan el tipo del destino (RT-10).
 
 ## RT-40: `f(undefined)` con parámetro por defecto u opcional
 

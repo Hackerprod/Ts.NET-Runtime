@@ -15,7 +15,7 @@ public sealed class LogicalAssignmentTests
         Assert.Equal(0, await Body("let x: number | null = 0; x ??= 3; return x ?? -1;"));
     }
 
-    // `||` and `&&` have type bool in this engine, so `||=` / `&&=` need a bool target.
+    // RT-53: `||` / `&&` evaluate to an operand, so `||=` / `&&=` work on booleans, numbers, strings, members and indexes.
     [Fact]
     public async Task OrAssignmentOnBooleans()
     {
@@ -33,8 +33,40 @@ public sealed class LogicalAssignmentTests
     }
 
     [Fact]
-    public void NonBooleanTargetIsATypeError() =>
-        Assert.Contains(Rt08Harness.Errors("let x: number = 0; x ||= 3;"), e => e.Contains("Cannot assign 'bool' to variable of type 'number'"));
+    public async Task OrAssignmentOnNumbersStringsAndNullableArrays()
+    {
+        Assert.Equal(3, await Body("let n: number = 0; n ||= 3; return n;"));
+        Assert.Equal(2, await Body("let n: number = 2; n ||= 3; return n;"));
+        Assert.Equal(4, await Body("let n: number = 0; return (n ||= 4);"));
+        Assert.Equal(1, await Body("let s: string = \"\"; s ||= \"z\"; return s === \"z\" ? 1 : 0;"));
+        Assert.Equal(1, await Body("let s: string = \"a\"; s ||= \"z\"; return s === \"a\" ? 1 : 0;"));
+        Assert.Equal(1, await Body("let a: number[] | null = null; a ||= []; return a === null ? 0 : 1;"));
+    }
+
+    [Fact]
+    public async Task AndAssignmentOnNumbersStringsAndMembers()
+    {
+        Assert.Equal(0, await Body("let n: number = 0; n &&= 6; return n;"));
+        Assert.Equal(6, await Body("let n: number = 2; n &&= 6; return n;"));
+        Assert.Equal(1, await Body("let s: string = \"a\"; s &&= \"b\"; return s === \"b\" ? 1 : 0;"));
+        Assert.Equal(1, await Body("let s: string = \"\"; s &&= \"b\"; return s === \"\" ? 1 : 0;"));
+        Assert.Equal(46, await Body("const o: { c: number; d: number } = { c: 0, d: 2 }; o.c ||= 4; o.d &&= 6; return o.c * 10 + o.d;"));
+        Assert.Equal(7, await Body("const r: Record<string, number> = { a: 0 }; r[\"a\"] ||= 7; return r[\"a\"];"));
+    }
+
+    // RT-53: replaces NonBooleanTargetIsATypeError. A mismatching right side is still a type error.
+    [Fact]
+    public void MismatchedRightSideIsStillATypeError()
+    {
+        Assert.Contains(Rt08Harness.Errors("let x: number = 0; x ||= \"s\";"), e => e.Contains("Cannot assign 'number | 's'' to variable of type 'number'"));
+        Assert.Contains(Rt08Harness.Errors("let x: string = \"a\"; x &&= 5;"), e => e.Contains("to variable of type 'string'"));
+        Assert.Empty(Rt08Harness.Errors("let x: number = 0; x ||= 3;"));
+    }
+
+    // Documented limit (RT-10): neither `x = x || d` nor `x ||= d` narrows `x` afterwards.
+    [Fact]
+    public void LogicalAssignmentDoesNotNarrowTheTarget() =>
+        Assert.Contains(Rt08Harness.Errors("let x: number | null = null; x ||= 3; const y = x + 1;"), e => e.Contains("Operator '+'"));
 
     [Fact]
     public async Task MemberAndIndexTargets() =>

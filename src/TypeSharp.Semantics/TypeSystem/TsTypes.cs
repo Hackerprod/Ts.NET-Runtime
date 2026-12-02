@@ -510,6 +510,7 @@ public sealed class TsLiteralType : TsType
     public TsType BaseType { get; }
     public override string Name => Value switch
     {
+        string { Length: 0 } => "\"\"",
         string text => $"'{text}'",
         bool flag => flag ? "true" : "false",
         null => "null",

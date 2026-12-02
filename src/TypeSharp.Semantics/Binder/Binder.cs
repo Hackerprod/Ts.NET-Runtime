@@ -4782,7 +4782,10 @@ public sealed partial class Binder
         // conditions the way TypeScript allows; TypeSharp's strict primitives
         // (int32, float64, …) still require an explicit bool.
         var type = WidenLiteralType(condition.Type);
-        bool allowed = type == TsType.Bool || type == TsType.Void ||
+        // RT-53: `a || b` / `a && b` carry an operand's type now; written directly as a condition they stay as lenient
+        // as before. A stored `const both = u && v; if (both)` with strict int32/float64 is rejected like `if (u)`.
+        bool allowed = condition is BoundBinaryExpression { Operator: TokenKind.PipePipe or TokenKind.AmpersandAmpersand } ||
+                       type == TsType.Bool || type == TsType.Void ||
                        type is TsAnyType or TsNullableType or TsNullType or TsUndefinedType or TsUnionType ||
                        type == TsType.Number || type == TsType.String ||
                        type is TsArrayType or TsClassType or TsInterfaceType or TsFunctionType;
@@ -5130,7 +5133,15 @@ public sealed partial class Binder
             return BindDeclaredInstanceof(bin);
         var left = BindExpression(bin.Left);
         var right = BindRightOperand(bin, expected);
-        var resultType = InferBinaryResultType(left.Type, right.Type, bin.OperatorToken.Kind);
+        var leftType = left.Type;
+        var rightType = right.Type;
+        if (bin.OperatorToken.Kind is TokenKind.PipePipe or TokenKind.AmpersandAmpersand && !HasLiteralMember(expected))
+        {
+            // RT-53: like `c ? 1 : 2`, a fresh literal operand does not make a literal union (`c && 1 || 2` is a number).
+            if (left is BoundLiteralExpression) leftType = WidenLiteralType(leftType);
+            if (right is BoundLiteralExpression) rightType = WidenLiteralType(rightType);
+        }
+        var resultType = InferBinaryResultType(leftType, rightType, bin.OperatorToken.Kind);
 
         if (resultType == TsType.Void && left.Type != TsType.Void && right.Type != TsType.Void)
         {
@@ -9241,6 +9252,8 @@ public sealed partial class Binder
     // Type inference helpers
     private static TsType InferBinaryResultType(TsType left, TsType right, TokenKind op)
     {
+        if (op is TokenKind.PipePipe or TokenKind.AmpersandAmpersand)
+            return InferLogicalResultType(left, right, op == TokenKind.PipePipe);
         var widenedLeft = WidenLiteralType(left);
         var widenedRight = WidenLiteralType(right);
 
@@ -9319,6 +9332,142 @@ public sealed partial class Binder
             TokenKind.Slash or TokenKind.Percent when IsIntegerClass(left) && IsIntegerClass(right) => TsType.Number,
             _ => left.IsNumeric && right.IsNumeric ? WiderNumeric(left, right) : TsType.Void
         };
+    }
+
+    // RT-53: `A || B` is Truthy(A) | B and `A && B` is Falsy(A) | B: the value of an operand, never a coerced bool.
+    private static TsType InferLogicalResultType(TsType left, TsType right, bool isOr)
+    {
+        if (left is TsAnyType || right is TsAnyType)
+            return TsType.Any;
+        if ((left is NativeTextEncoderType || right is NativeTextEncoderType) && !ReferenceEquals(left, right))
+            return TsType.Any;
+        var members = new List<TsType>();
+        members.AddRange(LogicalLeftMembers(left, isOr));
+        members.Add(right);
+        return ReduceLogicalUnion(members);
+    }
+
+    private static bool HasLiteralMember(TsType? type) => type switch
+    {
+        TsLiteralType => true,
+        TsUnionType union => union.Types.Any(HasLiteralMember),
+        TsNullableType nullable => HasLiteralMember(nullable.ElementType),
+        _ => false
+    };
+
+    private static bool IsFalsyLiteral(TsLiteralType literal) => literal.Value switch
+    {
+        bool b => !b,
+        string s => s.Length == 0,
+        null => true,
+        double d => d == 0 || double.IsNaN(d),
+        System.Numerics.BigInteger big => big.IsZero,
+        IConvertible c => Convert.ToDouble(c, System.Globalization.CultureInfo.InvariantCulture) == 0,
+        _ => false
+    };
+
+    // The part of `type` that survives (`||`: is truthy) or can short-circuit (`&&`: may be falsy).
+    // A `T?` source contributes its null as `new TsNullableType(TsType.Never)`: the engine's nullable also means
+    // "optional", so ReduceLogicalUnion drops that null when `undefined` is present (see there).
+    private static IEnumerable<TsType> LogicalLeftMembers(TsType type, bool isOr)
+    {
+        switch (type)
+        {
+            case TsNeverType:
+                yield break;
+            case TsNullableType nullable:
+                if (!isOr) yield return new TsNullableType(TsType.Never);
+                foreach (var member in LogicalLeftMembers(nullable.ElementType, isOr)) yield return member;
+                yield break;
+            case TsUnionType union:
+                foreach (var part in union.Types)
+                    foreach (var member in LogicalLeftMembers(part, isOr)) yield return member;
+                yield break;
+            case TsNullType or TsUndefinedType:
+                if (!isOr) yield return type;
+                yield break;
+            case TsLiteralType literal:
+                if (IsFalsyLiteral(literal) != isOr) yield return type;
+                yield break;
+            case TsPrimitiveType { Name: "void" }:
+                if (!isOr) yield return type;
+                yield break;
+            case TsPrimitiveType { Name: "bool" }:
+                yield return new TsLiteralType(isOr, TsType.Bool);
+                yield break;
+            case TsPrimitiveType { Name: "string" }:
+                yield return isOr ? type : new TsLiteralType("", TsType.String);
+                yield break;
+            case TsPrimitiveType or TsEnumType or TsTypeParameter or TsUnknownType:
+                yield return type; // numbers may be 0/NaN: no literal 0 type, so the declared type stays
+                yield break;
+            default: // objects, arrays, functions, classes: always truthy
+                if (isOr) yield return type;
+                yield break;
+        }
+    }
+
+    private static bool IsPlainNumberClass(TsType t) =>
+        t is TsPrimitiveType { IsNumericType: true } && !IsBigIntClass(t) && t != TsType.Decimal;
+
+    private static TsType ReduceLogicalUnion(List<TsType> raw)
+    {
+        var flat = new List<TsType>();
+        bool nullFromNullable = false;
+        void Add(TsType t)
+        {
+            switch (t)
+            {
+                case TsUnionType u: foreach (var m in u.Types) Add(m); break;
+                case TsNullableType n: Add(n.ElementType); nullFromNullable = true; break;
+                case TsNeverType: break;
+                default: flat.Add(t); break;
+            }
+        }
+        foreach (var t in raw) Add(t);
+        if (flat.Any(t => t is TsUnknownType)) return TsType.Unknown;
+        // `T?` is also the engine's "optional" (`o.s` of `s?: string`): with `undefined` already in the result its
+        // null would only make `o && o.s` unassignable to `string | undefined`, so it is not materialised.
+        if (nullFromNullable && !flat.Any(t => t is TsUndefinedType))
+            flat.Add(TsType.Null);
+
+        TsType? number = null;
+        foreach (var t in flat.Where(IsPlainNumberClass))
+            number = number == null ? t : WiderNumeric(number, t);
+        bool hasNumberPrim = number != null;
+        if (hasNumberPrim)
+            foreach (var l in flat.OfType<TsLiteralType>().Where(l => IsPlainNumberClass(l.BaseType)))
+                number = WiderNumeric(number!, l.BaseType);
+
+        var result = new List<TsType>();
+        bool numberPlaced = false;
+        foreach (var t in flat)
+        {
+            TsType item = t;
+            if (hasNumberPrim && (IsPlainNumberClass(t) || t is TsLiteralType { BaseType: var b } && IsPlainNumberClass(b)))
+            {
+                if (numberPlaced) continue;
+                numberPlaced = true;
+                item = number!;
+            }
+            else if (t is TsLiteralType lit && flat.Any(o => o is TsPrimitiveType && o.Equals(lit.BaseType)))
+                continue; // 'x' | string is string, true | boolean is boolean
+            result.Add(item);
+        }
+        result = DistinctTypes(result);
+        // `x || []`: the fresh empty literal is any[], absorbed by a concrete array member.
+        if (result.Any(t => t is TsArrayType { ElementType: not TsAnyType }))
+            result.RemoveAll(t => t is TsArrayType { ElementType: TsAnyType });
+        if (result.Any(t => t is TsLiteralType { Value: true }) && result.Any(t => t is TsLiteralType { Value: false }))
+            result = DistinctTypes(result.Where(t => t is not TsLiteralType { BaseType: var bb } || !bb.Equals(TsType.Bool)).Append(TsType.Bool).ToList());
+
+        if (result.Count == 0) return TsType.Never;
+        if (result.Count == 1) return result[0];
+        // `T | null` keeps the engine's nullable form.
+        if (result.Count == 2 && result.Count(t => t is TsNullType) == 1 &&
+            result.First(t => t is not TsNullType) is { } core && core is not TsUndefinedType)
+            return new TsNullableType(core);
+        return new TsUnionType(result);
     }
 
     // Mixed numeric operands take the wider side (int32 literal + number
