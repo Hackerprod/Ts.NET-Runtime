@@ -158,6 +158,30 @@ public sealed class ObjectLiteralWideningTests
         Assert.Empty(Rt08Harness.Errors("const C = { n: 0 } as const; const x: 0 = C.n;"));
     }
 
+    [Fact]
+    public void AsConstOnAnArrayOfObjectsKeepsTheLiterals()
+    {
+        // Base kept the literal; the object-literal change must not widen it.
+        Assert.NotEmpty(Rt08Harness.Errors("const o = [{ k: \"a\" }] as const; const y: \"b\" = o[0].k;"));
+        Assert.Empty(Rt08Harness.Errors("const o = [{ k: \"a\" }] as const; const y: \"a\" = o[0].k;"));
+    }
+
+    [Fact]
+    public void TypeAssertionsAreNotWidened()
+    {
+        // `v as "a" | "b"` states the type, so the property keeps it and "c" is still rejected (as on base).
+        Assert.NotEmpty(Rt08Harness.Errors("const v: string = \"a\"; const o = { k: v as \"a\" | \"b\" }; o.k = \"c\";"));
+        Assert.Empty(Rt08Harness.Errors("const v: string = \"a\"; const o = { k: v as \"a\" | \"b\" }; o.k = \"b\";"));
+        Assert.NotEmpty(Rt08Harness.Errors("const o = { k: \"a\" as const }; o.k = \"b\";"));
+    }
+
+    [Fact]
+    public void AnUntypedLiteralIsAcceptedByAPlainLiteralUnionFieldKnownLeniency()
+    {
+        // String fields are leniently assignable to a literal union, so an untyped { k: "z" } now reaches S.
+        Assert.Empty(Rt08Harness.Errors("interface S { k: \"a\" | \"b\"; } function f(s: S) {} const o = { k: \"z\" }; f(o);"));
+    }
+
     // ---- limitations of the int32 rule (RT-60b): all of these are compile errors that name int32 ----
 
     [Theory]

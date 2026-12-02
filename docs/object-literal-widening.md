@@ -21,7 +21,7 @@ La regla es la de un literal fresco (RT-53): solo se ensancha un literal escrito
 
 ## Por qué int32 y no number
 
-Un literal entero se ensancha a `int32`, su tipo base, igual que los elementos de `[1, 2]`. **No** coincide con `let x = 0`, que es `float64`. El motor ya era inconsistente entre ambos; los campos de objeto siguen al arreglo porque ensanchar a `number` rompe el patrón de constantes de ruta (`const Routes = { Join: { requestId: 4006 } }` pasado a un parámetro con `requestId: int32`) y cambia 14 pruebas de aritmética de campos (int32 pasa a float64). Ensanchar a `number` queda para RT-60b.
+Un literal entero se ensancha a `int32`, su tipo base, igual que los elementos de `[1, 2]`. **No** coincide con `let x = 0`, que es `float64`. El motor ya era inconsistente entre ambos; los campos de objeto siguen al arreglo porque ensanchar a `number` rompe el patrón de constantes de ruta (`const Routes = { Join: { requestId: 4006 } }` pasado a un parámetro con `requestId: int32`) y cambia la aritmética de campos de int32 a float64 (el prototipo con `number` rompía pruebas de `InterpreterTests` sobre incrementos y asignaciones de miembros). Ensanchar a `number` queda para RT-60b.
 
 ## Límites (siguen siendo error, ahora con texto `int32`)
 
@@ -44,8 +44,8 @@ RT-60b: regla número-o-int32 para campos de literal ensanchado (ensanchar a `nu
 
 ## `as const`
 
-`{ ... } as const` enlaza el literal en contexto const: conserva los tipos literales, las propiedades son `readonly` (anidadas incluidas, también dentro de arreglos) y `C.n = 1` es `Cannot assign to readonly member 'n'`. Antes `as const` solo funcionaba porque nada ensanchaba. Los objetos `as const` del GC (`generated/dota.ts`, `modules/Auth.ts`) solo se leen.
+Una aserción de tipo en el valor (`{ k: v as "a" | "b" }`, `{ k: "a" as const }`) conserva el tipo afirmado y no se ensancha. `{ ... } as const` y `[{ ... }] as const` enlazan el literal en contexto const: conserva los tipos literales, las propiedades son `readonly` (anidadas incluidas, también dentro de arreglos) y `C.n = 1` es `Cannot assign to readonly member 'n'`. Antes `as const` solo funcionaba porque nada ensanchaba. Los objetos `as const` del GC (`generated/dota.ts`, `modules/Auth.ts`) solo se leen.
 
 ## Sin cambios
 
-Interfaces y tipos declarados (conservan uniones literales: `{ k: "a" | "b" }` acepta `o.k = "b"`), `Record<string, V>`, uniones discriminadas con tipo esperado (RT-59), miembros de enum, campos de clase con inicializador, `let x = 0`, `const k = "a"`. Un literal sin tipo pasado a una unión discriminada sigue siendo admitido (la compatibilidad `Object` a interfaz es laxa). Pruebas: `ObjectLiteralWideningTests`.
+Interfaces y tipos declarados (conservan uniones literales: `{ k: "a" | "b" }` acepta `o.k = "b"`), `Record<string, V>`, uniones discriminadas con tipo esperado (RT-59), miembros de enum, campos de clase con inicializador, `let x = 0`, `const k = "a"`. Un literal sin tipo pasado a una unión discriminada sigue siendo admitido (la compatibilidad `Object` a interfaz es laxa). Por la misma laxitud, un campo `string` se acepta donde se espera una unión literal simple: con `interface S { k: "a" | "b" }`, `const o = { k: "z" }; f(o)` ahora compila (antes se rechazaba porque `k` tenía el tipo literal `"z"`); fijado en `AnUntypedLiteralIsAcceptedByAPlainLiteralUnionFieldKnownLeniency`. Pruebas: `ObjectLiteralWideningTests`.
