@@ -132,6 +132,7 @@ public sealed class Parser
             TokenKind.ImportKeyword => ParseImportDeclaration(),
             TokenKind.LetKeyword => ParseVariableStatement(false),
             TokenKind.ConstKeyword => ParseVariableStatement(true),
+            TokenKind.Identifier when IsVarDeclarationStart() => ParseVariableStatement(false),
             _ => null
         };
     }
@@ -1359,6 +1360,7 @@ public sealed class Parser
             TokenKind.TryKeyword => ParseTryStatement(),
             TokenKind.LetKeyword => ParseVariableStatement(false),
             TokenKind.ConstKeyword => ParseVariableStatement(true),
+            TokenKind.Identifier when IsVarDeclarationStart() => ParseVariableStatement(false),
             TokenKind.ClassKeyword => ParseClassDeclaration(new List<SyntaxToken>()),
             TokenKind.Semicolon => new ExpressionStatementSyntax(
                 new LiteralExpressionSyntax(Advance(), Peek().Location), Peek().Location),
@@ -1537,6 +1539,28 @@ public sealed class Parser
                 new SourceRange(forKw.Location, Peek(-1).Location));
         }
 
+        // RT-51: for (var x of xs) / for (var k in o) -> for (const $var_x of xs) { var x = $var_x; ... }
+        // so the binder only has to hoist declarators.
+        if (IsVarDeclarationStart() && IsMemberNameToken(Peek(1).Kind) &&
+            (Peek(2).Kind == TokenKind.OfKeyword || Peek(2).Kind == TokenKind.InKeyword))
+        {
+            var varKw = Advance();
+            var varName = Advance().Text;
+            var varKind = Advance().Kind;
+            var varEnumerable = ParseExpression();
+            Expect(TokenKind.CloseParen);
+            var varBody = ToStatement(ParseStatement());
+            string tmp = "$var_" + varName;
+            var tmpRange = new SourceRange(varKw.Location, varKw.Location);
+            var assign = new VariableDeclarationSyntax(varName, null,
+                new IdentifierExpressionSyntax(tmp, tmpRange), false, tmpRange) { IsVar = true };
+            var varWrapped = new BlockStatementSyntax(new List<SyntaxNode> { assign, varBody }, varBody.Range);
+            var varRange = new SourceRange(forKw.Location, Peek(-1).Location);
+            return varKind == TokenKind.OfKeyword
+                ? new ForOfStatementSyntax(tmp, true, varEnumerable, varWrapped, varRange)
+                : new ForInStatementSyntax(tmp, true, varEnumerable, varWrapped, varRange);
+        }
+
         // for (const x of iterable) { ... } / for (const key in value) { ... }
         if ((Check(TokenKind.LetKeyword) || Check(TokenKind.ConstKeyword)) &&
             IsMemberNameToken(Peek(1).Kind) &&
@@ -1678,7 +1702,12 @@ public sealed class Parser
     {
         var letKw = Advance();
         if (Check(TokenKind.OpenBracket) || Check(TokenKind.OpenBrace))
+        {
+            if (letKw.Kind == TokenKind.Identifier && letKw.Text == "var")
+                Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                    "'var' destructuring is not supported; use 'let' or 'const'", letKw.Location));
             return ParseDestructuringVariableStatement(isConst, letKw);
+        }
 
         var declarations = new List<VariableDeclarationSyntax>();
 
@@ -1705,7 +1734,8 @@ public sealed class Parser
             }
 
             declarations.Add(new VariableDeclarationSyntax(name, typeAnn, initializer, isConst,
-                new SourceRange(letKw.Location, Peek(-1).Location)) { IsLet = letKw.Kind == TokenKind.LetKeyword });
+                new SourceRange(letKw.Location, Peek(-1).Location))
+            { IsLet = letKw.Kind == TokenKind.LetKeyword, IsVar = letKw.Kind == TokenKind.Identifier && letKw.Text == "var" });
 
             if (Check(TokenKind.Comma))
             {

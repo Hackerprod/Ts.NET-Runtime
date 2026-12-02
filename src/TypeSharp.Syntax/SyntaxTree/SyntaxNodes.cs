@@ -800,6 +800,8 @@ public sealed class BlockStatementSyntax : StatementSyntax
 public sealed class VariableDeclarationSyntax : StatementSyntax
 {
     internal bool IsLet { get; init; }
+    // RT-51: `var` declarator (function-scoped, hoisted by the binder).
+    public bool IsVar { get; init; }
     public string Name { get; }
     public TypeSyntax? TypeAnnotation { get; }
     public ExpressionSyntax? Initializer { get; }

@@ -3612,6 +3612,9 @@ public sealed partial class Binder
     {
         if (!NeedsPredeclaration(varDecl) || hoisting && varDecl.Initializer is not LambdaExpressionSyntax)
             return;
+        // RT-51: a hoisted `var` already has its symbol (EnterFunctionVarScope).
+        if (varDecl.IsVar && InFunctionVarScope)
+            return;
 
         TsType type;
         if (varDecl.TypeAnnotation != null)
@@ -3645,6 +3648,15 @@ public sealed partial class Binder
 
     private BoundNode BindVariableDeclaration(VariableDeclarationSyntax varDecl)
     {
+        if (varDecl.IsVar)
+        {
+            if (InFunctionVarScope)
+                return BindVarDeclarator(varDecl);
+            // Module level: a direct `var` is a module declaration like `let`; the header of a `for` statement keeps
+            // its for-local behaviour; anything else would have to hoist into the module.
+            if (_functionDepth != 0 && !(_inNestedTopLevelStatement && _functionDepth == 1 && _bindingForHeaderInitializer))
+                _diagnostics.Error("'var' is not supported inside a nested statement at module top level (it would have to hoist into the module); declare it at the top level, in a function, or use 'let'", varDecl.Range.Start);
+        }
         if (!_predeclaredLambdaVariables.ContainsKey(varDecl))
             PredeclareLambdaVariable(varDecl, hoisting: false);
         _predeclaredLambdaVariables.Remove(varDecl, out var predeclared);
@@ -3829,8 +3841,12 @@ public sealed partial class Binder
         // unwrapped body expectation of an async function or a contextual type.
         bool previous = _currentFunctionHasExplicitInt64Return;
         _currentFunctionHasExplicitInt64Return = annotation != null && declaredType == TsType.Int64;
-        try { return BindNode(body); }
-        finally { _currentFunctionHasExplicitInt64Return = previous; }
+        // RT-51: `var` declarators of this function are declared once, up front.
+        var varScope = EnterFunctionVarScope(body);
+        BoundNode? bound = null;
+        try { bound = BindNode(body); }
+        finally { bound = ExitFunctionVarScope(varScope, bound); _currentFunctionHasExplicitInt64Return = previous; }
+        return bound;
     }
 
     // GC-04 D4: a value of static type any/int32/int64 entering a bigint slot becomes a BigInt at runtime.
@@ -4892,7 +4908,11 @@ public sealed partial class Binder
         using var promiseMask = new PromiseValueMask(this,
             OwnsPromiseValue(forStmt.Initializer) || OwnsPromiseValue(forStmt.Body));
 
-        BoundNode? initializer = forStmt.Initializer != null ? BindStatement(forStmt.Initializer) : null;
+        bool previousForHeader = _bindingForHeaderInitializer;
+        _bindingForHeaderInitializer = forStmt.Initializer is VariableDeclarationSyntax or VariableDeclarationListSyntax;
+        BoundNode? initializer;
+        try { initializer = forStmt.Initializer != null ? BindStatement(forStmt.Initializer) : null; }
+        finally { _bindingForHeaderInitializer = previousForHeader; }
         KillWrittenIn(forStmt.Condition, forStmt.Iterator, forStmt.Body);
         BoundNode? condition = forStmt.Condition != null ? BindExpression(forStmt.Condition) : null;
         BoundNode? iterator = forStmt.Iterator != null ? BindExpression(forStmt.Iterator) : null;

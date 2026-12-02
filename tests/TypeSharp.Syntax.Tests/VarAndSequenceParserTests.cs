@@ -89,4 +89,57 @@ public sealed class SequenceExpressionParserTests
         Assert.NotEmpty(Parse("function f() { return 1, 2; }").Errors);
         Assert.NotEmpty(Parse("function f() { throw 1, 2; }").Errors);
     }
+
+    // ---- RT-51 var: a contextual keyword at statement start only ----
+
+    [Fact]
+    public void VarDeclarationsParseWithTheVarFlag()
+    {
+        var (tree, errors) = Parse("function f() { var a = 1, b; var c: number = 2; }");
+        Assert.Empty(errors);
+        var body = Assert.IsType<BlockStatementSyntax>(Assert.IsType<FunctionDeclarationSyntax>(tree.Members[0]).Body);
+        Assert.True(Assert.IsType<VariableDeclarationListSyntax>(body.Statements[0]).Declarations.All(d => d.IsVar));
+        Assert.True(Assert.IsType<VariableDeclarationSyntax>(body.Statements[1]).IsVar);
+    }
+
+    [Fact]
+    public void LetAndConstAreNotVar()
+    {
+        var (tree, errors) = Parse("let a = 1; const b = 2;");
+        Assert.Empty(errors);
+        Assert.All(tree.Members, m => Assert.False(Assert.IsType<VariableDeclarationSyntax>(m).IsVar));
+    }
+
+    [Fact]
+    public void VarStaysAnOrdinaryNameOutsideStatementStart()
+    {
+        var (_, errors) = Parse("const o = { var: 1, a: 2 };\no.var = 3;\nconst x = o.var + 1;\nclass K { var: number = 1; m() { return this.var; } }");
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void ForVarOfAndInAreDesugaredToAHoistedDeclarator()
+    {
+        var (tree, errors) = Parse("function f(xs: number[]) { for (var x of xs) { } for (var k in xs) { } }");
+        Assert.Empty(errors);
+        var body = Assert.IsType<BlockStatementSyntax>(Assert.IsType<FunctionDeclarationSyntax>(tree.Members[0]).Body);
+        var forOf = Assert.IsType<ForOfStatementSyntax>(body.Statements[0]);
+        var inner = Assert.IsType<BlockStatementSyntax>(forOf.Body);
+        Assert.True(Assert.IsType<VariableDeclarationSyntax>(inner.Statements[0]).IsVar);
+        Assert.IsType<ForInStatementSyntax>(body.Statements[1]);
+    }
+
+    [Fact]
+    public void VarDestructuringIsADiagnostic()
+    {
+        Assert.Contains(Parse("function f() { var [a, b] = [1, 2]; }").Errors, d => d.Message.Contains("'var' destructuring"));
+        Assert.Contains(Parse("function f() { var { a } = { a: 1 }; }").Errors, d => d.Message.Contains("'var' destructuring"));
+    }
+
+    [Fact]
+    public void NoNewTokenKindWasNeeded()
+    {
+        var tokens = new Lexer("var x = 1;", "t.ts").Tokenize();
+        Assert.Equal(TokenKind.Identifier, tokens[0].Kind);
+    }
 }
