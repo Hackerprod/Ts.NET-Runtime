@@ -21,7 +21,7 @@ Diferencia con V8: el tiempo de ejecución no conserva el texto fuente de la exp
 
 - `o.m()` sobre `null`/`undefined`: `InvalidOperationException("Function 'm' not found for receiver null argCount=1")`.
 - `o.n()` sobre un miembro ausente o no invocable: `InvalidOperationException("Function 'n' not found for receiver object:Object ...")`.
-- `f()` con `f` nulo: `InvalidOperationException("Value 'null' is not callable")`.
+- `f()` con `f` nulo: `InvalidOperationException("Value 'null' is not callable")`. (Si `f` es un `let` con flecha aún sin inicializar, ahora es un `ReferenceError`: ver [`tdz-let-arrows.md`](tdz-let-arrows.md).)
 - `delete` sobre `null`/`undefined`: no-op que devolvía `true`/`false` sin error.
 
 ## Sin cambios

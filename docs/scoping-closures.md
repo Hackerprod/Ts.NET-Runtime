@@ -20,8 +20,8 @@ El anfitrión invoca por nombre (`InvokeAsync("app", "f")`). Como `f` es una var
 
 ## Límites conocidos
 
-- Llamar a un `let` con flecha antes de ejecutar su inicializador (`first(); let first = () => 1;`) falla con `InvalidOperationException` del anfitrión («Value 'null' is not callable»), no con un `TypeError` capturable por `try/catch` del script (igual que llamar a `null`). No se cuelga.
+- Llamar a un `let` con flecha antes de ejecutar su inicializador (`first(); let first = () => 1;`), pasarlo como valor o devolución de llamada (`arr.map(f)`) o leerlo desde una función declarada anterior al `let` lanza un `ReferenceError` capturable («Cannot access 'f' before initialization», RT-58); en un bucle ya no se ve el cierre de la vuelta anterior. Límites (`new f()`, `f ??= ...`, `typeof f`, `const`/clases) en [`tdz-let-arrows.md`](tdz-let-arrows.md).
 - La referencia anticipada a un literal de objeto (no flecha) declarado más abajo sigue sin resolverse; solo se ve a sí mismo.
 - `var` como sentencia, la coma en cabeceras `for` (`i++, j--`) y `for...of` sobre generadores siguen sin soporte (tickets aparte). Una flecha de la cabecera que capture otra variable de la cabecera (`for (let i = 0, f = () => i;;)`) se resuelve al usarla, no al declararla.
 
-Pruebas: `LocalSlotShadowingTests.cs`, `PerIterationBindingTests.cs`, `ReassignedFunctionVariableTests.cs`.
+Pruebas: `LocalSlotShadowingTests.cs`, `PerIterationBindingTests.cs`, `ReassignedFunctionVariableTests.cs`, `TdzTests.cs`.
