@@ -60,7 +60,7 @@ because dependencies initialise first.
 
 - `return` at module level is an error (`'return' is not allowed at module top
   level`); `break`/`continue` outside a loop is `TS2016`.
-- `var` is not supported at any level.
+- `var` directly at module top level is a module declaration like `let`; `for (var ...)` headers keep working (for-local). A `var` in any other nested top-level statement (`if`, block, `try`, `for...of`) is a compile error; inside functions it is function-scoped and hoisted. See [`var-and-comma.md`](var-and-comma.md).
 - Known limits that predate this and are not specific to modules: a `let` loop
   variable is one binding for all iterations (closures created in the loop see
   the last value), and reassigning a captured closure variable is not seen by

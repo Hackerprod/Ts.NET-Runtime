@@ -104,7 +104,5 @@ unchanged. `Fields` still contains `message` (and `cause`).
 
 ## Limites conocidos (revision D2)
 
-- `e.toString()` no existe en `Error` (con tipo estatico: "No member toString"; via `any` falla en ejecucion). Usar `String(e)` o `${e}`. Seguimiento: RT-54.
-- El estrechamiento por `instanceof` no actua sobre clases genericas como objetivo (`A | G<number>`): `Binder.Narrowing.cs` las omite a proposito. Seguimiento: RT-54.
-- Dos clases vacias del mismo nombre con bases distintas (`extends Error` frente a ninguna) no se detectan al construir; fallan en la primera invocacion con `BytecodeVerificationException`. Seguimiento: RT-54.
-- `new.target` da el error de parser "Expected identifier, got Dot" en lugar de un diagnostico dedicado.
+- RT-54 cerrado: `e.toString()`, el estrechamiento `instanceof` con clases genericas y las clases homonimas con bases distintas (rechazadas en `BuildAsync`) estan descritos en [`error-limits-rt54.md`](error-limits-rt54.md).
+- Siguen abiertos (RT-74): `Error.captureStackTrace`, los miembros de `AggregateError` y un diagnostico dedicado para `new.target` (hoy el error de parser "Expected identifier, got Dot").
