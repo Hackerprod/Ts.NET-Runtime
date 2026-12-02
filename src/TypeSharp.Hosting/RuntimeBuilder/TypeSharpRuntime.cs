@@ -790,7 +790,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
     internal static bool ShouldRenameLinkedFunction(string functionName, IReadOnlySet<string> duplicateFunctionNames)
     {
-        if (functionName.StartsWith("$lambda_", StringComparison.Ordinal))
+        if (functionName.StartsWith("$lambda_", StringComparison.Ordinal) ||
+            functionName.StartsWith("$local_", StringComparison.Ordinal))
         {
             return true;
         }

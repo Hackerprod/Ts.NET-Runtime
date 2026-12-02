@@ -433,7 +433,7 @@ public sealed partial class IRGenerator
                 break;
             case BoundFunctionDeclaration func:
                 if (func.CapturedVariables.Count > 0)
-                    _capturesByFunction[func.Symbol.Name] = func.CapturedVariables.Select(s => s.Name).ToList();
+                    _capturesByFunction[func.Symbol.EmitName] = func.CapturedVariables.Select(s => s.Name).ToList();
                 foreach (var parameter in func.Symbol.Parameters)
                     if (parameter.DefaultExpression != null)
                         CollectCaptureInfo(parameter.DefaultExpression);
@@ -611,7 +611,7 @@ public sealed partial class IRGenerator
             while (_liftedFunctions.Count > 0)
             {
                 var pending = _liftedFunctions.Dequeue();
-                if (!_generatedFunctions.Add(pending.Symbol.Name))
+                if (!_generatedFunctions.Add(pending.Symbol.EmitName))
                     continue;
                 module.AddFunction(GenerateFunction(pending));
             }
@@ -721,7 +721,7 @@ public sealed partial class IRGenerator
             .Select(p => new ParameterInfo(p.Name, p.Type, p.IsRest))
             .ToList();
 
-        var funcIR = new FunctionIR(func.Symbol.Name, func.Symbol.Type, parameters)
+        var funcIR = new FunctionIR(func.Symbol.EmitName, func.Symbol.Type, parameters)
         {
             IsAsync = func.Symbol.IsAsync,
             IsGenerator = func.Symbol.IsGenerator,
@@ -1801,10 +1801,10 @@ public sealed partial class IRGenerator
             case BoundLambdaExpression lambda:
                 _liftedFunctions.Enqueue(lambda.Function);
                 if (lambda.Function.CapturedVariables.Count > 0)
-                    EmitClosureCreation(lambda.Function.Symbol.Name,
+                    EmitClosureCreation(lambda.Function.Symbol.EmitName,
                         lambda.Function.CapturedVariables.Select(s => s.Name).ToList());
                 else
-                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, lambda.Function.Symbol.Name));
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, lambda.Function.Symbol.EmitName));
                 break;
             case BoundClassExpression classExpression:
                 _liftedClasses.Enqueue(classExpression.Declaration);
@@ -2107,7 +2107,7 @@ public sealed partial class IRGenerator
 
             // A function referenced as a value (passed as a callback); if it
             // captures, materialize the closure with the current boxes.
-            var target = fn.TargetName ?? fn.Name;
+            var target = fn.EmitName;
             if (_capturesByFunction.TryGetValue(target, out var captured))
                 EmitClosureCreation(target, captured);
             else
@@ -3114,7 +3114,7 @@ public sealed partial class IRGenerator
         }
         else if (call.Callee is BoundVariableExpression { Symbol: FunctionSymbol funcSym })
         {
-            var target = funcSym.TargetName ?? funcSym.Name;
+            var target = funcSym.EmitName;
             if (_capturesByFunction.TryGetValue(target, out var calleeCaptures))
             {
                 // Direct call to a capturing function: build its closure from
@@ -3787,7 +3787,7 @@ public sealed partial class IRGenerator
     {
         if (call.Callee is BoundVariableExpression { Symbol: FunctionSymbol funcSym, IsNativeBigIntRoot: false })
         {
-            var target = funcSym.TargetName ?? funcSym.Name;
+            var target = funcSym.EmitName;
             if (_capturesByFunction.TryGetValue(target, out var calleeCaptures))
                 EmitClosureCreation(target, calleeCaptures);
             else

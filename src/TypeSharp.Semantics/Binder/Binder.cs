@@ -1798,6 +1798,7 @@ public sealed partial class Binder
             IsGenerator = lambda.IsGenerator,
             IsExported = exported
         };
+        AssignLocalLinkName(sym, name, lambda.Range);
         sym.TypeParameters.AddRange(lambda.GenericParameters.Select(CreateTypeParameterType));
         for (int i = 0; i < lambda.Parameters.Count; i++)
         {
@@ -1902,6 +1903,7 @@ public sealed partial class Binder
                 IsGenerator = func.IsGenerator,
                 IsExported = func.Modifiers.Any(m => m.Token.Kind == TokenKind.ExportKeyword)
             };
+            AssignLocalLinkName(overloadOnly, func.Name, func.Range);
             overloadOnly.Overloads.Add(overload);
             _symbolTable.Define(overloadOnly);
             PopTypeParameters();
@@ -1914,6 +1916,7 @@ public sealed partial class Binder
             IsGenerator = func.IsGenerator,
             IsExported = func.Modifiers.Any(m => m.Token.Kind == TokenKind.ExportKeyword)
         };
+        AssignLocalLinkName(sym, func.Name, func.Range);
         if (_symbolTable.Lookup(func.Name) is FunctionSymbol priorOverloads)
             sym.Overloads.AddRange(priorOverloads.Overloads);
         sym.TypeParameters.AddRange(func.GenericParameters.Select(CreateTypeParameterType));
@@ -7174,6 +7177,19 @@ public sealed partial class Binder
             function.Symbol.Parameters.Select(CreateTypeParameter).ToList(),
             function.Symbol.Type);
         return new BoundLambdaExpression(function, fnType);
+    }
+
+    // Local functions (anything declared outside the global scope) get a unique
+    // emitted name so two functions that each declare `g` do not collide in the
+    // module-wide function table. Derived from the declaration position (no
+    // counter) so binding the same declaration twice yields the same name. The
+    // '@' separators are not producible by ToSafeName or identifiers, which keeps
+    // FunctionNames.DisplayName able to recover the source name unambiguously.
+    private void AssignLocalLinkName(FunctionSymbol sym, string name, SourceRange range)
+    {
+        if (name.StartsWith("$lambda_", StringComparison.Ordinal)) return;
+        if (_symbolTable.CurrentScope == _symbolTable.GlobalScope) return;
+        sym.LinkName = $"{FunctionNames.LocalPrefix}{ToSafeName(_currentSourceFileName)}@{range.Start.Line}_{range.Start.Column}@{name}";
     }
 
     private string CreateLambdaName(LambdaExpressionSyntax lambda)

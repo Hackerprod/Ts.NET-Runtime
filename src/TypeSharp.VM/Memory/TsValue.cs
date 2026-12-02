@@ -294,7 +294,7 @@ public sealed class TsFunctionValue : TsValue
         StringDeclaredReceiver = declaredReceiver;
     }
 
-    public override string ToString() => $"[function {FunctionName}]";
+    public override string ToString() => $"[function {TypeSharp.Semantics.Symbols.FunctionNames.DisplayName(FunctionName)}]";
 }
 
 public sealed class TsMapValue : TsValue

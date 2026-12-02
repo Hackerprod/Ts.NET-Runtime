@@ -157,6 +157,11 @@ public sealed class FunctionSymbol : Symbol
     // Set on import aliases: the exported function name to call at runtime.
     public string? TargetName { get; set; }
 
+    // Unique emitted name for functions declared outside the global scope
+    // (local arrows and nested function declarations); null for global ones.
+    public string? LinkName { get; set; }
+    public string EmitName => TargetName ?? LinkName ?? Name;
+
     // Module id of the source file that declares the function. Set by the
     // multi-module compilation once the declaring module is bound; the
     // linker uses it to resolve calls to the exporter's (possibly renamed)
