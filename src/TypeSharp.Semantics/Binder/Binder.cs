@@ -7,7 +7,7 @@ using TypeSharp.Syntax.SyntaxTree;
 
 namespace TypeSharp.Semantics.Binder;
 
-public sealed class Binder
+public sealed partial class Binder
 {
     private readonly record struct CallParameter(string Name, TsType Type, bool IsOptional, bool IsRest = false);
 
@@ -491,18 +491,42 @@ public sealed class Binder
     // Closure support: every LocalSymbol/ParameterSymbol records the function
     // nesting depth where it was declared; identifiers resolved from a deeper
     // function are captures and get boxed.
-    private int _functionDepth;
+    private int _functionDepthValue;
+    // Entering or leaving a function body also enters or leaves the RT-10
+    // narrowing barrier (see Binder.Narrowing.cs).
+    private int _functionDepth
+    {
+        get => _functionDepthValue;
+        set
+        {
+            var previous = _functionDepthValue;
+            _functionDepthValue = value;
+            if (value > previous)
+                EnterNarrowingBarrier();
+            else if (value < previous)
+                ExitNarrowingBarrier();
+        }
+    }
     private readonly Dictionary<Symbol, int> _symbolFunctionDepth = new();
     private readonly List<(int FunctionDepth, List<Symbol> Captured)> _captureCollectors = new();
 
+    // RT-10: a narrowed member path is identified by its root (a symbol, or the
+    // class of `this`) plus the member names below it, never by source text, so
+    // a shadowing local or a nested class cannot inherit another path's type.
+    private readonly record struct NarrowKey(object Root, string Path);
+
     private sealed record NullCheckNarrowing(
         Symbol? Symbol,
-        string? AccessPath,
+        NarrowKey? AccessPath,
         TsType OriginalType,
         TsType TrueType,
         TsType FalseType);
 
-    private readonly Stack<Dictionary<string, TsType>> _memberAccessNarrowingScopes = new();
+    private readonly record struct PathNarrowing(TsType Type, int FunctionDepth);
+
+    private readonly Stack<Dictionary<NarrowKey, PathNarrowing>> _memberAccessNarrowingScopes = new();
+    private static readonly object TopLevelThisRoot = new();
+    private NarrowKey? _assignTargetKey;
 
     private void DefineWithDepth(Symbol symbol)
     {
@@ -1133,6 +1157,7 @@ public sealed class Binder
 
     public BoundSourceFile Bind(SourceFileSyntax sourceFile)
     {
+        SetNarrowingSource(sourceFile);
         using var promiseMask = new PromiseValueMask(this, sourceFile.Members.Any(OwnsPromiseValue));
         _mathClasses.Clear();
         _instanceofOwner = null;
@@ -3119,7 +3144,8 @@ public sealed class Binder
     {
         _symbolTable.PushScope();
         _blockRecordClasses.Add(null);
-        var originalNarrowedTypes = new Dictionary<Symbol, TsType>();
+        var originalNarrowedTypes = new List<SymbolNarrowSave>();
+        int narrowScopeBase = _memberAccessNarrowingScopes.Count;
         bool outerLexicalTextEncoder = _pendingLexicalTextEncoder;
         _pendingLexicalTextEncoder |= block.Statements.Any(DeclaresTextEncoderValue);
         using var promiseMask = new PromiseValueMask(this, block.Statements.Any(OwnsPromiseValue));
@@ -3154,8 +3180,11 @@ public sealed class Binder
         }
         finally
         {
-            foreach (var (symbol, type) in originalNarrowedTypes)
-                symbol.Type = type;
+            // Guard narrowings made by statements of this block end with it.
+            while (_memberAccessNarrowingScopes.Count > narrowScopeBase)
+                _memberAccessNarrowingScopes.Pop();
+            for (int i = originalNarrowedTypes.Count - 1; i >= 0; i--)
+                RestoreSymbol(originalNarrowedTypes[i]);
             _pendingLexicalTextEncoder = outerLexicalTextEncoder;
             if (_errorHeritageRelevant)
                 _errorPendingLexical.Pop();
@@ -3164,44 +3193,70 @@ public sealed class Binder
         }
     }
 
+    // After `if (cond) <exits>` the rest of the block runs only when cond was
+    // false (and after `if (cond) {...} else <exits>`, only when it was true).
+    // Symbol narrowings are undone when the block ends; member-path narrowings
+    // live in a scope that BindBlock pops at the same point.
     private void ApplyGuardNarrowingForFollowingStatements(
         SyntaxNode statement,
         BoundNode bound,
-        Dictionary<Symbol, TsType> originalTypes)
+        List<SymbolNarrowSave> originalTypes)
     {
         if (statement is not IfStatementSyntax ifStmt ||
-            ifStmt.ElseBranch != null ||
-            bound is not BoundIfStatement boundIf ||
-            !DefinitelyExits(boundIf.ThenBranch))
+            bound is not BoundIfStatement boundIf)
         {
             return;
         }
 
-        var narrowings = TryGetFalsePathNullCheckNarrowings(ifStmt.Condition);
+        bool thenExits = DefinitelyExits(boundIf.ThenBranch);
+        bool elseExits = boundIf.ElseBranch != null && DefinitelyExits(boundIf.ElseBranch);
+        if (thenExits == elseExits)
+        {
+            return;
+        }
+
+        bool useTrueType = elseExits;
+        var narrowings = DropNarrowingsWrittenIn(
+            useTrueType
+                ? TryGetTruePathNullCheckNarrowings(ifStmt.Condition)
+                : TryGetFalsePathNullCheckNarrowings(ifStmt.Condition),
+            ifStmt.Condition);
+        // The branch that does not exit flows into the following statements, so
+        // what it writes invalidates the guard too.
+        var survivingBranch = useTrueType ? ifStmt.ThenBranch : ifStmt.ElseBranch;
+        if (survivingBranch != null)
+            narrowings = DropNarrowingsWrittenIn(narrowings, survivingBranch);
         if (narrowings.Count == 0)
         {
             return;
         }
 
+        Dictionary<NarrowKey, PathNarrowing>? memberTypes = null;
         foreach (var narrowing in narrowings)
         {
-            if (narrowing.Symbol == null || narrowing.FalseType.Equals(narrowing.Symbol.Type))
+            var narrowedType = useTrueType ? narrowing.TrueType : narrowing.FalseType;
+            if (narrowing.Symbol != null)
             {
+                if (narrowedType.Equals(narrowing.Symbol.Type))
+                    continue;
+                originalTypes.Add(NarrowSymbol(narrowing.Symbol, narrowedType));
                 continue;
             }
 
-            if (!originalTypes.ContainsKey(narrowing.Symbol))
+            if (narrowing.AccessPath is { } key)
             {
-                originalTypes[narrowing.Symbol] = narrowing.Symbol.Type;
+                memberTypes ??= new Dictionary<NarrowKey, PathNarrowing>();
+                memberTypes[key] = new PathNarrowing(narrowedType, _functionDepth);
             }
-
-            narrowing.Symbol.Type = narrowing.FalseType;
         }
+
+        if (memberTypes != null)
+            _memberAccessNarrowingScopes.Push(memberTypes);
     }
 
     private void ApplyAssertionNarrowingForFollowingStatements(
         SyntaxNode statement,
-        Dictionary<Symbol, TsType> originalTypes)
+        List<SymbolNarrowSave> originalTypes)
     {
         if (statement is not ExpressionStatementSyntax { Expression: CallExpressionSyntax call } ||
             TryGetAssertionNarrowing(call) is not { } narrowing ||
@@ -3211,12 +3266,7 @@ public sealed class Binder
             return;
         }
 
-        if (!originalTypes.ContainsKey(narrowing.Symbol))
-        {
-            originalTypes[narrowing.Symbol] = narrowing.Symbol.Type;
-        }
-
-        narrowing.Symbol.Type = narrowing.TrueType;
+        originalTypes.Add(NarrowSymbol(narrowing.Symbol, narrowing.TrueType));
     }
 
     private NullCheckNarrowing? TryGetAssertionNarrowing(CallExpressionSyntax call)
@@ -3520,12 +3570,12 @@ public sealed class Binder
     {
         var condition = BindExpression(ifStmt.Condition);
         ValidateCondition(condition, ifStmt.Condition.Range.Start);
-        var trueNarrowings = TryGetTruePathNullCheckNarrowings(ifStmt.Condition);
+        var trueNarrowings = DropNarrowingsWrittenIn(TryGetTruePathNullCheckNarrowings(ifStmt.Condition), ifStmt.Condition);
         var thenBranch = trueNarrowings.Count > 0
             ? BindStatementWithTemporaryNarrowings(ifStmt.ThenBranch, trueNarrowings, useTrueType: true)
             : BindStatement(ifStmt.ThenBranch);
         var falseNarrowings = ifStmt.ElseBranch != null
-            ? TryGetFalsePathNullCheckNarrowings(ifStmt.Condition)
+            ? DropNarrowingsWrittenIn(TryGetFalsePathNullCheckNarrowings(ifStmt.Condition), ifStmt.Condition)
             : new List<NullCheckNarrowing>();
         var elseBranch = ifStmt.ElseBranch != null
             ? falseNarrowings.Count > 0
@@ -3829,15 +3879,14 @@ public sealed class Binder
 
     private BoundNode BindStatementWithTemporaryType(SyntaxNode statement, Symbol symbol, TsType type)
     {
-        var previous = symbol.Type;
-        symbol.Type = type;
+        var previous = NarrowSymbol(symbol, type);
         try
         {
             return BindStatement(statement);
         }
         finally
         {
-            symbol.Type = previous;
+            RestoreSymbol(previous);
         }
     }
 
@@ -3845,12 +3894,9 @@ public sealed class Binder
         SyntaxNode statement,
         IReadOnlyList<(Symbol Symbol, TsType Type)> types)
     {
-        var previous = new List<(Symbol Symbol, TsType Type)>();
+        var previous = new List<SymbolNarrowSave>();
         foreach (var item in types)
-        {
-            previous.Add((item.Symbol, item.Symbol.Type));
-            item.Symbol.Type = item.Type;
-        }
+            previous.Add(NarrowSymbol(item.Symbol, item.Type));
 
         try
         {
@@ -3859,9 +3905,7 @@ public sealed class Binder
         finally
         {
             for (int i = previous.Count - 1; i >= 0; i--)
-            {
-                previous[i].Symbol.Type = previous[i].Type;
-            }
+                RestoreSymbol(previous[i]);
         }
     }
 
@@ -3878,23 +3922,22 @@ public sealed class Binder
         bool useTrueType,
         Func<T> bind)
     {
-        var previousSymbols = new List<(Symbol Symbol, TsType Type)>();
-        Dictionary<string, TsType>? memberTypes = null;
+        var previousSymbols = new List<SymbolNarrowSave>();
+        Dictionary<NarrowKey, PathNarrowing>? memberTypes = null;
 
         foreach (var narrowing in narrowings)
         {
             var narrowedType = useTrueType ? narrowing.TrueType : narrowing.FalseType;
             if (narrowing.Symbol != null)
             {
-                previousSymbols.Add((narrowing.Symbol, narrowing.Symbol.Type));
-                narrowing.Symbol.Type = narrowedType;
+                previousSymbols.Add(NarrowSymbol(narrowing.Symbol, narrowedType));
                 continue;
             }
 
-            if (narrowing.AccessPath != null)
+            if (narrowing.AccessPath is { } key)
             {
-                memberTypes ??= new Dictionary<string, TsType>();
-                memberTypes[narrowing.AccessPath] = narrowedType;
+                memberTypes ??= new Dictionary<NarrowKey, PathNarrowing>();
+                memberTypes[key] = new PathNarrowing(narrowedType, _functionDepth);
             }
         }
 
@@ -3915,14 +3958,39 @@ public sealed class Binder
             }
 
             for (int i = previousSymbols.Count - 1; i >= 0; i--)
-            {
-                previousSymbols[i].Symbol.Type = previousSymbols[i].Type;
-            }
+                RestoreSymbol(previousSymbols[i]);
         }
     }
 
     private NullCheckNarrowing? TryGetNullCheckNarrowing(ExpressionSyntax condition)
     {
+        if (condition is UnaryExpressionSyntax { IsPrefix: true, OperatorToken.Kind: TokenKind.Bang } negation)
+        {
+            var inner = TryGetConditionNarrowing(negation.Operand);
+            return inner == null ? null : inner with { TrueType = inner.FalseType, FalseType = inner.TrueType };
+        }
+
+        // Truthiness: `if (x)` / `if (this.p)`. Only null and undefined leave the
+        // true branch; the false branch keeps the original type because 0, "" and
+        // false are falsy too.
+        if (condition is IdentifierExpressionSyntax truthyIdentifier)
+        {
+            var truthySymbol = _symbolTable.Lookup(truthyIdentifier.Name);
+            if (truthySymbol is not (LocalSymbol or ParameterSymbol) ||
+                !TryRemoveNullish(truthySymbol.Type, out var truthyNonNull))
+                return null;
+            return new NullCheckNarrowing(truthySymbol, null, truthySymbol.Type, truthyNonNull, truthySymbol.Type);
+        }
+
+        if (condition is MemberAccessExpressionSyntax truthyMember &&
+            GetMemberAccessPath(truthyMember) is { } truthyKey)
+        {
+            var truthyType = BindSilently(() => BindExpression(truthyMember).Type);
+            if (!TryRemoveNullish(truthyType, out var truthyMemberNonNull))
+                return null;
+            return new NullCheckNarrowing(null, truthyKey, truthyType, truthyMemberNonNull, truthyType);
+        }
+
         if (condition is not BinaryExpressionSyntax binary)
         {
             return null;
@@ -3930,13 +3998,13 @@ public sealed class Binder
 
         if (binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand)
         {
-            var left = TryGetNullCheckNarrowing(binary.Left);
+            var left = TryGetConditionNarrowing(binary.Left);
             if (left != null && !left.TrueType.Equals(left.OriginalType))
             {
                 return new NullCheckNarrowing(left.Symbol, left.AccessPath, left.OriginalType, left.TrueType, left.OriginalType);
             }
 
-            var right = TryGetNullCheckNarrowing(binary.Right);
+            var right = TryGetConditionNarrowing(binary.Right);
             if (right != null && !right.TrueType.Equals(right.OriginalType))
             {
                 return new NullCheckNarrowing(right.Symbol, right.AccessPath, right.OriginalType, right.TrueType, right.OriginalType);
@@ -3947,13 +4015,13 @@ public sealed class Binder
 
         if (binary.OperatorToken.Kind == TokenKind.PipePipe)
         {
-            var left = TryGetNullCheckNarrowing(binary.Left);
+            var left = TryGetConditionNarrowing(binary.Left);
             if (left != null && !left.FalseType.Equals(left.OriginalType))
             {
                 return new NullCheckNarrowing(left.Symbol, left.AccessPath, left.OriginalType, left.OriginalType, left.FalseType);
             }
 
-            var right = TryGetNullCheckNarrowing(binary.Right);
+            var right = TryGetConditionNarrowing(binary.Right);
             if (right != null && !right.FalseType.Equals(right.OriginalType))
             {
                 return new NullCheckNarrowing(right.Symbol, right.AccessPath, right.OriginalType, right.OriginalType, right.FalseType);
@@ -3973,14 +4041,16 @@ public sealed class Binder
             return null;
         }
 
-        if (!TryRemoveNullish(symbol.Type, out var nonNullType))
+        var identifierKinds = ComparisonNullishKinds(binary);
+        if (!TryRemoveNullish(symbol.Type, out var nonNullType, identifierKinds))
         {
             return null;
         }
 
+        var identifierNullish = NullishPart(symbol.Type, identifierKinds);
         return equalityIsTrueWhenNull
-            ? new NullCheckNarrowing(symbol, null, symbol.Type, TsType.Null, nonNullType)
-            : new NullCheckNarrowing(symbol, null, symbol.Type, nonNullType, TsType.Null);
+            ? new NullCheckNarrowing(symbol, null, symbol.Type, identifierNullish, nonNullType)
+            : new NullCheckNarrowing(symbol, null, symbol.Type, nonNullType, identifierNullish);
     }
 
     private NullCheckNarrowing? TryGetMemberAccessNullCheckNarrowing(BinaryExpressionSyntax binary)
@@ -3991,20 +4061,22 @@ public sealed class Binder
         }
 
         var accessPath = GetMemberAccessPath(accessExpression);
-        if (accessPath == null)
+        if (accessPath == null || accessPath.Value.Path.Length == 0)
         {
             return null;
         }
 
-        var boundAccess = BindExpression(accessExpression);
-        if (!TryRemoveNullish(boundAccess.Type, out var nonNullType))
+        var accessType = BindSilently(() => BindExpression(accessExpression).Type);
+        var kinds = ComparisonNullishKinds(binary);
+        if (!TryRemoveNullish(accessType, out var nonNullType, kinds))
         {
             return null;
         }
 
+        var nullishType = NullishPart(accessType, kinds);
         return equalityIsTrueWhenNull
-            ? new NullCheckNarrowing(null, accessPath, boundAccess.Type, TsType.Null, nonNullType)
-            : new NullCheckNarrowing(null, accessPath, boundAccess.Type, nonNullType, TsType.Null);
+            ? new NullCheckNarrowing(null, accessPath, accessType, nullishType, nonNullType)
+            : new NullCheckNarrowing(null, accessPath, accessType, nonNullType, nullishType);
     }
 
     private List<NullCheckNarrowing> TryGetFalsePathNullCheckNarrowings(ExpressionSyntax condition)
@@ -4056,6 +4128,7 @@ public sealed class Binder
     private NullCheckNarrowing? TryGetConditionNarrowing(ExpressionSyntax condition)
     {
         return TryGetTypePredicateNarrowing(condition) ??
+               TryGetTypeofNarrowing(condition) ??
                TryGetInOperatorNarrowing(condition) ??
                TryGetDiscriminatedUnionNarrowing(condition) ??
                TryGetNullCheckNarrowing(condition);
@@ -4251,13 +4324,13 @@ public sealed class Binder
         if (argument is MemberAccessExpressionSyntax member &&
             GetMemberAccessPath(member) is { } accessPath)
         {
-            var bound = BindExpression(member);
+            var boundType = BindSilently(() => BindExpression(member).Type);
             return new NullCheckNarrowing(
                 null,
                 accessPath,
-                bound.Type,
+                boundType,
                 function.TypePredicateTargetType,
-                bound.Type);
+                boundType);
         }
 
         return null;
@@ -4331,27 +4404,16 @@ public sealed class Binder
         return true;
     }
 
-    private static string? GetMemberAccessPath(ExpressionSyntax expression)
-    {
-        return expression switch
-        {
-            IdentifierExpressionSyntax identifier => identifier.Name,
-            MemberAccessExpressionSyntax member when GetMemberAccessPath(member.Object) is { } owner =>
-                owner + "." + member.MemberName,
-            _ => null
-        };
-    }
-
     private static bool IsNullishLiteral(ExpressionSyntax expression) =>
         expression is LiteralExpressionSyntax literal && literal.Token.Kind == TokenKind.NullLiteral ||
         expression is IdentifierExpressionSyntax identifier && identifier.Name == "undefined";
 
-    private static bool TryRemoveNullish(TsType type, out TsType nonNullType)
+    private static bool TryRemoveNullish(TsType type, out TsType nonNullType, NullishKinds kinds = NullishKinds.Both)
     {
         switch (type)
         {
             case TsNullableType nullable:
-                if (TryRemoveNullish(nullable.ElementType, out var nullableElement))
+                if (TryRemoveNullish(nullable.ElementType, out var nullableElement, NullishKinds.Both))
                     nonNullType = nullableElement;
                 else
                     nonNullType = nullable.ElementType;
@@ -4361,7 +4423,8 @@ public sealed class Binder
                 var changed = false;
                 foreach (var candidate in union.Types)
                 {
-                    if (candidate is TsNullType or TsUndefinedType)
+                    if (candidate is TsNullType && (kinds & NullishKinds.Null) != 0 ||
+                        candidate is TsUndefinedType && (kinds & NullishKinds.Undefined) != 0)
                     {
                         changed = true;
                         continue;
@@ -4393,14 +4456,19 @@ public sealed class Binder
 
     private BoundWhileStatement BindWhile(WhileStatementSyntax whileStmt)
     {
+        // Back edge: what the body writes is unknown when the condition is first evaluated.
+        KillWrittenIn(whileStmt.Condition, whileStmt.Body);
         var condition = BindExpression(whileStmt.Condition);
         ValidateCondition(condition, whileStmt.Condition.Range.Start);
+        var whileNarrowings = DropNarrowingsWrittenIn(TryGetTruePathNullCheckNarrowings(whileStmt.Condition), whileStmt.Condition);
         _loopDepth++;
         _breakableDepth++;
         BoundNode body;
         try
         {
-            body = BindStatement(whileStmt.Body);
+            body = whileNarrowings.Count > 0
+                ? BindStatementWithTemporaryNarrowings(whileStmt.Body, whileNarrowings, useTrueType: true)
+                : BindStatement(whileStmt.Body);
         }
         finally
         {
@@ -4412,6 +4480,7 @@ public sealed class Binder
 
     private BoundDoWhileStatement BindDoWhile(DoWhileStatementSyntax doWhileStmt)
     {
+        KillWrittenIn(doWhileStmt.Body, doWhileStmt.Condition);
         _loopDepth++;
         _breakableDepth++;
         BoundNode body;
@@ -4455,14 +4524,20 @@ public sealed class Binder
             OwnsPromiseValue(forStmt.Initializer) || OwnsPromiseValue(forStmt.Body));
 
         BoundNode? initializer = forStmt.Initializer != null ? BindStatement(forStmt.Initializer) : null;
+        KillWrittenIn(forStmt.Condition, forStmt.Iterator, forStmt.Body);
         BoundNode? condition = forStmt.Condition != null ? BindExpression(forStmt.Condition) : null;
         BoundNode? iterator = forStmt.Iterator != null ? BindExpression(forStmt.Iterator) : null;
+        var forNarrowings = forStmt.Condition != null
+            ? DropNarrowingsWrittenIn(TryGetTruePathNullCheckNarrowings(forStmt.Condition), forStmt.Condition)
+            : new List<NullCheckNarrowing>();
         _loopDepth++;
         _breakableDepth++;
         BoundNode body;
         try
         {
-            body = BindStatement(forStmt.Body);
+            body = forNarrowings.Count > 0
+                ? BindStatementWithTemporaryNarrowings(forStmt.Body, forNarrowings, useTrueType: true)
+                : BindStatement(forStmt.Body);
         }
         finally
         {
@@ -4803,7 +4878,7 @@ public sealed class Binder
             return BindExpression(binary.Right);
         }
 
-        var narrowing = TryGetNullCheckNarrowing(binary.Left);
+        var narrowing = TryGetConditionNarrowing(binary.Left);
         if (narrowing == null)
         {
             return BindExpression(binary.Right);
@@ -4825,15 +4900,14 @@ public sealed class Binder
 
     private BoundNode BindExpressionWithTemporaryType(ExpressionSyntax expression, Symbol symbol, TsType type)
     {
-        var previous = symbol.Type;
-        symbol.Type = type;
+        var previous = NarrowSymbol(symbol, type);
         try
         {
             return BindExpression(expression);
         }
         finally
         {
-            symbol.Type = previous;
+            RestoreSymbol(previous);
         }
     }
 
@@ -4841,12 +4915,9 @@ public sealed class Binder
         ExpressionSyntax expression,
         IReadOnlyList<(Symbol Symbol, TsType Type)> types)
     {
-        var previous = new List<(Symbol Symbol, TsType Type)>();
+        var previous = new List<SymbolNarrowSave>();
         foreach (var item in types)
-        {
-            previous.Add((item.Symbol, item.Symbol.Type));
-            item.Symbol.Type = item.Type;
-        }
+            previous.Add(NarrowSymbol(item.Symbol, item.Type));
 
         try
         {
@@ -4855,9 +4926,7 @@ public sealed class Binder
         finally
         {
             for (int i = previous.Count - 1; i >= 0; i--)
-            {
-                previous[i].Symbol.Type = previous[i].Type;
-            }
+                RestoreSymbol(previous[i]);
         }
     }
 
@@ -5922,7 +5991,7 @@ public sealed class Binder
             ? new TsNullableType(baseType)
             : baseType;
 
-        if (GetMemberAccessPath(member) is { } accessPath &&
+        if (GetMemberAccessPath(member, allowOptional: true) is { } accessPath &&
             TryGetTemporaryMemberAccessType(accessPath, out var narrowedType))
         {
             resultType = narrowedType;
@@ -5938,12 +6007,22 @@ public sealed class Binder
         };
     }
 
-    private bool TryGetTemporaryMemberAccessType(string accessPath, out TsType type)
+    private bool TryGetTemporaryMemberAccessType(NarrowKey accessPath, out TsType type)
     {
+        // The exact path being written reads its declared type, not the narrowed one.
+        if (_assignTargetKey is { } writing && writing.Equals(accessPath))
+        {
+            type = TsType.Void;
+            return false;
+        }
+
         foreach (var scope in _memberAccessNarrowingScopes)
         {
-            if (scope.TryGetValue(accessPath, out type!))
+            // A function body never sees a member narrowing made around it: the
+            // closure may run after the member changed.
+            if (scope.TryGetValue(accessPath, out var narrowing) && narrowing.FunctionDepth == _functionDepth)
             {
+                type = narrowing.Type;
                 return true;
             }
         }
@@ -6131,7 +6210,11 @@ public sealed class Binder
 
         var previousBindingAssignmentTarget = _bindingAssignmentTarget;
         _bindingAssignmentTarget = true;
+        // The written path reads its declared type, not a narrowed one.
+        var previousAssignKey = _assignTargetKey;
+        _assignTargetKey = assign.Target is MemberAccessExpressionSyntax ? GetMemberAccessPath(assign.Target, allowOptional: true) : null;
         var target = BindWriteTarget(assign.Target);
+        _assignTargetKey = previousAssignKey;
         _bindingAssignmentTarget = previousBindingAssignmentTarget;
         RecordInstanceofOriginWrite(target);
         if (IsRecordSlot(target) ||
@@ -6192,6 +6275,13 @@ public sealed class Binder
         }
 
         var targetType = target.Type;
+        // A narrowed variable accepts anything its declared type accepts.
+        if (target is BoundVariableExpression { Symbol: { } writtenSymbol } &&
+            _declaredOfNarrowed.TryGetValue(writtenSymbol, out var declaredOfWritten))
+            targetType = declaredOfWritten;
+        if (assign.OperatorToken.Kind is TokenKind.Equals or TokenKind.AmpersandAmpersandEquals or
+            TokenKind.PipePipeEquals or TokenKind.QuestionQuestionEquals)
+            KillWritten(assign.Target);
         var valueType = value.Type;
         if ((target is BoundVariableExpression { Symbol: LocalSymbol nativeLocal } &&
                 _nativeEncoderLocals.Contains(nativeLocal) &&
@@ -6243,6 +6333,8 @@ public sealed class Binder
 
     private BoundDestructuringAssignmentExpression BindDestructuringAssignment(AssignmentExpressionSyntax assign)
     {
+        foreach (var written in PatternTargets(assign.Target))
+            KillWritten(written);
         var source = BindExpression(assign.Value);
         var sourceTemp = new LocalSymbol($"$destructure_assign_{_forOfCounter++}", source.Type, assign.Range, isConst: true);
         DefineWithDepth(sourceTemp);
@@ -6463,11 +6555,11 @@ public sealed class Binder
     {
         var condition = BindExpression(cond.Condition);
         ValidateCondition(condition, cond.Condition.Range.Start);
-        var trueNarrowings = TryGetTruePathNullCheckNarrowings(cond.Condition);
+        var trueNarrowings = DropNarrowingsWrittenIn(TryGetTruePathNullCheckNarrowings(cond.Condition), cond.Condition);
         var whenTrue = trueNarrowings.Count > 0
             ? BindExpressionWithTemporaryNarrowings(cond.WhenTrue, trueNarrowings, useTrueType: true)
             : BindExpression(cond.WhenTrue);
-        var falseNarrowings = TryGetFalsePathNullCheckNarrowings(cond.Condition);
+        var falseNarrowings = DropNarrowingsWrittenIn(TryGetFalsePathNullCheckNarrowings(cond.Condition), cond.Condition);
         var whenFalse = falseNarrowings.Count > 0
             ? BindExpressionWithTemporaryNarrowings(cond.WhenFalse, falseNarrowings, useTrueType: false)
             : BindExpression(cond.WhenFalse);
@@ -7119,6 +7211,7 @@ public sealed class Binder
 
     private BoundNode BindDelete(DeleteExpressionSyntax deleteExpr)
     {
+        KillWritten(deleteExpr.Operand);
         if (IsDirectEnumReference(deleteExpr.Operand))
             return RejectEnumReference(deleteExpr.Operand, NumberConstantUse.Write);
         switch (deleteExpr.Operand)
@@ -7254,6 +7347,7 @@ public sealed class Binder
     {
         // Desugars to an index-based loop over a VM-materialized iterable.
         // Spread, Array.from and for...of share the same runtime iterable policy.
+        KillWrittenIn(forOf.Body);
         BoundNode iterable;
         using (new PromiseValueMask(this, forOf.VariableName == PromiseValueName))
             iterable = BindExpression(forOf.Iterable);
@@ -7336,6 +7430,7 @@ public sealed class Binder
     {
         // Snapshot keys exactly once before the loop. This makes mutation during
         // iteration deterministic and prevents the body from observing host members.
+        KillWrittenIn(forIn.Body);
         BoundNode enumerable;
         using (new PromiseValueMask(this, forIn.VariableName == PromiseValueName))
             enumerable = BindExpression(forIn.Enumerable);

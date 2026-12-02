@@ -106,6 +106,13 @@ public sealed class DiagnosticBag
 
     public void Clear() => _diagnostics.Clear();
 
+    // Drops diagnostics added after `count`; used by speculative binding.
+    public void TruncateTo(int count)
+    {
+        if (count < _diagnostics.Count)
+            _diagnostics.RemoveRange(count, _diagnostics.Count - count);
+    }
+
     public IEnumerable<Diagnostic> GetErrors() => _diagnostics.Where(d => d.Severity == DiagnosticSeverity.Error);
     public IEnumerable<Diagnostic> GetWarnings() => _diagnostics.Where(d => d.Severity == DiagnosticSeverity.Warning);
 
