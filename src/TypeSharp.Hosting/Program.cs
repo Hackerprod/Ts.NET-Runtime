@@ -10,6 +10,14 @@ public static class Program
         Console.WriteLine("TypeSharp Runtime v0.1.0");
         Console.WriteLine("========================");
 
+        // RT-55 stage 3: `--lenient-reads` (leading option) turns ThrowOnNullishMemberRead off, see docs/null-reads.md.
+        bool throwOnNullishRead = true;
+        while (args.Length > 0 && args[0] == "--lenient-reads")
+        {
+            throwOnNullishRead = false;
+            args = args.Skip(1).ToArray();
+        }
+
         if (args.Length == 0)
         {
             Console.WriteLine("Usage: typesharp <file.ts> [function] [args...]");
@@ -34,19 +42,20 @@ public static class Program
                 return;
             }
 
-            await RunWatchMode(args[1]);
+            await RunWatchMode(args[1], throwOnNullishRead);
         }
         else
         {
-            await RunFile(args[0], args.Skip(1).ToArray());
+            await RunFile(args[0], args.Skip(1).ToArray(), throwOnNullishRead);
         }
     }
 
-    private static async Task RunFile(string filePath, string[] args)
+    private static async Task RunFile(string filePath, string[] args, bool throwOnNullishRead)
     {
         try
         {
             var builder = new TypeSharpRuntimeBuilder()
+                .ThrowOnNullishMemberRead(throwOnNullishRead)
                 .ConfigureLimits(options =>
                 {
                     options.ExecutionTimeout = TimeSpan.FromSeconds(30);
@@ -75,12 +84,13 @@ public static class Program
         }
     }
 
-    private static async Task RunWatchMode(string directory)
+    private static async Task RunWatchMode(string directory, bool throwOnNullishRead)
     {
         Console.WriteLine($"Watching {directory} for changes...");
 
         var builder = new TypeSharpRuntimeBuilder()
             .AddSourceDirectory(directory)
+            .ThrowOnNullishMemberRead(throwOnNullishRead)
             .EnableHotReload();
 
         await using var runtime = await builder.BuildAsync();

@@ -26,10 +26,10 @@ Diferencia con V8: el tiempo de ejecución no conserva el texto fuente de la exp
 
 ## Sin cambios
 
-- Lecturas de miembros de `null`/`undefined` (`n.x`, `n["x"]` sobre `undefined`): siguen dando `null`/`undefined` (etapa 3, con opción). La llamada `o.m()` lanza porque es una llamada, no por la lectura.
+- Lecturas de miembros de `null`/`undefined` (`n.x`, `n["x"]` sobre `undefined`): ahora lanzan `TypeError` (etapa 3, opción `ThrowOnNullishMemberRead`, ver [`null-reads.md`](null-reads.md)). La llamada `o.m()` lanza en ambos modos porque es una llamada, no por la lectura.
 - Llamadas opcionales (`o?.m()`, `o.m?.()`, `o?.a.b.c()`) siguen en silencio y devuelven `undefined`.
 - Llamadas y `delete` sobre receptores válidos, métodos de objetos del anfitrión, etiquetas de método separadas (`TypedDotTag`), y los callbacks nativos con callee nulo (`Array.from(x, null)`, `sort(null)`, `reduce`): conservan sus mensajes y tipos de excepción actuales (`Value 'null' is not callable` desde dentro de un builtin).
-- Desestructurar una fuente nula: etapa 3.
+- Desestructurar una fuente nula: etapa 3, ver [`null-reads.md`](null-reads.md).
 
 ## Límites conocidos (etapa 3)
 

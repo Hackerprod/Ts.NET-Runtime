@@ -25,7 +25,7 @@ Una clave propia que nunca se escribió (o se borró con `delete`) se lee `undef
 
 Cambio de IR: `===`, `!==`, `==` y `!=` con un literal `null` o `undefined` usan siempre la igualdad genérica, nunca la comparación numérica tipada. Así `g[k] === undefined` sobre un `Record<string, number[]>` y `n === null` sobre un `number | null` que vale 0 se comportan como en JS.
 
-No cambian: `null.x` y `'x' in null` siguen siendo permisivos (en JS lanzan `TypeError`; queda como ticket aparte), y el tipado estático (`typeof` de una expresión `number` o `string` se pliega en compilación; `a.x + 1` tipado sobre un campo ausente sigue dando 1 porque la aritmética tipada trata `undefined` como 0).
+No cambian: `'x' in null` sigue siendo permisivo (en JS lanza `TypeError`; queda como ticket aparte). `null.x` y `undefined.x` lanzan `TypeError` desde RT-55 etapa 3 (ver [`null-reads.md`](null-reads.md)). Tampoco cambia el tipado estático (`typeof` de una expresión `number` o `string` se pliega en compilación; `a.x + 1` tipado sobre un campo ausente sigue dando 1 porque la aritmética tipada trata `undefined` como 0).
 
 ## Desviación: campos de clase y `useDefineForClassFields`
 

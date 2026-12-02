@@ -212,6 +212,23 @@ When names are duplicated, `Invoke("tick")` and an invoked
 `CreateFunctionHandle("tick")` can select either module. Module order is
 unspecified; do not rely on it.
 
+### Reading members of `null` and `undefined`
+
+Like JavaScript, reading a member or element of `null` or `undefined` (`x.y`,
+`x[k]`, destructuring a nullish value) throws a catchable `TypeError`; the host
+sees `TypeSharpScriptException` with `ScriptClassName == "TypeError"`. The option
+is on by default. To keep the lenient reads of earlier versions (`undefined.y`
+yields `null`), turn it off per runtime:
+
+```csharp
+var runtime = await new TypeSharpRuntimeBuilder()
+    .AddSourceDirectory("./scripts")
+    .ThrowOnNullishMemberRead(false)
+    .BuildAsync();
+```
+
+The CLI accepts a leading `--lenient-reads`. See [`docs/null-reads.md`](docs/null-reads.md).
+
 ## Script Example
 
 Save this as `./scripts/main.ts`, relative to the host's working directory:
