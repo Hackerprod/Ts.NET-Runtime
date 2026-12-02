@@ -63,6 +63,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 55 | RT-55 | **Siguiente:** un almacén sobre un receptor `undefined` (`n["q"]["z"] = 1` con `q` ausente, `any.q.z = 1`) debe lanzar `TypeError` | Hoy es un no-op silencioso (RT-42, RT-25); cambiarlo toca la VM. Misma causa: desestructurar una fuente `null` o `undefined` no lanza. |
 | 56 | RT-56 | **Siguiente:** una expresión binaria de unos 20 000 términos desborda la pila | Antes y después de RT-39..RT-42; parser y binder son recursivos. |
 | 57 | RT-57 | **Siguiente:** despacho de sobrecargas con parámetro por defecto (`f(x: number = 1)` + `f(x: string)`, `f(undefined)` devuelve `null`) | Fallo previo del despacho en ejecución; RT-40 hace alcanzable el código. |
+| 58 | RT-47 | **Cerrado en este alcance:** módulos cuyos nombres solo difieren en la puntuación (`a b.ts` y `a_b.ts`, `a-b`, `a.b`, `sub/x` y `sub_x`) se enlazan por separado | Antes ambos daban el prefijo `$module_a_b_` y fallaban con `duplicate function name`, incluso sin funciones (el inicializador de módulo también chocaba). `ToLinkSafeName` es inyectivo (`_X<HEX>_`); los nombres con solo letras, dígitos y `_` no cambian. La unión `$module_<prefijo>_<nombre>` aún puede coincidir (`a`+`b_c` con `a_b`+`c`): el enlazador lo informa con un error que nombra ambos módulos. Ver [`local-functions.md`](docs/local-functions.md). |
 
 ## Integración y estado comprobado
 

@@ -13,7 +13,7 @@ Una flecha o función anidada (`const g = () => ...`, `function g() {}` dentro d
 ## Problemas conocidos (fuera de alcance)
 
 - Las sobrecargas de funciones locales no despachan (devuelven `undefined`), con y sin este cambio; las globales sí.
-- `ToLinkSafeName` del enlazador no es inyectivo: `a b.ts` y `a_b.ts` (o `a.b.ts`) dan el mismo prefijo `$module_...` y fallan con nombre duplicado incluso para una `f` exportada. Ticket aparte.
+- (RT-47, cerrado) `ToLinkSafeName` del enlazador ahora es inyectivo: letras, dígitos y `_` se conservan; cualquier otra unidad UTF-16 se escribe `_X<HEX>_` (`a b` -> `a_X20_b`, `sub/x` -> `sub_X2F_x`) y un `_` seguido de `X` se escribe `_X5F_`; el nombre vacío es `_X_`. Los nombres con solo `[A-Za-z0-9_]` sin `_X` no cambian. Queda la unión `$module_<prefijo>_<nombre>`: el módulo `a` con `b_c` y el módulo `a_b` con `c` dan el mismo nombre enlazado cuando ambas funciones están duplicadas en otros módulos; el enlazador lo informa con `Linked function name '$module_a_b_c' is produced by 'b_c' in module 'a' and by 'c' in module 'a_b'; rename one of the functions or modules.` en lugar del error del verificador. Los archivos `*.d.ts` no son módulos ejecutables (`Module 'c.d' not found`), por diseño.
 - El nombre de archivo del nombre local es solo informativo; la unicidad viene de línea/columna y del prefijo de módulo.
 
 Pruebas: `tests/TypeSharp.Tests/LocalFunctionNameScopingTests.cs`.

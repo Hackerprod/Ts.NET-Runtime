@@ -484,6 +484,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         if (duplicateFunctionNames.Any(OrdinaryErrorConstruction.IsPrivateConstructor))
             throw new InvalidOperationException("Duplicate private Error subclass constructor in linked source images");
+        ThrowOnLinkedNameCollision(generation, duplicateFunctionNames);
         var initializersByModule = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var module in generation.Modules.Values)
         {
@@ -779,6 +780,26 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             .Where(pair => pair.Value > 1)
             .Select(pair => pair.Key)
             .ToHashSet(StringComparer.Ordinal);
+    }
+
+    // RT-47: `$module_<prefix>_<name>` is not a unique join: module `a` function `b_c` and module `a_b` function `c`
+    // both become `$module_a_b_c`. Report that precisely instead of the verifier's 'duplicate function name'.
+    private static void ThrowOnLinkedNameCollision(RuntimeGeneration generation, IReadOnlySet<string> duplicateFunctionNames)
+    {
+        var producers = new Dictionary<string, (string Module, string Function)>(StringComparer.Ordinal);
+        foreach (var module in generation.Modules.Values)
+        {
+            var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
+            foreach (var function in module.Bytecode.Functions)
+            {
+                var linkedName = renameMap.TryGetValue(function.Name, out var renamed) ? renamed : function.Name;
+                if (producers.TryGetValue(linkedName, out var other))
+                    throw new InvalidOperationException(
+                        $"Linked function name '{linkedName}' is produced by '{other.Function}' in module '{other.Module}' " +
+                        $"and by '{function.Name}' in module '{module.Name}'; rename one of the functions or modules.");
+                producers[linkedName] = (module.Name, function.Name);
+            }
+        }
     }
 
     internal static Dictionary<string, string> BuildPrivateFunctionRenameMap(

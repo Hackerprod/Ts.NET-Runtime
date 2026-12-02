@@ -167,6 +167,28 @@ public sealed class ModuleLinkNameTests
         Assert.Equal("56", await RunAsync(p, reversed));
     }
 
+    // The prefix escaping cannot fix the `$module_<prefix>_<name>` join itself: module `a` + `b_c` and module `a_b` + `c`
+    // spell the same linked name. The linker says so instead of failing in the verifier.
+    [Theory, MemberData(nameof(BothOrders))]
+    public async Task PrefixJoinCollisionReportsBothModules(bool reversed)
+    {
+        using var p = new Project()
+            .Add("a.ts", "export function b_c(): number { return 1; }")
+            .Add("a_b.ts", "export function c(): number { return 2; }")
+            .Add("x.ts", "export function b_c(): number { return 3; } export function c(): number { return 4; }")
+            .Add("app.ts", """
+                import { b_c } from "./a";
+                import { c } from "./a_b";
+                export function run(): string { return "" + (b_c() + c()); }
+                """);
+
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(p, reversed));
+        Assert.Contains("Linked function name '$module_a_b_c' is produced by ", failure.Message);
+        Assert.Contains("'b_c' in module 'a'", failure.Message);
+        Assert.Contains("'c' in module 'a_b'", failure.Message);
+        Assert.EndsWith("; rename one of the functions or modules.", failure.Message);
+    }
+
     [Fact]
     public async Task DottedNonDeclarationFileImports()
     {
