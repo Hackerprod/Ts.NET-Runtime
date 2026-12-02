@@ -449,6 +449,20 @@ public static partial class BytecodeVerifier
         return false;
     }
 
+    // v22 (RT-58): any Call to Tdz::<uninit> or Tdz::<check>. Width-identical to every other Call, no extra section.
+    // Called only on verified instruction streams.
+    internal static bool HasTdzExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+        {
+            var code = function.Instructions;
+            for (int at = 0; at < code.Length; at += OpcodeFormats.InstructionSize(code[at]))
+                if (code[at] == Opcodes.Call &&
+                    function.StringConstants[ReadInt32(code, at + 1)] is TdzOperand.Uninit or TdzOperand.Check) return true;
+        }
+        return false;
+    }
+
     // v21 (RT-55 stage 3b): any CheckReceiver instruction. Width-identical to InstanceOfClass, no extra section.
     internal static bool HasNullishReceiverExtension(BytecodeModule module)
     {
@@ -601,6 +615,10 @@ public static partial class BytecodeVerifier
                     opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&
                     (opcode != Opcodes.CallVirt || ReadInt32(code, offset + 4) < 1))
                     Fail(function, "native Date late reader operand requires receiver-bearing CALL_VIRT");
+                if (function.StringConstants[first] is TdzOperand.Uninit or TdzOperand.Check &&
+                    opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&
+                    (opcode != Opcodes.Call || ReadInt32(code, offset + 4) != (function.StringConstants[first] == TdzOperand.Uninit ? 1 : 2)))
+                    Fail(function, "Tdz operand requires a fixed-arity CALL");
                 int dateArity = DateMemberOperand.Arity(function.StringConstants[first]);
                 if (dateArity != 0 &&
                     opcode is (Opcodes.Call or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.NewObject or Opcodes.LoadFunc or Opcodes.MakeClosure) &&

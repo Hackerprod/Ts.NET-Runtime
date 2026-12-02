@@ -24,6 +24,13 @@ internal static class PromiseResolveOperand
 
 internal enum NumberSiteKind { None, CallNumber, ParseInt, ParseFloat, LoadNumber }
 
+// RT-58: temporal dead zone of `let f = <arrow>`. Plain Builtins entries (no verifier rule, no image version).
+internal static class TdzOperand
+{
+    internal const string Uninit = "Tdz::<uninit>"; // (name) -> sentinel
+    internal const string Check = "Tdz::<check>";   // (value, name) -> value, or ReferenceError
+}
+
 // Internal value operand, outside the script identifier grammar. Not a
 // function name or a general builtin selector.
 internal static class StringValueOperand

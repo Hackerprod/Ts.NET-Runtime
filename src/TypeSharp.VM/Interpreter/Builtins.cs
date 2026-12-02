@@ -33,6 +33,9 @@ public static class Builtins
         Converters = { new NativeDateJsonConverter() },
     };
 
+    internal static TsThrownException TdzError(string name) =>
+        ArrayScriptError("ReferenceError", $"Cannot access '{name}' before initialization");
+
     public static IReadOnlyCollection<string> Names => Table.Keys;
 
     public static bool TryGet(string name, out Func<TsValue[], TsValue> builtin) =>
@@ -612,6 +615,9 @@ public static class Builtins
             [NativeString.ConstructBox] = NativeString.RejectUnscopedMemberReference,
             [NativeString.IsBox] = NativeString.RejectUnscopedMemberReference,
             [NativeString.InvokeMemberReference] = NativeString.RejectUnscopedMemberReference,
+            [TypeSharp.IR.TdzOperand.Uninit] = args => TsVoid.Uninitialized(((TsStringValue)args[0]).Value),
+            [TypeSharp.IR.TdzOperand.Check] = args => args[0] is TsVoid { TdzName: { } n }
+                ? throw TdzError(n) : args[0],
             [TypeSharp.IR.StringValueOperand.IsWellFormed] = args => NativeString.WellFormed(args, repair: false),
             [TypeSharp.IR.StringValueOperand.ToWellFormed] = args => NativeString.WellFormed(args, repair: true),
             ["String::charAt"] = NativeString.CharAt,

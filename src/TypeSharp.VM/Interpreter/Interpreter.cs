@@ -3922,7 +3922,9 @@ public sealed partial class Interpreter
     };
 
     private static TsThrownException NotAFunctionError(TsValue callee) =>
-        Builtins.ArrayScriptError("TypeError",
+        callee is TsVoid { TdzName: { } tdz }
+            ? Builtins.TdzError(tdz)
+            : Builtins.ArrayScriptError("TypeError",
             $"{DescribeCallee(callee)} is not a function");
 
     // RT-55 stage 3: `x.y` / `x[k]` on null or undefined (V8 wording, same text as NullishCallError).
@@ -5367,7 +5369,10 @@ public sealed partial class Interpreter
         bool preserveDeclaredDetachment = false)
     {
         if (calleeValue is not TsFunctionValue fnValue)
+        {
+            if (calleeValue is TsVoid { TdzName: { } tdz }) throw Builtins.TdzError(tdz);
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
+        }
 
         if (NativeBigInt.IsReference(fnValue))
             return InvokeBigInt(fnValue, args, module, ctx, caller);

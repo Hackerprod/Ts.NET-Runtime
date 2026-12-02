@@ -49,6 +49,13 @@ public enum TsValueType
 
 public sealed class TsVoid : TsValue
 {
+    public TsVoid() { }
+    // RT-58: the value of a `let f = <arrow>` binding before its initialiser ran. It IS a TsVoid, so a
+    // leaked sentinel behaves as `undefined`; only the call-failure branches and Tdz::<check> look at the name.
+    internal TsVoid(string tdzName) { TdzName = tdzName; }
+    internal string? TdzName { get; }
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, TsVoid> Uninitialised = new();
+    internal static TsVoid Uninitialized(string name) => Uninitialised.GetOrAdd(name, static n => new TsVoid(n));
     public override TsValueType ValueType => TsValueType.Void;
     public override object? RawValue => null;
 }
