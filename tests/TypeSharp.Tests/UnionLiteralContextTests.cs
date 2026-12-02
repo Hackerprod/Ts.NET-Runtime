@@ -222,6 +222,46 @@ public sealed class UnionLiteralContextTests
         Assert.NotEmpty(Rt08Harness.Errors("const t: [number, string] | [number] = ['a'];"));
     }
 
+    // A literal that fits no member of a union of genuine (2+ element) tuples is rejected in
+    // argument and constructor-argument position.
+    [Fact]
+    public void NoFittingTupleMemberIsRejectedInArguments()
+    {
+        const string U = "function f(t: [number, string] | [string, number]) {} ";
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([1, 2]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([1]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([1, 'a', 3]);"));
+        Assert.NotEmpty(Rt08Harness.Errors("class K { constructor(t: [number, string] | [string, number]) {} } new K([1, 2]);"));
+        Assert.NotEmpty(Rt08Harness.Errors("class K { constructor(t: [number, string] | [string, number]) {} } new K([]);"));
+        Assert.Empty(Rt08Harness.Errors(U + "f([1, 'a']); f(['a', 1]);"));
+    }
+
+    // The parser reads `[T]` as the array shorthand `T[]` (parser comment: tuples surface as
+    // arrays), so `[number, string] | [number]` is `[number, string] | number[]` and `f([1, 2])`
+    // and `f([])` are accepted through the array member. Pinned as an engine convention (docs).
+    [Fact]
+    public void SingleElementTupleIsTheArrayShorthand()
+    {
+        const string U = "function f(t: [number, string] | [number]) {} ";
+        Assert.Empty(Rt08Harness.Errors(U + "f([1, 2]); f([]); f([1, 'a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f(['a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([1, 'a', 3]);"));
+    }
+
+    // RT-59 compile-compat tightening: constructor arguments are now checked against the
+    // constructor parameter types, so three wrong programs that compiled before are rejected
+    // (tsc rejects them too). Documented in docs/union-expected-types.md.
+    [Fact]
+    public void ConstructorArgumentTighteningIsPinned()
+    {
+        Assert.NotEmpty(Rt08Harness.Errors("interface P { a: number; b: string; } class K { constructor(p: P) {} } new K({ a: 1, b: 'x', c: 2 });"));
+        Assert.NotEmpty(Rt08Harness.Errors("class K { constructor(f: (x: number) => number) {} } new K((x) => 'a');"));
+        Assert.NotEmpty(Rt08Harness.Errors("class K { constructor(f: () => number[]) {} } new K(() => ['a']);"));
+        Assert.Empty(Rt08Harness.Errors("interface P { a: number; b: string; } class K { constructor(p: P) {} } new K({ a: 1, b: 'x' });"));
+        Assert.Empty(Rt08Harness.Errors("class K { constructor(f: (x: number) => number) {} } new K((x) => x + 1);"));
+    }
+
     // Documented limits (docs/union-expected-types.md), pinned so a later fix is a conscious change.
     [Fact]
     public void KnownLimitsAreStillErrors()
