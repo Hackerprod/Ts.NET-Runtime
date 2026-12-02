@@ -349,7 +349,7 @@ public static partial class BytecodeVerifier
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
-                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) || opcode == Opcodes.InstanceOfClass ||
+                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) || opcode == Opcodes.InstanceOfClass || opcode == Opcodes.CheckReceiver ||
                 opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus or Opcodes.DynBinary or Opcodes.DynUnary;
             ValidateOperands(function, opcode, code, ip, branches);
             if (opcode is Opcodes.Call or Opcodes.NewObject)
@@ -446,6 +446,15 @@ public static partial class BytecodeVerifier
         foreach (var function in module.Functions)
             for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
                 if (function.Instructions[at] is Opcodes.DynBinary or Opcodes.DynUnary) return true;
+        return false;
+    }
+
+    // v21 (RT-55 stage 3b): any CheckReceiver instruction. Width-identical to InstanceOfClass, no extra section.
+    internal static bool HasNullishReceiverExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (function.Instructions[at] == Opcodes.CheckReceiver) return true;
         return false;
     }
 
@@ -569,6 +578,7 @@ public static partial class BytecodeVerifier
             case Opcodes.LoadField:
             case Opcodes.HasFieldLiteral:
             case Opcodes.InstanceOfClass:
+            case Opcodes.CheckReceiver:
             case Opcodes.StoreField:
             case Opcodes.Call:
             case Opcodes.CallHost:

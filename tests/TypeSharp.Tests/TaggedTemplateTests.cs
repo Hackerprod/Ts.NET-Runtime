@@ -230,7 +230,11 @@ public sealed class TaggedTemplateTests
     {
         using var cache = new MemoryStream();
         BytecodeSerializer.Serialize(cache, module);
-        Assert.Equal(11, BinaryPrimitives.ReadInt32LittleEndian(cache.ToArray().AsSpan(4)));
+        // The module's own feature version, past the outermost RT-55 stage 3b receiver-guard marker (21), if any.
+        var image = cache.ToArray();
+        int leading = BinaryPrimitives.ReadInt32LittleEndian(image.AsSpan(4));
+        if (leading == 21) leading = BinaryPrimitives.ReadInt32LittleEndian(image.AsSpan(8));
+        Assert.Equal(11, leading);
         cache.Position = 0;
         return BytecodeSerializer.Deserialize(cache);
     }

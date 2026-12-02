@@ -551,7 +551,7 @@ public static class BytecodeCompiler
         Opcode.NewArray => 1 - instr.Operand0,
         // NewObject: pops args (operand1), pushes 1 result
         Opcode.NewObject or DeclaredClassIROpcodes.New => 1 - instr.Operand1,
-        DeclaredClassIROpcodes.Test or ClassLineageIROpcodes.Test => 0,
+        DeclaredClassIROpcodes.Test or ClassLineageIROpcodes.Test or NullishReceiverIROpcodes.Check => 0,
         Opcode.Add_I32 or Opcode.Sub_I32 or Opcode.Mul_I32 or Opcode.Div_I32 or Opcode.Mod_I32 or
         Opcode.Add_I64 or Opcode.Sub_I64 or Opcode.Mul_I64 or Opcode.Div_I64 or Opcode.Mod_I64 or
         Opcode.Add_U64 or Opcode.Sub_U64 or Opcode.Mul_U64 or Opcode.Div_U64 or Opcode.Mod_U64 or
@@ -925,6 +925,10 @@ public static class BytecodeCompiler
                 writer.Write(Opcodes.InstanceOfClass);
                 writer.WriteInt32(instr.Operand0);
                 break;
+            case NullishReceiverIROpcodes.Check:
+                writer.Write(Opcodes.CheckReceiver);
+                writer.WriteInt32(instr.Operand0);
+                break;
             case Opcode.NewObject:
                 writer.Write(Opcodes.NewObject);
                 writer.WriteInt32(instr.Operand0);
@@ -1091,6 +1095,7 @@ public static class BytecodeCompiler
                         Opcode.LoadField or
                         Opcode.HasFieldLiteral or
                         ClassLineageIROpcodes.Test or
+                        NullishReceiverIROpcodes.Check or
                         Opcode.StoreField or
                         Opcode.DeleteField or
                         Opcode.LoadGlobal or

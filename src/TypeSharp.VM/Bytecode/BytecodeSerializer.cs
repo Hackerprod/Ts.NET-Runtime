@@ -25,6 +25,7 @@ public static class BytecodeSerializer
     private const int DeclaredClassVersion = 18;
     private const int DynNumericVersion = 19;
     private const int ClassLineageVersion = 20;
+    private const int NullishReceiverVersion = 21;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -45,7 +46,9 @@ public static class BytecodeSerializer
         // or proof layout. Keep that layout version explicit inside the envelope.
         bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
         // Width-identical instructions only; this envelope adds no section.
-        // Outermost envelope: a class lineage section follows the declared-class rows.
+        // Outermost envelope (v21): CheckReceiver instructions, width-identical to InstanceOfClass, no section.
+        if (BytecodeVerifier.HasNullishReceiverExtension(module)) writer.Write(NullishReceiverVersion);
+        // Next envelope: a class lineage section follows the declared-class rows.
         bool lineage = BytecodeVerifier.HasClassLineageExtension(module);
         if (lineage) writer.Write(ClassLineageVersion);
         if (BytecodeVerifier.HasDynNumericExtension(module)) writer.Write(DynNumericVersion);
@@ -139,6 +142,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool nullishReceiver = version == NullishReceiverVersion;
+        if (nullishReceiver) version = reader.ReadInt32();
         bool classLineage = version == ClassLineageVersion;
         if (classLineage) version = reader.ReadInt32();
         bool dynNumeric = version == DynNumericVersion;
@@ -192,6 +197,8 @@ public static class BytecodeSerializer
         if (declaredClasses) module.SetDeclaredClasses(ReadDeclaredClasses(reader));
         if (classLineage) module.ClassLineage = ReadClassLineage(reader);
         BytecodeVerifier.Verify(module);
+        if (nullishReceiver != BytecodeVerifier.HasNullishReceiverExtension(module))
+            throw new BytecodeVerificationException("Nullish receiver instructions require bytecode version 21");
         if (classLineage != BytecodeVerifier.HasClassLineageExtension(module))
             throw new BytecodeVerificationException("Class lineage instructions require bytecode version 20");
         if (dynNumeric != BytecodeVerifier.HasDynNumericExtension(module))

@@ -296,6 +296,12 @@ internal static class ClassLineageIROpcodes
     internal const Opcode Test = (Opcode)((int)Opcode.CallTemplateMethod + 12);
 }
 
+// RT-55 stage 3b: receiver guard before a typed instance call; OperandObject = member name for the message.
+internal static class NullishReceiverIROpcodes
+{
+    internal const Opcode Check = (Opcode)((int)Opcode.CallTemplateMethod + 13);
+}
+
 internal readonly record struct ClassBaseIR(string Name, string Base);
 
 internal readonly record struct TaggedMemberIR(string Key, FunctionIR Function, bool Getter);
@@ -340,6 +346,7 @@ public sealed class Instruction
         if (Opcode == TaggedIROpcodes.ResolveTypedDotTag) return $"ResolveTypedDotTag {TypedDotTag?.Key}";
         if (Opcode == DeclaredClassIROpcodes.New) return $"NewDeclaredClass row={Operand0} args={Operand1}";
         if (Opcode == DeclaredClassIROpcodes.Test) return $"InstanceOfDeclaredClass row={Operand0}";
+        if (Opcode == NullishReceiverIROpcodes.Check) return $"CheckReceiver '{OperandObject}'";
         if (Opcode == ClassLineageIROpcodes.Test) return $"InstanceOfClass '{OperandObject}'";
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         if (IsOrdinaryIn) return "HasOrdinaryIn";

@@ -2409,6 +2409,20 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.CheckReceiver:
+                {
+                    // RT-55 stage 3b: receiver guard before a typed instance call or getter. Peeks, never pops; a
+                    // no-op when the option is off, so an image compiled with guards still runs leniently.
+                    string member = strings[ReadInt32(bytecode, ref frame.InstructionPointer)];
+                    if (ctx.ThrowOnNullishRead)
+                    {
+                        var guarded = frame.Peek();
+                        if (guarded is TsNull or TsVoid)
+                            throw NullishReadError(guarded, member);
+                    }
+                    break;
+                }
+
                 case Opcodes.InstanceOfClass:
                 {
                     // Primitives, null and non-objects (arrays, maps, functions) are never instances.

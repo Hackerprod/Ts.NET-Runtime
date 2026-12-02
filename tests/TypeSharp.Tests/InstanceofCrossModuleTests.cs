@@ -297,7 +297,7 @@ public sealed class InstanceofCrossModuleTests
         Assert.Throws<BytecodeVerificationException>(() => Load(stripped));
         // A runtime that does not know version 20 rejects it by version, not by garbage.
         var future = (byte[])bytes.Clone();
-        BinaryPrimitives.WriteInt32LittleEndian(future.AsSpan(4, 4), 21);
+        BinaryPrimitives.WriteInt32LittleEndian(future.AsSpan(4, 4), 99);
         Assert.Contains("Unsupported bytecode version", Assert.Throws<BytecodeVerificationException>(() => Load(future)).Message);
     }
 
