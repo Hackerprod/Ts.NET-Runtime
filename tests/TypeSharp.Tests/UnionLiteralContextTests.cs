@@ -106,6 +106,53 @@ public sealed class UnionLiteralContextTests
     }
 
     [Fact]
+    public async Task ConstructorArgumentsTakeTheParameterTypes()
+    {
+        Assert.Equal("3,2,2,1,2,3", await Run("""
+            class K { items: number[]; constructor(items: number[]) { this.items = items; } }
+            class N { n: number; constructor(x: number[] | null) { this.n = x!.length; } }
+            class R { n: number; constructor(x: number[][]) { this.n = x.length; } }
+            class O { n: number; constructor(x: { a: number[] }) { this.n = x.a[0]; } }
+            class P { constructor(public v: number[], public w?: string[] | null) {} }
+            class L { n: number; constructor(f: (x: number) => number, xs: number[]) { this.n = f(xs[1]); } }
+            export function main(): string {
+                return J([new K([1, 2, 3]).items.length, new N([1, 2]).n, new R([[1], [2]]).n, new O({ a: [1, 2] }).n,
+                    new P([1, 2]).v.length, new L((x) => x + 1, [1, 2]).n]);
+            }
+            """));
+    }
+
+    [Fact]
+    public async Task BuiltinAndGenericConstructorsAreUnchanged()
+    {
+        Assert.Equal("2,8,1,a,2,2|e", await Run("""
+            class Box<T> { v: T[]; constructor(v: T[]) { this.v = v; } }
+            class MyErr extends Error {}
+            export function main(): string {
+                const u = new Uint8Array([8, 0]);
+                const m = new Map<number, string>([[1, "a"]]);
+                const s = new Set<number>([1, 2]);
+                const b = new Box<number>([1, 2]);
+                return J([u.length, u[0], m.size, m.get(1), s.size, b.v.length]) + "|" + new MyErr("e").message;
+            }
+            """));
+    }
+
+    [Fact]
+    public void ConstructorWrongArgumentsStillError()
+    {
+        const string K = "class K { constructor(public items: number[]) {} } ";
+        Assert.NotEmpty(Rt08Harness.Errors(K + "new K(['a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors(K + "new K({ a: 1 });"));
+        Assert.NotEmpty(Rt08Harness.Errors(K + "new K();"));
+        Assert.NotEmpty(Rt08Harness.Errors(K + "new K([1], [2]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(K + "new K(null);"));
+        Assert.NotEmpty(Rt08Harness.Errors(K + "const s: int32[] = [1]; new K(s);"));
+        Assert.NotEmpty(Rt08Harness.Errors("class N { constructor(x: number[] | null) {} } new N(['a']);"));
+        Assert.Empty(Rt08Harness.Errors(K + "new K([1, 2.5]);"));
+    }
+
+    [Fact]
     public void WrongLiteralsStillError()
     {
         Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null) {} f(['a']);"));

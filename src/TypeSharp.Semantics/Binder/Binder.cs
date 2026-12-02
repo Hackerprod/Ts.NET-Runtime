@@ -7259,10 +7259,18 @@ public sealed partial class Binder
             string.Equals(proof.SourceName, allocation.Name, StringComparison.Ordinal) &&
             ReferenceEquals(selected.ClassType, type))
             mathAllocation = selected;
-        var args = newExpr.Arguments.Select((argument, i) =>
-            i == 0 && type is TsMapType map && argument is ArrayLiteralExpressionSyntax outer
-                ? BindMapEntryLiteral(outer, map)
-                : BindExpression(argument)).ToList();
+        // RT-59: literal arguments take the constructor parameter types as expected types, the same
+        // way call arguments do. A class without an own constructor, generic parameters and the
+        // Map entry literal keep the untyped binding.
+        var ctorParams = type is TsClassType { Constructor: not null } ctorForArgs
+            ? ctorForArgs.Constructor.Parameters.Select(ToCallParameter).ToList()
+            : null;
+        var args = type is TsMapType && newExpr.Arguments.Count > 0 && newExpr.Arguments[0] is ArrayLiteralExpressionSyntax
+            ? newExpr.Arguments.Select((argument, i) =>
+                i == 0 && argument is ArrayLiteralExpressionSyntax outer
+                    ? BindMapEntryLiteral(outer, (TsMapType)type)
+                    : BindExpression(argument)).ToList()
+            : BindCallArguments(newExpr.Arguments, ctorParams);
 
         // `new Array(n)` builds a real array value, not a class instance.
         if (type is TsArrayType arrayNew)
