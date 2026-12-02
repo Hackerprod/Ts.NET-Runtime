@@ -1601,7 +1601,7 @@ public sealed class Parser
         }
         if (Check(TokenKind.Semicolon)) Advance();
         return new DestructuringVariableDeclarationSyntax(isArray, new List<BindingElementSyntax>(), initializer, isConst,
-            new SourceRange(keyword.Location, Peek(-1).Location), pattern);
+            new SourceRange(keyword.Location, Peek(-1).Location), pattern) { IsLet = keyword.Kind == TokenKind.LetKeyword };
     }
 
     private void ValidateBindingPattern(ExpressionSyntax pattern)

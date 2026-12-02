@@ -1208,9 +1208,14 @@ public sealed partial class Binder
             DeclareFunctionSignature(function);
         foreach (var varDecl in sourceFile.Members.OfType<VariableDeclarationSyntax>())
         {
-            if (varDecl.Initializer is LambdaExpressionSyntax lambda)
+            if (varDecl.IsConst && varDecl.Initializer is LambdaExpressionSyntax lambda)
                 DeclareLambdaSignature(varDecl.Name, lambda, varDecl.IsExported);
+            else
+                PredeclareLambdaVariable(varDecl);
         }
+        foreach (var list in sourceFile.Members.OfType<VariableDeclarationListSyntax>())
+            foreach (var varDecl in list.Declarations)
+                PredeclareLambdaVariable(varDecl);
 
         var directErrorExportFunctions = _hasPreparedErrorOwner
             ? new Dictionary<FunctionDeclarationSyntax, FunctionSymbol>(ReferenceEqualityComparer.Instance)
@@ -3173,6 +3178,17 @@ public sealed partial class Binder
             foreach (var nested in block.Statements.OfType<FunctionDeclarationSyntax>())
                 DeclareFunctionSignature(nested);
 
+            // `let f = () => ...` names are in scope for the whole block, so the
+            // arrows can call themselves and each other (checked at call time).
+            foreach (var statement in block.Statements)
+            {
+                if (statement is VariableDeclarationSyntax lambdaVariable)
+                    PredeclareLambdaVariable(lambdaVariable);
+                else if (statement is VariableDeclarationListSyntax lambdaVariables)
+                    foreach (var declaration in lambdaVariables.Declarations)
+                        PredeclareLambdaVariable(declaration);
+            }
+
             var statements = new List<BoundNode>();
             foreach (var stmt in block.Statements)
             {
@@ -3314,10 +3330,72 @@ public sealed partial class Binder
             _ => false
         };
 
+    // A `let` initialised with an arrow is a variable (it can be reassigned), but
+    // the arrow may refer to the variable itself or to later `let` arrows. The
+    // symbol is declared before any initializer is bound, with the type taken
+    // from the signature, and completed once the initializer is bound.
+    private readonly Dictionary<VariableDeclarationSyntax, LocalSymbol> _predeclaredLambdaVariables =
+        new(ReferenceEqualityComparer.Instance);
+
+    // `let f = () => ...`, or an object/array literal that holds functions
+    // (`const o = { f: n => o.f(n - 1) }`). A `const` arrow is a static function.
+    private static bool NeedsPredeclaration(VariableDeclarationSyntax varDecl) =>
+        varDecl.Initializer switch
+        {
+            LambdaExpressionSyntax => !varDecl.IsConst,
+            ObjectLiteralExpressionSyntax or ArrayLiteralExpressionSyntax => ContainsLambda(varDecl.Initializer),
+            _ => false
+        };
+
+    private static bool ContainsLambda(SyntaxNode node)
+    {
+        if (node is LambdaExpressionSyntax)
+            return true;
+        foreach (var child in node.GetChildren())
+            if (ContainsLambda(child))
+                return true;
+        return false;
+    }
+
+    // `hoisting` (block/module pre-pass) only covers `let` arrows; literals holding
+    // functions are declared when their own declaration is reached.
+    private void PredeclareLambdaVariable(VariableDeclarationSyntax varDecl, bool hoisting = true)
+    {
+        if (!NeedsPredeclaration(varDecl) || hoisting && varDecl.Initializer is not LambdaExpressionSyntax)
+            return;
+
+        TsType type;
+        if (varDecl.TypeAnnotation != null)
+            type = ResolveType(varDecl.TypeAnnotation);
+        else if (varDecl.Initializer is not LambdaExpressionSyntax lambda)
+            type = TsType.Any; // object/array literal holding functions: typed once bound
+        else
+        {
+            PushTypeParameters(lambda.GenericParameters);
+            var declaredReturn = lambda.ReturnType != null ? ResolveType(lambda.ReturnType) : TsType.Any;
+            var returnType = lambda.IsGenerator ? TsType.Any : NormalizeFunctionReturnType(declaredReturn, lambda.IsAsync);
+            type = new TsFunctionType(lambda.Parameters.Select(CreateTypeParameter).ToList(), returnType);
+            PopTypeParameters();
+        }
+
+        var symbol = new LocalSymbol(varDecl.Name, type, varDecl.Range, varDecl.IsConst)
+        {
+            IsExported = varDecl.IsExported,
+            HasKnownAssignment = true
+        };
+        DefineWithDepth(symbol);
+        _predeclaredLambdaVariables[varDecl] = symbol;
+    }
+
     private BoundNode BindVariableDeclaration(VariableDeclarationSyntax varDecl)
     {
-        // `const f = (a) => ...` declares a function, not a data slot.
-        if (varDecl.Initializer is LambdaExpressionSyntax lambdaInit)
+        if (!_predeclaredLambdaVariables.ContainsKey(varDecl))
+            PredeclareLambdaVariable(varDecl, hoisting: false);
+        _predeclaredLambdaVariables.Remove(varDecl, out var predeclared);
+
+        // `const f = (a) => ...` declares a function, not a data slot. A `let`
+        // can be reassigned, so it stays a data variable holding a closure.
+        if (varDecl.IsConst && varDecl.Initializer is LambdaExpressionSyntax lambdaInit)
             return BindLambdaAsFunction(varDecl.Name, lambdaInit, varDecl.IsExported);
 
         TsType type;
@@ -3372,7 +3450,7 @@ public sealed partial class Binder
             type = declaredType;
         }
 
-        var symbol = new LocalSymbol(varDecl.Name, type, varDecl.Range, varDecl.IsConst)
+        var symbol = predeclared ?? new LocalSymbol(varDecl.Name, type, varDecl.Range, varDecl.IsConst)
         {
             IsExported = varDecl.IsExported,
             DeclaredWithoutInitializer = initializer == null,
@@ -3414,7 +3492,10 @@ public sealed partial class Binder
         if (symbol.IsConst && initializer != null &&
             (IsCompileTimeConstant(initializer) || IsModuleConstantExpression(initializer)))
             symbol.ConstantInitializer = initializer;
-        DefineWithDepth(symbol);
+        if (predeclared != null)
+            symbol.Type = type;
+        else
+            DefineWithDepth(symbol);
         if (symbol.IsExported)
             _exports[varDecl.ExportName ?? symbol.Name] = symbol;
 
@@ -3608,6 +3689,7 @@ public sealed partial class Binder
                 declaration.IsConst,
                 statements,
                 useScopedKeys: IsFlatComputedRestPattern(declaration.Pattern));
+            MarkLetDeclarations(statements, declaration.IsLet);
             return new BoundBlockStatement(statements);
         }
 
@@ -3652,7 +3734,18 @@ public sealed partial class Binder
             DefineWithDepth(symbol);
             statements.Add(new BoundVariableDeclaration(symbol, value));
         }
+        MarkLetDeclarations(statements, declaration.IsLet);
         return new BoundBlockStatement(statements);
+    }
+
+    // Per-iteration bindings (RT-48) only apply to `let`; `var` keeps one shared binding.
+    private static void MarkLetDeclarations(List<BoundNode> statements, bool isLet)
+    {
+        if (!isLet)
+            return;
+        foreach (var statement in statements)
+            if (statement is BoundVariableDeclaration declaration)
+                declaration.IsLet = true;
     }
 
     private void BindDestructuringDeclarationPattern(

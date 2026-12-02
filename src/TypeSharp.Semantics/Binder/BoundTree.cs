@@ -855,7 +855,7 @@ public sealed class BoundBlockStatement : BoundNode
 
 public sealed class BoundVariableDeclaration : BoundNode
 {
-    internal bool IsLet { get; init; }
+    internal bool IsLet { get; set; }
     public LocalSymbol Symbol { get; }
     public BoundNode? Initializer { get; }
 

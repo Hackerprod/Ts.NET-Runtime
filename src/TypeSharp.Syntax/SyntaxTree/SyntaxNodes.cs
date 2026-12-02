@@ -1529,6 +1529,7 @@ public sealed class BindingElementSyntax : SyntaxNode
 
 public sealed class DestructuringVariableDeclarationSyntax : StatementSyntax
 {
+    internal bool IsLet { get; init; }
     public bool IsArray { get; }
     public List<BindingElementSyntax> Elements { get; }
     public ExpressionSyntax? Pattern { get; }

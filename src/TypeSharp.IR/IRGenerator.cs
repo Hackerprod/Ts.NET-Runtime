@@ -16,11 +16,11 @@ public sealed partial class IRGenerator
     private FunctionIR? _currentFunction;
     private BasicBlock? _currentBlock;
     private int _tempCounter;
-    private Dictionary<string, int> _localMap = new();
+    private Dictionary<object, int> _localMap = new();
 
     // Slots that hold a closure box (heap cell with field "v") rather than the
     // value itself: captured variables and locals captured by inner functions.
-    private Dictionary<string, int> _boxSlots = new();
+    private Dictionary<object, int> _boxSlots = new();
 
     // Lambdas and nested function declarations are lifted: queued here while
     // the enclosing function generates, then emitted as siblings afterwards.
@@ -49,7 +49,7 @@ public sealed partial class IRGenerator
 
     // funcName -> captured variable names; direct calls to capturing functions
     // must build a closure carrying the current boxes.
-    private readonly Dictionary<string, List<string>> _capturesByFunction = new();
+    private readonly Dictionary<string, List<Symbol>> _capturesByFunction = new();
     private BoundFunctionDeclaration? _currentDeclaration;
     private readonly Dictionary<Symbol, BoundNode> _moduleConstantInitializers = new();
     private readonly Stack<LoopTargets> _loopTargets = new();
@@ -115,6 +115,14 @@ public sealed partial class IRGenerator
                     GenerateClass(module, cls);
                 DrainLiftedFunctions(module);
             }
+        }
+
+        foreach (var member in sourceFile.Members)
+        {
+            if (member is BoundVariableDeclaration { Initializer: BoundLambdaExpression lambda, Symbol: { IsConst: false, IsExported: true } exported } &&
+                IsModuleGlobalSymbol(exported) && !lambda.Function.Symbol.Parameters.Any(p => p.IsRest) &&
+                !module.Functions.Any(f => f.Name == exported.Name))
+                module.AddFunction(GenerateExportedVariableEntry(exported, lambda.Function.Symbol));
         }
 
         // Build proof only after all lifted/ordinary functions are emitted.
@@ -375,8 +383,8 @@ public sealed partial class IRGenerator
         _currentFunction = function;
         _currentDeclaration = null;
         _tempCounter = 0;
-        _localMap = new Dictionary<string, int>();
-        _boxSlots = new Dictionary<string, int>();
+        _localMap = new Dictionary<object, int>();
+        _boxSlots = new Dictionary<object, int>();
         _currentBlock = function.CreateBlock();
 
         foreach (var member in executableMembers)
@@ -393,6 +401,30 @@ public sealed partial class IRGenerator
         _boxSlots = previousBoxSlots;
         _tempCounter = previousTempCounter;
 
+        return function;
+    }
+
+    // `export let h = () => ...` stays a variable (it can be reassigned), but the
+    // host invokes exports by function name: this entry calls the CURRENT value.
+    private FunctionIR GenerateExportedVariableEntry(LocalSymbol variable, FunctionSymbol signature)
+    {
+        var parameters = signature.Parameters.Select(p => new ParameterInfo(p.Name, p.Type)).ToList();
+        var function = new FunctionIR(variable.Name, signature.Type, parameters)
+        {
+            IsAsync = false,
+            LocalCount = parameters.Count
+        };
+        var previousFunction = _currentFunction;
+        var previousBlock = _currentBlock;
+        _currentFunction = function;
+        _currentBlock = function.CreateBlock();
+        _currentBlock.Instructions.Add(new Instruction(Opcode.LoadGlobal, 0, 0, GetModuleGlobalKey(variable)));
+        for (int i = 0; i < parameters.Count; i++)
+            EmitLoadArg(i);
+        _currentBlock.Instructions.Add(new Instruction(Opcode.CallDynamic, parameters.Count));
+        EmitReturn();
+        _currentFunction = previousFunction;
+        _currentBlock = previousBlock;
         return function;
     }
 
@@ -433,7 +465,7 @@ public sealed partial class IRGenerator
                 break;
             case BoundFunctionDeclaration func:
                 if (func.CapturedVariables.Count > 0)
-                    _capturesByFunction[func.Symbol.EmitName] = func.CapturedVariables.Select(s => s.Name).ToList();
+                    _capturesByFunction[func.Symbol.EmitName] = func.CapturedVariables.ToList();
                 foreach (var parameter in func.Symbol.Parameters)
                     if (parameter.DefaultExpression != null)
                         CollectCaptureInfo(parameter.DefaultExpression);
@@ -733,8 +765,8 @@ public sealed partial class IRGenerator
         _currentFunction = funcIR;
         _currentDeclaration = func;
         _tempCounter = 0;
-        _localMap = new Dictionary<string, int>();
-        _boxSlots = new Dictionary<string, int>();
+        _localMap = new Dictionary<object, int>();
+        _boxSlots = new Dictionary<object, int>();
 
         var entryBlock = funcIR.CreateBlock();
         _currentBlock = entryBlock;
@@ -742,7 +774,7 @@ public sealed partial class IRGenerator
         foreach (var param in func.Symbol.Parameters)
         {
             int idx = func.Symbol.Parameters.IndexOf(param);
-            _localMap[param.Name] = idx;
+            _localMap[SlotKey(param)] = idx;
         }
         _tempCounter = func.Symbol.Parameters.Count;
 
@@ -751,8 +783,8 @@ public sealed partial class IRGenerator
         foreach (var captured in func.CapturedVariables)
         {
             int slot = _tempCounter++;
-            _localMap[captured.Name] = slot;
-            _boxSlots[captured.Name] = slot;
+            _localMap[SlotKey(captured)] = slot;
+            _boxSlots[SlotKey(captured)] = slot;
         }
 
         EmitOwnedReceiverBox(func.Receiver);
@@ -770,8 +802,8 @@ public sealed partial class IRGenerator
             EmitLoadArg(paramIdx);
             _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
             EmitStoreLocal(boxSlot);
-            _localMap[param.Name] = boxSlot;
-            _boxSlots[param.Name] = boxSlot;
+            _localMap[SlotKey(param)] = boxSlot;
+            _boxSlots[SlotKey(param)] = boxSlot;
         }
 
         GenerateStatement(func.Body);
@@ -795,19 +827,24 @@ public sealed partial class IRGenerator
         _ => false
     };
 
-    private int GetBoxSlot(string name)
+    // Local and box storage is keyed by symbol identity so shadowed names
+    // (`{ let x } x`, nested `for (let i)`) get distinct slots. The implicit
+    // receiver keeps the legacy "this" key: closures resolve it by name.
+    private static object SlotKey(Symbol symbol) => symbol.Name == "this" ? "this" : symbol;
+
+    private int GetBoxSlot(Symbol symbol)
     {
-        if (_boxSlots.TryGetValue(name, out int slot))
+        if (_boxSlots.TryGetValue(SlotKey(symbol), out int slot))
             return slot;
         throw new InvalidOperationException(
-            $"Captured variable '{name}' has no box in function '{_currentFunction?.Name}'");
+            $"Captured variable '{symbol.Name}' has no box in function '{_currentFunction?.Name}'");
     }
 
-    private void EmitClosureCreation(string functionName, IReadOnlyList<string> capturedNames)
+    private void EmitClosureCreation(string functionName, IReadOnlyList<Symbol> captured)
     {
-        foreach (var name in capturedNames)
-            EmitLoadLocal(GetBoxSlot(name));
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.MakeClosure, 0, capturedNames.Count, functionName));
+        foreach (var symbol in captured)
+            EmitLoadLocal(GetBoxSlot(symbol));
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.MakeClosure, 0, captured.Count, functionName));
     }
 
     private FunctionIR GenerateMethodFunction(string className, string methodName, TsType returnType,
@@ -828,15 +865,15 @@ public sealed partial class IRGenerator
 
         _currentFunction = funcIR;
         _tempCounter = 0;
-        _localMap = new Dictionary<string, int>();
-        _boxSlots = new Dictionary<string, int>();
+        _localMap = new Dictionary<object, int>();
+        _boxSlots = new Dictionary<object, int>();
 
         var entryBlock = funcIR.CreateBlock();
         _currentBlock = entryBlock;
 
         _localMap["this"] = 0;
         for (int i = 0; i < explicitParams.Count; i++)
-            _localMap[explicitParams[i].Name] = i + 1;
+            _localMap[SlotKey(explicitParams[i])] = i + 1;
         _tempCounter = 1 + explicitParams.Count;
 
         // Only legacy manually-built bound trees lack the explicit owner.
@@ -867,8 +904,8 @@ public sealed partial class IRGenerator
             EmitLoadArg(paramIdx);
             _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
             EmitStoreLocal(boxSlot);
-            _localMap[param.Name] = boxSlot;
-            _boxSlots[param.Name] = boxSlot;
+            _localMap[SlotKey(param)] = boxSlot;
+            _boxSlots[SlotKey(param)] = boxSlot;
         }
 
         GenerateStatement(body);
@@ -993,10 +1030,10 @@ public sealed partial class IRGenerator
 
         _currentFunction = funcIR;
         _tempCounter = 0;
-        _localMap = new Dictionary<string, int> { ["this"] = 0 };
+        _localMap = new Dictionary<object, int> { ["this"] = 0 };
         if (!accessor.IsGetter && accessor.Parameter != null)
-            _localMap[accessor.Parameter.Name] = 1;
-        _boxSlots = new Dictionary<string, int>();
+            _localMap[SlotKey(accessor.Parameter)] = 1;
+        _boxSlots = new Dictionary<object, int>();
         _tempCounter = parameters.Count;
         _currentBlock = funcIR.CreateBlock();
 
@@ -1033,8 +1070,8 @@ public sealed partial class IRGenerator
 
         _currentFunction = funcIR;
         _tempCounter = 0;
-        _localMap = new Dictionary<string, int>();
-        _boxSlots = new Dictionary<string, int>();
+        _localMap = new Dictionary<object, int>();
+        _boxSlots = new Dictionary<object, int>();
         _currentBlock = funcIR.CreateBlock();
 
         GenerateStatement(staticBlock.Body);
@@ -1157,6 +1194,7 @@ public sealed partial class IRGenerator
         switch (node)
         {
             case BoundBlockStatement block:
+                PreallocateLambdaBoxes(block);
                 foreach (var stmt in block.Statements)
                     GenerateStatement(stmt);
                 break;
@@ -1297,6 +1335,25 @@ public sealed partial class IRGenerator
         _currentBlock!.Instructions.Add(new Instruction(Opcode.Yield));
     }
 
+    private readonly HashSet<LocalSymbol> _preallocatedBoxes = new(ReferenceEqualityComparer.Instance);
+
+    // `let a = () => b(); let b = () => 1`: `a` captures `b`'s box before `b`'s
+    // declaration runs, so captured `let` arrows get their box at block entry.
+    private void PreallocateLambdaBoxes(BoundBlockStatement block)
+    {
+        foreach (var statement in block.Statements)
+        {
+            if (statement is not BoundVariableDeclaration { Initializer: BoundLambdaExpression, Symbol: { IsCaptured: true, IsConst: false } symbol } ||
+                IsModuleGlobalSymbol(symbol))
+                continue;
+            int slot = GetLocalIndex(symbol);
+            _boxSlots[SlotKey(symbol)] = slot;
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "$Box"));
+            EmitStoreLocal(slot);
+            _preallocatedBoxes.Add(symbol);
+        }
+    }
+
     private void GenerateVariableDeclaration(BoundVariableDeclaration varDecl)
     {
         if (IsModuleGlobalSymbol(varDecl.Symbol))
@@ -1313,15 +1370,28 @@ public sealed partial class IRGenerator
         {
             // Captured local: storage is a heap box shared with the closures.
             int slot = GetLocalIndex(varDecl.Symbol);
-            _boxSlots[varDecl.Symbol.Name] = slot;
+            _boxSlots[SlotKey(varDecl.Symbol)] = slot;
+            if (_preallocatedBoxes.Remove(varDecl.Symbol))
+            {
+                // The box was created at block entry so earlier arrows could capture it.
+                EmitLoadLocal(slot);
+                if (varDecl.Initializer != null)
+                    GenerateExpression(varDecl.Initializer);
+                else
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_Null));
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
+                return;
+            }
+            // The initializer may capture this very variable (`let f = () => f()`):
+            // the box must be in its slot before the closure is created.
             _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "$Box"));
-            _currentBlock.Instructions.Add(new Instruction(Opcode.Dup));
+            EmitStoreLocal(slot);
+            EmitLoadLocal(slot);
             if (varDecl.Initializer != null)
                 GenerateExpression(varDecl.Initializer);
             else
                 _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Null));
             _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
-            EmitStoreLocal(slot);
             return;
         }
 
@@ -1513,8 +1583,13 @@ public sealed partial class IRGenerator
         var afterBlock = func.CreateBlock();
         InstallPendingLabel(afterBlock.Id, iteratorBlock.Id);
 
+        // RT-48: captured `let` bindings of the header get a fresh box per iteration.
+        var perIteration = new List<LocalSymbol>();
+        CollectPerIterationBindings(forStmt.Initializer, perIteration);
+
         if (forStmt.Initializer != null)
             GenerateStatement(forStmt.Initializer);
+        EmitCopyBoxes(perIteration);
 
         if (!_currentBlock!.EndsInBranch)
             EmitBranch(conditionBlock.Id);
@@ -1548,6 +1623,7 @@ public sealed partial class IRGenerator
         }
 
         _currentBlock = iteratorBlock;
+        EmitCopyBoxes(perIteration);
         if (forStmt.Iterator != null)
         {
             GenerateExpression(forStmt.Iterator);
@@ -1559,6 +1635,37 @@ public sealed partial class IRGenerator
         EmitBranch(conditionBlock.Id);
 
         _currentBlock = afterBlock;
+    }
+
+    private void CollectPerIterationBindings(BoundNode? node, List<LocalSymbol> bindings)
+    {
+        switch (node)
+        {
+            case BoundBlockStatement block:
+                foreach (var statement in block.Statements)
+                    CollectPerIterationBindings(statement, bindings);
+                break;
+            case BoundVariableDeclaration { IsLet: true, Symbol: { IsConst: false, IsCaptured: true } symbol }
+                when !IsModuleGlobalSymbol(symbol) && !bindings.Contains(symbol):
+                bindings.Add(symbol);
+                break;
+        }
+    }
+
+    /// <summary>CreatePerIterationEnvironment: replace each box with a copy holding the current value.</summary>
+    private void EmitCopyBoxes(List<LocalSymbol> bindings)
+    {
+        foreach (var symbol in bindings)
+        {
+            int slot = GetBoxSlot(symbol);
+            var instructions = _currentBlock!.Instructions;
+            instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "$Box"));
+            instructions.Add(new Instruction(Opcode.Dup));
+            EmitLoadLocal(slot);
+            instructions.Add(new Instruction(Opcode.LoadField, 0, 0, "v"));
+            instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
+            EmitStoreLocal(slot);
+        }
     }
 
     private void GenerateLabelled(BoundLabelledStatement labelled)
@@ -1664,7 +1771,20 @@ public sealed partial class IRGenerator
         _currentBlock = handlerBlock;
         if (tryStmt.CatchBlock != null)
         {
-            if (tryStmt.CatchVariable is LocalSymbol catchLocal)
+            if (tryStmt.CatchVariable is LocalSymbol { IsCaptured: true } capturedCatch)
+            {
+                // Captured catch parameter: re-home the exception value into a box.
+                int catchSlot = GetLocalIndex(capturedCatch);
+                int catchTmp = _tempCounter++;
+                EmitStoreLocal(catchTmp);
+                _boxSlots[SlotKey(capturedCatch)] = catchSlot;
+                _currentBlock.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "$Box"));
+                _currentBlock.Instructions.Add(new Instruction(Opcode.Dup));
+                EmitLoadLocal(catchTmp);
+                _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
+                EmitStoreLocal(catchSlot);
+            }
+            else if (tryStmt.CatchVariable is LocalSymbol catchLocal)
                 EmitStoreLocal(GetLocalIndex(catchLocal));
             else
                 _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
@@ -1802,7 +1922,7 @@ public sealed partial class IRGenerator
                 _liftedFunctions.Enqueue(lambda.Function);
                 if (lambda.Function.CapturedVariables.Count > 0)
                     EmitClosureCreation(lambda.Function.Symbol.EmitName,
-                        lambda.Function.CapturedVariables.Select(s => s.Name).ToList());
+                        lambda.Function.CapturedVariables.ToList());
                 else
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadFunc, 0, 0, lambda.Function.Symbol.EmitName));
                 break;
@@ -2074,7 +2194,7 @@ public sealed partial class IRGenerator
 
         if (IsBoxedSymbol(varExpr.Symbol))
         {
-            EmitLoadLocal(GetBoxSlot(varExpr.Symbol.Name));
+            EmitLoadLocal(GetBoxSlot(varExpr.Symbol));
             _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, "v"));
             return;
         }
@@ -2598,7 +2718,7 @@ public sealed partial class IRGenerator
 
     private void GenerateBoxedIncrement(BoundUnaryExpression unary, Symbol symbol)
     {
-        int boxSlot = GetBoxSlot(symbol.Name);
+        int boxSlot = GetBoxSlot(symbol);
         var slotType = symbol.Type;
         bool isInt64 = slotType == TsType.Int64;
         bool isFloat = slotType == TsType.Float64 || slotType == TsType.Number || slotType == TsType.Float32;
@@ -4193,7 +4313,7 @@ public sealed partial class IRGenerator
             // objeto (la caja); se reconstruye [val, box, val].
             int tmpBoxSlot = _tempCounter++;
             int tmpBoxVal = _tempCounter++;
-            EmitLoadLocal(GetBoxSlot(boxedTarget.Symbol.Name));
+            EmitLoadLocal(GetBoxSlot(boxedTarget.Symbol));
             EmitStoreLocal(tmpBoxSlot);
             GenerateExpression(assign.Value);
             EmitStoreLocal(tmpBoxVal);
@@ -4439,7 +4559,7 @@ public sealed partial class IRGenerator
 
     private void EmitBoundReceiver(BoundReceiver? receiver)
     {
-        string? key = receiver == null ? "this" : receiver.Symbol?.Name;
+        object? key = receiver == null ? "this" : receiver.Symbol is { } receiverSymbol ? SlotKey(receiverSymbol) : null;
         if (key != null && _boxSlots.TryGetValue(key, out int slot))
         {
             EmitLoadLocal(slot);
@@ -4461,7 +4581,7 @@ public sealed partial class IRGenerator
         EmitUnboxedReceiver(receiver);
         _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
         EmitStoreLocal(slot);
-        _boxSlots[symbol.Name] = slot;
+        _boxSlots[SlotKey(symbol)] = slot;
     }
 
     private void EmitSuperReceiver(BoundSuperExpression expression)
@@ -4551,10 +4671,10 @@ public sealed partial class IRGenerator
 
     private int GetLocalIndex(LocalSymbol local)
     {
-        if (!_localMap.TryGetValue(local.Name, out int index))
+        if (!_localMap.TryGetValue(SlotKey(local), out int index))
         {
             index = _tempCounter++;
-            _localMap[local.Name] = index;
+            _localMap[SlotKey(local)] = index;
         }
         return index;
     }

@@ -223,7 +223,7 @@ public sealed class OrdinaryInstanceofTests
             }
             """, "a use in an ordinary top-level function body");
 
-        Assert.Equal("19", Run("""
+        Assert.Equal("7", Run("""
             class Rack { marker: number = 7; }
             class Slot { marker: number = 19; }
             export function main(): number {
