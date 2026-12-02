@@ -2102,7 +2102,9 @@ public sealed partial class Binder
             if (syntaxParameter.DefaultValue == null)
                 continue;
 
-            var defaultExpression = BindExpression(syntaxParameter.DefaultValue);
+            var defaultExpression = symbol.IsTypeInferred
+                ? BindExpression(syntaxParameter.DefaultValue)
+                : BindExpressionWithExpectedType(syntaxParameter.DefaultValue, symbol.Type);
             symbol.HasDefault = true;
             symbol.DefaultExpression = defaultExpression;
 
@@ -2218,7 +2220,7 @@ public sealed partial class Binder
                 _inStaticInitializer = true;
             else
                 _functionDepth++; // The prebound expressions execute in this class's ctor.
-            boundInitializer = BindExpression(field.Initializer);
+            boundInitializer = BindExpressionWithExpectedType(field.Initializer, fieldType);
             if (!field.IsStatic)
                 _functionDepth--;
             RestoreReceiver(initializerReceiver);
@@ -4848,12 +4850,12 @@ public sealed partial class Binder
         return new BoundVariableExpression(symbol);
     }
 
-    private BoundBinaryExpression BindBinary(BinaryExpressionSyntax bin)
+    private BoundBinaryExpression BindBinary(BinaryExpressionSyntax bin, TsType? expected = null)
     {
         if (bin.OperatorToken.Kind == TokenKind.InstanceofKeyword)
             return BindDeclaredInstanceof(bin);
         var left = BindExpression(bin.Left);
-        var right = BindRightOperand(bin);
+        var right = BindRightOperand(bin, expected);
         var resultType = InferBinaryResultType(left.Type, right.Type, bin.OperatorToken.Kind);
 
         if (resultType == TsType.Void && left.Type != TsType.Void && right.Type != TsType.Void)
@@ -4874,17 +4876,17 @@ public sealed partial class Binder
         };
     }
 
-    private BoundNode BindRightOperand(BinaryExpressionSyntax binary)
+    private BoundNode BindRightOperand(BinaryExpressionSyntax binary, TsType? expected = null)
     {
         if (binary.OperatorToken.Kind is not (TokenKind.AmpersandAmpersand or TokenKind.PipePipe))
         {
-            return BindExpression(binary.Right);
+            return BindBranch(binary.Right, expected);
         }
 
         var narrowing = TryGetConditionNarrowing(binary.Left);
         if (narrowing == null)
         {
-            return BindExpression(binary.Right);
+            return BindBranch(binary.Right, expected);
         }
 
         var rightType = binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand
@@ -4892,7 +4894,7 @@ public sealed partial class Binder
             : narrowing.FalseType;
         if (rightType.Equals(narrowing.OriginalType))
         {
-            return BindExpression(binary.Right);
+            return BindBranch(binary.Right, expected);
         }
 
         return BindExpressionWithTemporaryNarrowings(
@@ -6263,7 +6265,10 @@ public sealed partial class Binder
         var value = target.Type is TsStringNumberRecordType ||
                     (target is BoundIndexExpression or BoundMemberAccessExpression && IsRecordSlotOf(target))
             ? BindExpressionWithExpectedType(assign.Value, target.Type)
-            : BindExpression(assign.Value);
+            : assign.OperatorToken.Kind == TokenKind.Equals && target.Type is not TsAnyType &&
+              IsFreshLiteralContext(assign.Value)
+                ? BindExpressionWithExpectedType(assign.Value, DeclaredTypeOfWriteTarget(target))
+                : BindExpression(assign.Value);
 
         // Compound assignments (`x += y`) desugar to `x = x <op> y`.
         var compoundOp = assign.OperatorToken.Kind switch
@@ -6589,18 +6594,23 @@ public sealed partial class Binder
         return bound;
     }
 
-    private BoundConditionalExpression BindConditional(ConditionalExpressionSyntax cond)
+    private BoundNode BindBranch(ExpressionSyntax expression, TsType? expected) =>
+        expected != null && IsFreshLiteralContext(expression)
+            ? BindExpressionWithExpectedType(expression, expected)
+            : BindExpression(expression);
+
+    private BoundConditionalExpression BindConditional(ConditionalExpressionSyntax cond, TsType? expected = null)
     {
         var condition = BindExpression(cond.Condition);
         ValidateCondition(condition, cond.Condition.Range.Start);
         var trueNarrowings = DropNarrowingsWrittenIn(TryGetTruePathNullCheckNarrowings(cond.Condition), cond.Condition);
         var whenTrue = trueNarrowings.Count > 0
             ? BindExpressionWithTemporaryNarrowings(cond.WhenTrue, trueNarrowings, useTrueType: true)
-            : BindExpression(cond.WhenTrue);
+            : BindBranch(cond.WhenTrue, expected);
         var falseNarrowings = DropNarrowingsWrittenIn(TryGetFalsePathNullCheckNarrowings(cond.Condition), cond.Condition);
         var whenFalse = falseNarrowings.Count > 0
             ? BindExpressionWithTemporaryNarrowings(cond.WhenFalse, falseNarrowings, useTrueType: false)
-            : BindExpression(cond.WhenFalse);
+            : BindBranch(cond.WhenFalse, expected);
 
         TsType resultType = InferConditionalResultType(whenTrue.Type, whenFalse.Type);
 
@@ -7133,12 +7143,69 @@ public sealed partial class Binder
         }
     }
 
+    // RT-46: the expected type reaches only fresh array/object literals (directly or through
+    // `?:`, `??`, `||`), never an existing variable, so arrays stay invariant (no int32[] -> number[]).
+    private static bool IsFreshLiteralContext(ExpressionSyntax expression) => expression switch
+    {
+        ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax => true,
+        ConditionalExpressionSyntax c => IsFreshLiteralContext(c.WhenTrue) || IsFreshLiteralContext(c.WhenFalse),
+        BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe } b =>
+            IsFreshLiteralContext(b.Right),
+        _ => false
+    };
+
+    private TsType DeclaredTypeOfWriteTarget(BoundNode target) =>
+        target is BoundVariableExpression { Symbol: { } written } && _declaredOfNarrowed.TryGetValue(written, out var declared)
+            ? declared
+            : target.Type;
+
+    // `number[] | string[]` expected for `[1, 2]`: pick the array member whose element type accepts
+    // every (syntactically classifiable) element; otherwise leave the union alone.
+    private static TsType PickUnionArrayMember(ArrayLiteralExpressionSyntax array, TsUnionType union)
+    {
+        foreach (var member in union.Types.OfType<TsArrayType>())
+        {
+            if (array.Elements.All(e => e is SpreadExpressionSyntax || ElementFitsSyntactically(e, member.ElementType)))
+                return member;
+        }
+        return union;
+    }
+
+    private static bool ElementFitsSyntactically(ExpressionSyntax element, TsType elementType)
+    {
+        if (elementType is TsAnyType)
+            return true;
+        switch (element)
+        {
+            case LiteralExpressionSyntax lit:
+                return lit.Token.Kind switch
+                {
+                    TokenKind.IntegerLiteral or TokenKind.FloatLiteral => elementType.IsNumeric,
+                    TokenKind.StringLiteral => elementType is TsPrimitiveType { Name: "string" },
+                    TokenKind.TrueLiteral or TokenKind.FalseLiteral => elementType is TsPrimitiveType { Name: "bool" },
+                    _ => false
+                };
+            case ArrayLiteralExpressionSyntax nested when elementType is TsArrayType inner:
+                return nested.Elements.All(e => e is SpreadExpressionSyntax || ElementFitsSyntactically(e, inner.ElementType));
+            default:
+                return false;
+        }
+    }
+
     private BoundNode BindExpressionWithExpectedType(ExpressionSyntax expression, TsType expectedType)
     {
+        if (expression is ArrayLiteralExpressionSyntax unionArray && !ContainsStringNumberRecord(expectedType) &&
+            expectedType is TsUnionType multi &&
+            multi.Types.Count(t => t is not (TsNullType or TsUndefinedType or TsNeverType)) > 1)
+            expectedType = PickUnionArrayMember(unionArray, multi);
         var unwrappedExpectedType = GetContextualObjectLiteralType(expectedType);
 
         return expression switch
         {
+            ConditionalExpressionSyntax conditional when IsFreshLiteralContext(conditional) =>
+                BindConditional(conditional, expectedType),
+            BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe } binary
+                when IsFreshLiteralContext(binary.Right) => BindBinary(binary, expectedType),
             ObjectLiteralExpressionSyntax nested => BindObjectLiteral(nested, unwrappedExpectedType),
             LambdaExpressionSyntax lambda when unwrappedExpectedType is TsFunctionType fnType =>
                 BindInlineLambda(lambda, fnType),

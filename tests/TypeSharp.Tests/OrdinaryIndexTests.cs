@@ -28,7 +28,7 @@ public sealed class OrdinaryIndexTests
     [InlineData("nested-and-order-verified", """[9,undefined,"rhs",7,20,7,20,"IAXTVU"]""")]
     [InlineData("recursive-capture-verified", """[1,7,7,2,9,30,2,"RSKIRSVKIB"]""")]
     [InlineData("structured-index-verified", """[1,7,7,true,7,"KKK"]""")]
-    [InlineData("native-boundary", """[13,14,"b","b",true,2,0,undefined,3,undefined,"TTT"]""")]
+    [InlineData("native-boundary", """[undefined,14,"b","b",true,2,0,undefined,3,undefined,"TTT"]""")]
     public async Task DirectAndAdjacentRoles(string name, string expected)
     {
         await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(Fixture(name)).BuildAsync();

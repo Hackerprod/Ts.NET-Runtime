@@ -2590,7 +2590,7 @@ public sealed partial class Interpreter
                         break;
                     }
                     if (target is TsArrayValue arrVal)
-                        arrVal.Value.Set(AsInt32(index), value);
+                        JsArrayIndex.Write(arrVal.Value, index, value);
                     else if (target is TsUint8ArrayValue bytesVal)
                         Uint8ArrayOperations.WriteElement(bytesVal, index, value, Uint8ArrayConversion(module, ctx, frame));
                     else if (target is TsMapValue map)
@@ -3816,7 +3816,7 @@ public sealed partial class Interpreter
     {
         TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, TemplatePropertyKey(index)),
         TsArrayValue array when index is TsStringValue name && array.ReadMatchProperty(name.Value) is { } property => property,
-        TsArrayValue array => array.Value.Get(AsInt32(index)),
+        TsArrayValue array => JsArrayIndex.Read(array.Value, index, name => ReadFieldValue(array, name)),
         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index),
         TsStringValue text => NativeString.Read(text, index),
         TsFunctionValue bigInt when index is TsStringValue key &&
