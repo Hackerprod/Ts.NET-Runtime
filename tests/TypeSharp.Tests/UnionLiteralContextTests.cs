@@ -1,0 +1,115 @@
+using Xunit;
+
+namespace TypeSharp.Tests;
+
+// RT-59: a fresh array or object literal takes its expected type through unions and optional
+// parameters (`number[] | null`, `o?: number[] | null`, `number[] | string[]`), not only through a
+// plain declared type. Wrong literals still error; variables stay invariant (RT-46).
+public sealed class UnionLiteralContextTests
+{
+    private static Task<string> Run(string source) =>
+        Rt08Harness.Run<string>("function J(a: any[]): string { return a.join(\",\"); }\n" + source);
+
+    [Theory]
+    [InlineData("number[] | null")]
+    [InlineData("number[] | undefined")]
+    [InlineData("number[] | undefined | null")]
+    [InlineData("null | number[]")]
+    [InlineData("Array<number> | null")]
+    [InlineData("number[] | string[]")]
+    [InlineData("string[] | null | number[]")]
+    [InlineData("number[] | string")]
+    public async Task ArrayLiteralArgumentToUnionParameter(string type)
+    {
+        Assert.Equal("3", await Run($$"""
+            function f(a: {{type}}): number { return (a as any).length; }
+            export function main(): string { return J([f([9, 8, 7])]); }
+            """));
+    }
+
+    [Fact]
+    public async Task OptionalParameterWithNullableArray()
+    {
+        Assert.Equal("2,0", await Run("""
+            function f(o?: number[] | null): number { return o == null ? 0 : o.length; }
+            export function main(): string { return J([f([1, 2]), f()]); }
+            """));
+    }
+
+    [Fact]
+    public async Task NestedAndStructuredUnionParameters()
+    {
+        Assert.Equal("2,3,2,1", await Run("""
+            function a(x: number[][] | null): number { return x!.length; }
+            function b(x: { a: number[] } | null): number { return x!.a.length + 1; }
+            function c(x: Record<string, number[]> | null): number { return x!["k"].length; }
+            function d(x: [number, string] | null): number { return x![0]; }
+            export function main(): string { return J([a([[1], [2]]), b({ a: [4, 5] }), c({ k: [1, 2] }), d([1, "z"])]); }
+            """));
+    }
+
+    [Fact]
+    public async Task TwoParametersAndMethodAndLambda()
+    {
+        Assert.Equal("5,2,1", await Run("""
+            class K { count(x: number[] | null, y: string[] | null): number { return x!.length + y!.length; } }
+            function g(a: number[] | null, b: number[] | null): number { return a!.length + b!.length; }
+            export function main(): string {
+                const l = (x: number[] | null): number => x!.length;
+                return J([new K().count([1, 2, 3], ["a", "b"]), g([1], [2]), l([1])]);
+            }
+            """));
+    }
+
+    [Fact]
+    public async Task SuperCallArgument()
+    {
+        Assert.Equal("3", await Run("""
+            class B { n: number; constructor(x: number[] | null) { this.n = x!.length; } }
+            class D extends B { constructor() { super([1, 2, 3]); } }
+            export function main(): string { return J([new D().n]); }
+            """));
+    }
+
+    [Fact]
+    public async Task DeclarationsReturnsAndLogicalArgumentsStillWork()
+    {
+        Assert.Equal("2,2,3", await Run("""
+            function f(a: number[] | null): number { return a!.length; }
+            function r(): number[] | null { return [1, 2]; }
+            export function main(): string {
+                const d: number[] | null = [1, 2];
+                const n: number[] | null = null;
+                return J([d.length, r()!.length, f(n || [1, 2, 3])]);
+            }
+            """));
+    }
+
+    [Fact]
+    public void WrongLiteralsStillError()
+    {
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null) {} f(['a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: string[] | null) {} f([1]);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | undefined) {} f(['a', 'b']);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(o?: number[] | null) {} f(['a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | string[]) {} f([1, 'a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[][] | null) {} f([['a']]);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[]) {} f(null);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: { a: number[] } | null) {} f({ a: ['x'] });"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null, b: number) {} f([1], 'x');"));
+    }
+
+    [Fact]
+    public void VariablesStayInvariant()
+    {
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null) {} const s: int32[] = [1, 2]; f(s);"));
+        Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null) {} const s = [1, 2]; f(s);"));
+    }
+
+    [Fact]
+    public void ValidFormsHaveNoDiagnostics()
+    {
+        Assert.Empty(Rt08Harness.Errors("function f(a: number[] | null) {} f([1, 2]); f(null);"));
+        Assert.Empty(Rt08Harness.Errors("function f(o?: number[] | null) {} f([1]); f(); f(undefined);"));
+    }
+}

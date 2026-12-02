@@ -5904,11 +5904,11 @@ public sealed partial class Binder
             else if (arguments[i] is ObjectLiteralExpressionSyntax objLit &&
                      expectedType != null &&
                      !ContainsUnresolvedTypeParameter(expectedType))
-                result.Add(BindObjectLiteral(objLit, GetContextualObjectLiteralType(expectedType)));
+                result.Add(BindExpressionWithExpectedType(objLit, expectedType));
             else if (arguments[i] is ArrayLiteralExpressionSyntax arrLit &&
                      expectedType != null &&
                      !ContainsUnresolvedTypeParameter(expectedType))
-                result.Add(BindArrayLiteral(arrLit, expectedType));
+                result.Add(BindExpressionWithExpectedType(arrLit, expectedType));
             else if (expectedType != null &&
                      !ContainsUnresolvedTypeParameter(expectedType) &&
                      IsFreshLiteralContext(arguments[i]))
@@ -7681,6 +7681,23 @@ public sealed partial class Binder
         return union;
     }
 
+    // RT-59: the member of an expected union that a fresh literal is bound against. null, undefined
+    // and never members are ignored; an array literal picks the member whose shape fits; no unique
+    // member leaves the union untouched, so the existing diagnostics are unchanged.
+    private TsType PickContextualMember(ExpressionSyntax expression, TsType expected)
+    {
+        if (expression is not (ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax))
+            return expected;
+        var stripped = GetContextualObjectLiteralType(expected);
+        if (stripped is not TsUnionType union)
+            return stripped;
+        return expression switch
+        {
+            ArrayLiteralExpressionSyntax array => PickUnionArrayMember(array, union),
+            _ => union
+        };
+    }
+
     private static bool ElementFitsSyntactically(ExpressionSyntax element, TsType elementType)
     {
         if (elementType is TsAnyType)
@@ -7704,10 +7721,7 @@ public sealed partial class Binder
 
     private BoundNode BindExpressionWithExpectedType(ExpressionSyntax expression, TsType expectedType)
     {
-        if (expression is ArrayLiteralExpressionSyntax unionArray &&
-            expectedType is TsUnionType multi &&
-            multi.Types.Count(t => t is not (TsNullType or TsUndefinedType or TsNeverType)) > 1)
-            expectedType = PickUnionArrayMember(unionArray, multi);
+        expectedType = PickContextualMember(expression, expectedType);
         var unwrappedExpectedType = GetContextualObjectLiteralType(expectedType);
 
         return expression switch
@@ -7726,19 +7740,27 @@ public sealed partial class Binder
 
     private static TsType GetContextualObjectLiteralType(TsType expectedType)
     {
-        if (expectedType is TsNullableType nullable)
-            return nullable.ElementType;
-
-        if (expectedType is TsUnionType union)
+        // Strips null/undefined/never and `T?` at every level (`Nullable(Union)` from an optional
+        // parameter included); a union with several remaining members stays a union.
+        while (true)
         {
+            if (expectedType is TsNullableType nullable)
+            {
+                expectedType = nullable.ElementType;
+                continue;
+            }
+            if (expectedType is not TsUnionType union)
+                return expectedType;
             var nonNullish = union.Types
                 .Where(type => type is not TsNullType and not TsUndefinedType and not TsNeverType)
                 .ToList();
             if (nonNullish.Count == 1)
-                return nonNullish[0];
+            {
+                expectedType = nonNullish[0];
+                continue;
+            }
+            return nonNullish.Count == union.Types.Count ? union : new TsUnionType(nonNullish);
         }
-
-        return expectedType;
     }
 
     private BoundLambdaExpression BindInlineLambda(LambdaExpressionSyntax lambda, TsFunctionType? contextualType = null)
