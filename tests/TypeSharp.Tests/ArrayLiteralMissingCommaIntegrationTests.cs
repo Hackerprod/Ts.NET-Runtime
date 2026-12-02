@@ -29,7 +29,7 @@ public sealed class ArrayLiteralMissingCommaIntegrationTests(ITestOutputHelper o
         Assert.True(IsClean(ObserveLiteral("empty", "[]")));
         Assert.True(IsClean(ObserveLiteral("spread", "[4, ...[7],]", "IntegerLiteral:4", "spread(array(IntegerLiteral:7))")));
         Assert.True(IsError(
-            ObserveLiteral("existing malformed elision", "[4, , 7]", "IntegerLiteral:4", "Comma:,", "IntegerLiteral:7"),
+            ObserveLiteral("existing malformed elision", "[4, , 7]", "IntegerLiteral:4", "OmittedExpressionSyntax", "IntegerLiteral:7"),
             "Unexpected token: Comma ','", 54, 53));
 
         Assert.True(IsClean(ObserveAssignment("assignment-target",

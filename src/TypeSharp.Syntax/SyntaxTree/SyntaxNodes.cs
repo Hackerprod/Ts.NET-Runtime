@@ -101,6 +101,9 @@ public enum SyntaxNodeType
     // Misc
     Decorator,
     CommentTrivia,
+
+    // Appended at the end so the numeric values of the existing members do not move.
+    OmittedExpression,
 }
 
 public abstract class SyntaxNode
@@ -387,6 +390,13 @@ public sealed class NewExpressionSyntax : ExpressionSyntax
 public sealed class ThisExpressionSyntax : ExpressionSyntax
 {
     public ThisExpressionSyntax(SourceRange range) : base(SyntaxNodeType.ThisExpression, range) { }
+    public override IEnumerable<SyntaxNode> GetChildren() => Enumerable.Empty<SyntaxNode>();
+}
+
+// An elided array element (`[, b]`): only meaningful inside a destructuring pattern.
+public sealed class OmittedExpressionSyntax : ExpressionSyntax
+{
+    public OmittedExpressionSyntax(SourceRange range) : base(SyntaxNodeType.OmittedExpression, range) { }
     public override IEnumerable<SyntaxNode> GetChildren() => Enumerable.Empty<SyntaxNode>();
 }
 

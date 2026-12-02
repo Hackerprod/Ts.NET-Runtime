@@ -4030,6 +4030,7 @@ public sealed partial class Binder
                         DeclareDestructuringBinding(spread.Expression, new BoundArraySliceExpression(source, i), isConst, statements);
                         continue;
                     }
+                    if (element is OmittedExpressionSyntax) continue;
 
                     var value = new BoundIndexExpression(source, new BoundLiteralExpression(i, TsType.Int32), TsType.Any);
                     BindDestructuringDeclarationElement(element, value, isConst, statements);
@@ -5028,6 +5029,7 @@ public sealed partial class Binder
             ConditionalExpressionSyntax cond => BindConditional(cond),
             NewExpressionSyntax newExpr => BindNew(newExpr),
             ThisExpressionSyntax thisExpr => BindThis(thisExpr),
+            OmittedExpressionSyntax omitted => BindOmitted(omitted),
             SuperExpressionSyntax superExpr => BindSuper(superExpr),
             AwaitExpressionSyntax awaitExpr => BindAwait(awaitExpr),
             ObjectLiteralExpressionSyntax objLit => BindObjectLiteral(objLit),
@@ -7180,6 +7182,7 @@ public sealed partial class Binder
                         assignments.Add(new BoundAssignmentExpression(target, new BoundArraySliceExpression(source, i)));
                         continue;
                     }
+                    if (element is OmittedExpressionSyntax) continue;
 
                     var value = new BoundIndexExpression(source, new BoundLiteralExpression(i, TsType.Int32), TsType.Any);
                     BindDestructuringAssignmentElement(element, value, temporaries, assignments, excludedObjectKeys);
@@ -7542,6 +7545,12 @@ public sealed partial class Binder
         if (receiver.Symbol is { } symbol)
             RegisterPossibleCapture(symbol);
         return new BoundThisExpression(type) { Receiver = receiver };
+    }
+
+    private BoundNode BindOmitted(OmittedExpressionSyntax omitted)
+    {
+        _diagnostics.Error("Array holes are only supported in destructuring patterns", omitted.Range.Start);
+        return new BoundLiteralExpression(null, TsType.Any);
     }
 
     private BoundSuperExpression BindSuper(SuperExpressionSyntax superExpr)

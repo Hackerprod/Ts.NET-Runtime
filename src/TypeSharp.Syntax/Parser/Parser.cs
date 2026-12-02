@@ -2467,6 +2467,20 @@ public sealed class Parser
             int loopStart = _position;
             var firstToken = Peek();
             int elementDiagnostics = Diagnostics.Count;
+            if (Check(TokenKind.Comma))
+            {
+                // Elision (`[, b]`, `[a, , c]`): a hole. Only valid in a pattern; the binder rejects it elsewhere.
+                var hole = Advance();
+                elements.Add(new OmittedExpressionSyntax(new SourceRange(hole.Location, hole.Location)));
+                // Plain array literals keep rejecting holes with the historical message; a binding or
+                // assignment pattern discards it (DiscardBindingSeparatorDiagnostics), the binder rejects the rest.
+                var holeDiagnostic = new Diagnostic(DiagnosticSeverity.Error,
+                    $"Unexpected token: {hole.Kind} '{hole.Text}'", hole.Location);
+                Diagnostics.Add(holeDiagnostic);
+                (_arraySeparatorDiagnostics ??= new HashSet<Diagnostic>(ReferenceEqualityComparer.Instance)).Add(holeDiagnostic);
+                previousNeedsSeparator = false;
+                continue;
+            }
             if (Check(TokenKind.DotDotDot))
             {
                 var spread = Advance();
