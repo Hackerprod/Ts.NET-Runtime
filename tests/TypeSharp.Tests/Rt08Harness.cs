@@ -10,13 +10,21 @@ namespace TypeSharp.Tests;
 /// <summary>Shared helpers for the RT-08/RT-09 typing tests: run `main` in-process or collect diagnostics.</summary>
 internal static class Rt08Harness
 {
-    internal static async Task<T> Run<T>(string source)
+    internal static Task<T> Run<T>(string source) => Run<T>(source, configure: null);
+
+    /// <summary>Same as <see cref="Run{T}(string)"/> with the nullish-read option set explicitly (RT-55 stage 3).</summary>
+    internal static Task<T> Run<T>(string source, bool throwOnNullishMemberRead) =>
+        Run<T>(source, builder => builder.ThrowOnNullishMemberRead(throwOnNullishMemberRead));
+
+    internal static async Task<T> Run<T>(string source, Action<TypeSharpRuntimeBuilder>? configure)
     {
         var directory = Directory.CreateTempSubdirectory("ts-rt08-");
         try
         {
             File.WriteAllText(Path.Combine(directory.FullName, "app.ts"), source);
-            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(directory.FullName).BuildAsync();
+            var builder = new TypeSharpRuntimeBuilder().AddSourceDirectory(directory.FullName);
+            configure?.Invoke(builder);
+            await using var runtime = await builder.BuildAsync();
             return await runtime.InvokeAsync<T>("app", "main");
         }
         finally

@@ -21,6 +21,7 @@ public sealed class TypeSharpRuntimeBuilder
     private readonly List<string> _sourceDirectories = new();
     private readonly List<string> _sourceFiles = new();
     private readonly VMRuntimeLimits _limits = new();
+    private readonly VMRuntimeOptions _vmOptions = new();
     private readonly HostRegistry _hostRegistry = new();
     private readonly HotReloadOptions _hotReloadOptions = new();
     private bool _hotReloadEnabled;
@@ -58,6 +59,19 @@ public sealed class TypeSharpRuntimeBuilder
     }
 
     /// <summary>
+    /// RT-55 stage 3. ON by default (JavaScript semantics): reading a member or element of <c>null</c> or
+    /// <c>undefined</c> (<c>x.y</c>, <c>x[k]</c>, destructuring, a call or getter on a nullish typed receiver)
+    /// throws a catchable <c>TypeError</c>. Pass <c>false</c> for the lenient reads of earlier versions
+    /// (<c>undefined.y</c> yields <c>null</c>). The value is captured by <see cref="BuildAsync"/>; calling this
+    /// afterwards does not change a runtime that was already built. See docs/null-reads.md.
+    /// </summary>
+    public TypeSharpRuntimeBuilder ThrowOnNullishMemberRead(bool enabled = true)
+    {
+        _vmOptions.ThrowOnNullishMemberRead = enabled;
+        return this;
+    }
+
+    /// <summary>
     /// Marshals string-keyed host dictionaries (<c>Dictionary&lt;string,T&gt;</c>, <c>IDictionary</c>, <c>IReadOnlyDictionary</c>,
     /// <c>TsDictionary</c>) returned by host services as plain script objects of their entries instead of a bag of CLR
     /// properties (Count, Keys, ...). Off by default. Custom host functions marshal with <see cref="MarshalOptions"/>.
@@ -89,7 +103,7 @@ public sealed class TypeSharpRuntimeBuilder
 
     public async Task<TypeSharpRuntime> BuildAsync()
     {
-        var interpreter = new Interpreter(_limits);
+        var interpreter = new Interpreter(_limits, _vmOptions);
         var moduleManager = new TsModuleManager(interpreter);
 
         foreach (var (key, desc) in _hostRegistry.Functions)

@@ -21,8 +21,24 @@ public sealed class VMRuntimeLimits
     public int HostStackSafetyFrameLimit { get; set; } = 1024;
 }
 
+/// <summary>
+/// Behavioural switches of an <see cref="Interpreter"/>. The interpreter copies the values when it is constructed,
+/// so changing this object afterwards never affects an interpreter that already exists.
+/// </summary>
+public sealed class VMRuntimeOptions
+{
+    /// <summary>
+    /// RT-55 stage 3. ON by default (JavaScript semantics): reading a member or element of <c>null</c> or
+    /// <c>undefined</c> (<c>x.y</c>, <c>x[k]</c>, destructuring a nullish source, and calls or getters on a nullish
+    /// typed receiver) throws a catchable <c>TypeError</c>. OFF keeps the lenient reads of earlier versions
+    /// (<c>undefined.y</c> yields <c>null</c>). Stores, calls through <c>null</c> and <c>delete</c> throw in both modes.
+    /// </summary>
+    public bool ThrowOnNullishMemberRead { get; set; } = true;
+}
+
 public sealed class ExecutionContext : IDisposable
 {
+    internal bool ThrowOnNullishRead { get; }
     private readonly CancellationTokenSource _cts;
     private bool _disposed;
 
@@ -60,8 +76,14 @@ public sealed class ExecutionContext : IDisposable
     public IDictionary<string, TsValue> Globals { get; }
     public HashSet<string> InitializedModules { get; } = new(StringComparer.Ordinal);
 
-    public ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals = null)
+    public ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals = null, VMRuntimeOptions? options = null)
+        : this(limits, heap, globals, (options ?? new VMRuntimeOptions()).ThrowOnNullishMemberRead)
     {
+    }
+
+    internal ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals, bool throwOnNullishRead)
+    {
+        ThrowOnNullishRead = throwOnNullishRead;
         Limits = limits;
         Heap = heap;
         Globals = globals ?? new Dictionary<string, TsValue>(StringComparer.Ordinal);
@@ -151,6 +173,7 @@ public sealed partial class Interpreter
     // installed image and module globals remain live in this interpreter.
     private readonly object _taggedRealm = new();
     private readonly VMRuntimeLimits _limits;
+    private readonly bool _throwOnNullishRead;
     private readonly Dictionary<string, HostFunctionDelegate> _hostFunctions = new();
     private readonly ExecutionProfile _profile = new();
     private readonly ConditionalWeakTable<BytecodeFunction, ConcurrentDictionary<int, int>> _callInlineCaches = new();
@@ -161,11 +184,15 @@ public sealed partial class Interpreter
     public static IReadOnlySet<string> HigherOrderIntrinsicNames => HigherOrderIntrinsics;
     internal const string PackedArrayConstructorCall = "Array::<ctor-spread>";
     internal const string PackedArrayFromCall = "Array::<from-spread>";
+    /// <summary>The <see cref="VMRuntimeOptions.ThrowOnNullishMemberRead"/> value this interpreter was built with.</summary>
+    public bool ThrowOnNullishMemberRead => _throwOnNullishRead;
     internal IReadOnlyCollection<string> HostFunctionNames => _hostFunctions.Keys;
 
-    public Interpreter(VMRuntimeLimits? limits = null)
+    public Interpreter(VMRuntimeLimits? limits = null, VMRuntimeOptions? options = null)
     {
         _limits = limits ?? new VMRuntimeLimits();
+        // Snapshot: later changes to the caller's options object cannot flip a running interpreter.
+        _throwOnNullishRead = (options ?? new VMRuntimeOptions()).ThrowOnNullishMemberRead;
         _heap = new TsHeap(_limits.MaximumMemoryBytes);
     }
 
@@ -180,13 +207,13 @@ public sealed partial class Interpreter
         // lifetime counter — reset the ledger, keep the shared heap so host
         // functions allocating through Interpreter.Heap still count.
         _heap.Reset();
-        return new ExecutionContext(_limits, _heap);
+        return new ExecutionContext(_limits, _heap, null, _throwOnNullishRead);
     }
 
     public ExecutionContext CreateContext(IDictionary<string, TsValue> globals)
     {
         _heap.Reset();
-        return new ExecutionContext(_limits, _heap, globals);
+        return new ExecutionContext(_limits, _heap, globals, _throwOnNullishRead);
     }
 
     public TsValue? Execute(BytecodeModule module, string entryPoint, TsValue[]? args = null, ExecutionContext? context = null)
