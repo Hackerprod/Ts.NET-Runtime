@@ -125,14 +125,24 @@ public sealed class NestedRecordWriteTests
         Assert.Equal(1, await Body("const r: Record<string, number> = {}; const k = 'zz'; r[k]++; return r[k];"));
     }
 
-    // RT-55 (open): a store through an absent inner row is a silent no-op, as for `any` receivers
-    // (JS throws a TypeError). Initialise rows first (`n[k] ??= {}`). Pinned so a later throw is deliberate.
+    // RT-55 stage 1: a store through an absent inner row is a catchable TypeError, as in JS (it was a silent
+    // no-op through RT-42). The row stays absent; initialise rows first (`n[k] ??= {}`).
     [Fact]
-    public async Task WriteThroughAbsentInnerRowIsASilentNoOp() =>
+    public async Task WriteThroughAbsentInnerRowThrowsTypeError() =>
+        Assert.Equal(11, await Body("""
+            const n: Record<string, Record<string, number>> = {};
+            let r = 0;
+            try { n["q"]["z"] = 1; r = 1; } catch (e) { r = e instanceof TypeError ? 10 : 20; }
+            return r + (n["q"] === undefined ? 1 : 0);
+            """));
+
+    [Fact]
+    public async Task WriteThroughInitialisedInnerRowStillWorks() =>
         Assert.Equal(1, await Body("""
             const n: Record<string, Record<string, number>> = {};
+            n["q"] ??= {};
             n["q"]["z"] = 1;
-            return n["q"] === undefined ? 1 : 0;
+            return n["q"]["z"];
             """));
 
     [Fact]

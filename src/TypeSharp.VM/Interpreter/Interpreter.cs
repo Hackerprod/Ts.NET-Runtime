@@ -709,8 +709,8 @@ public sealed partial class Interpreter
                         throw NativeSet.TypeError(NativeSet.ReadonlySizeMessage);
                     else if (obj is TsRegexValue regex)
                         NativeRegex.WriteProperty(regex, fieldName, value);
-                    else if (obj is TsNull)
-                        throw new InvalidOperationException("Cannot index a null value");
+                    else if (obj is TsNull or TsVoid)
+                        throw NullishStoreError(obj, fieldName);
                     break;
                 }
 
@@ -2619,8 +2619,8 @@ public sealed partial class Interpreter
                         NativeString.WriteBox(box.Value, StringBoxPropertyKey(index), value);
                     else if (target is TsObjectValue objectTarget)
                         objectTarget.Value.SetField(ToPropertyKey(index), value, ctx);
-                    else if (target is TsNull)
-                        throw new InvalidOperationException("Cannot index a null value");
+                    else if (target is TsNull or TsVoid)
+                        throw NullishStoreError(target, ToPropertyKey(index));
                     break;
                 }
 
@@ -3825,6 +3825,16 @@ public sealed partial class Interpreter
         };
     }
 
+    // RT-55 stage 1: a store through null/undefined is a catchable script TypeError
+    // (V8 wording), and `null[x]` no longer escapes as an uncatchable host exception.
+    private static TsThrownException NullishStoreError(TsValue receiver, string key) =>
+        Builtins.ArrayScriptError("TypeError",
+            $"Cannot set properties of {(receiver is TsNull ? "null" : "undefined")} (setting '{key}')");
+
+    private static TsThrownException NullishReadError(TsValue index) =>
+        Builtins.ArrayScriptError("TypeError",
+            $"Cannot read properties of null (reading '{ToPropertyKey(index)}')");
+
     private static TsValue ReadElementValue(TsValue target, TsValue index) => target switch
     {
         TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, TemplatePropertyKey(index)),
@@ -3842,7 +3852,7 @@ public sealed partial class Interpreter
         TsGeneratorValue generator when index is TsStringValue name => ReadFieldValue(generator, name.Value),
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, StringBoxPropertyKey(index)),
         TsObjectValue obj => ReadFieldValue(obj, ToPropertyKey(index)),
-        TsNull => throw new InvalidOperationException("Cannot index a null value"),
+        TsNull => throw NullishReadError(index),
         TsVoid => TsValue.Null, // nullish receiver: unchanged legacy lenient read (TypeError is a separate ticket)
         _ => TsValue.Void,
     };

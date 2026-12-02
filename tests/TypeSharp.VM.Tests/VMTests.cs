@@ -7197,37 +7197,65 @@ public class InterpreterTests
     }
 
     // Ciclo 12 (AI): escrituras por punto sobre null.
+    // RT-55 etapa 1: antes InvalidOperationException del anfitrion ("Cannot index a null value"),
+    // que ningun try/catch del script podia atrapar; ahora un TypeError de script (TypeSharpScriptException
+    // en el anfitrion) con el texto de V8.
 
     [Fact]
     public void NullDotWrite_Throws()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o.x = 1; return 1; }"));
-        Assert.Contains("Cannot index a null value", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void NullDotCompoundWrite_Throws()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o.x += 1; return 1; }"));
-        Assert.Contains("Cannot index a null value", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void NullDotIncrement_Throws()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o.x++; return 1; }"));
-        Assert.Contains("Cannot index a null value", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
     public void NullIndexWrite_Control()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o['x'] = 1; return 1; }"));
-        Assert.Contains("Cannot index a null value", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NullIndexRead_ThrowsCatchableTypeError()
+    {
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
+            Run("function main(): int32 { let o: any = null; let r: any = o['x']; return 1; }"));
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot read properties of null (reading 'x')", ex.Message, StringComparison.Ordinal);
+        var caught = Run("function main(): int32 { let o: any = null; try { let r: any = o[0]; return 0; } catch (e: any) { return e instanceof TypeError ? 1 : 2; } }");
+        Assert.Equal(1, Assert.IsType<TsInt32Value>(caught).Value);
+    }
+
+    [Fact]
+    public void UndefinedWrite_ThrowsCatchableTypeError()
+    {
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
+            Run("function main(): int32 { let o: any = undefined; o.x = 1; return 1; }"));
+        Assert.Contains("Cannot set properties of undefined (setting 'x')", ex.Message, StringComparison.Ordinal);
+        var caught = Run("function main(): int32 { let o: any = undefined; try { o[3] = 1; return 0; } catch (e: any) { return e instanceof TypeError ? 1 : 2; } }");
+        Assert.Equal(1, Assert.IsType<TsInt32Value>(caught).Value);
     }
 
     [Fact]
