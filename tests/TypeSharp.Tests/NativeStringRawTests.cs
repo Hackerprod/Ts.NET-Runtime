@@ -239,7 +239,7 @@ public sealed class NativeStringRawTests
         Assert.False(Builtins.TryGet(actual.FunctionName, out _));
         Assert.Equal("[\"function\",true,true]",
             Show(vm.Execute(image, "check", [NativeString.Root, actual, lookalike])));
-        Assert.Equal("[\"object\",false,false]",
+        Assert.Equal("[\"undefined\",false,false]",
             Show(vm.Execute(image, "check", [new TsFunctionValue("String"), actual, lookalike])));
         Assert.Equal("AXB", Text(vm.Execute(image, "run", [actual])));
         Assert.Throws<InvalidOperationException>(() => vm.Execute(image, "run", [lookalike]));

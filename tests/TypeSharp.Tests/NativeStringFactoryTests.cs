@@ -99,7 +99,7 @@ public sealed class NativeStringFactoryTests
         var fake = new TsFunctionValue(factory.FunctionName);
         Assert.False(Builtins.TryGet(fake.FunctionName, out _));
         Assert.False(Builtins.TryGet(BytecodeModule.NativeStringValueOperand, out _));
-        Assert.Equal("[\"object\",\"object\",false,true,false,\"undefined\"]",
+        Assert.Equal("[\"undefined\",\"undefined\",false,true,false,\"undefined\"]",
             Show(vm.Execute(module, "check", [new TsFunctionValue("String"), fake])));
         Assert.Throws<InvalidOperationException>(() => vm.Execute(module, "call", [fake]));
         vm.RegisterHostFunction(fake.FunctionName, (_, _) => TsValue.FromString("ordinary host"));

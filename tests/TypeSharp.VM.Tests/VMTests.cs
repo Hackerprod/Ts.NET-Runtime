@@ -2519,7 +2519,6 @@ public class InterpreterTests
 
     [Theory]
     [InlineData("length", "[1]")]
-    [InlineData("unrecognized", "[1]")]
     [InlineData("unrecognized", "null")]
     public void InOperatorRetainsNonObjectFallback(string key, string receiver)
     {
@@ -2529,11 +2528,20 @@ public class InterpreterTests
     }
 
     [Fact]
+    public void InOperatorOnArrayReportsOwnIndicesAndLengthOnly()
+    {
+        const string source = "function check(o: any): bool[] { return ['unrecognized' in o, 'length' in o, '0' in o, '1' in o]; } function main(): bool[] { let a: any = [1]; a[2] = undefined; return check(a); }";
+        Assert.Empty(BindSourceErrors(source));
+        var r = Assert.IsType<TsArrayValue>(Run(source)).Value;
+        Assert.Equal(new[] { false, true, true, false }, Enumerable.Range(0, 4).Select(i => Assert.IsType<TsBoolValue>(r.Get(i)).Value).ToArray());
+    }
+
+    [Fact]
     public void InOperatorDoesNotChangeReadingAbsentField()
     {
         const string source = "function read(o: any): any { return o.x; } function main(): any { return read({ other: 5 }); }";
         Assert.Empty(BindSourceErrors(source));
-        Assert.Same(TsValue.Null, Run(source));
+        Assert.Same(TsValue.Void, Run(source));
     }
 
     [Fact]
@@ -6514,7 +6522,7 @@ public class InterpreterTests
     {
         const string source = "class C { a: int32 = this.b; b: int32 = 2; } function main(): int32 { let c = new C(); return c.a; }";
         var result = Run(source);
-        Assert.IsType<TsNull>(result);
+        Assert.IsType<TsVoid>(result);
         Assert.Empty(BindSourceErrors(source));
     }
 
@@ -6590,11 +6598,11 @@ public class InterpreterTests
     }
 
     [Fact]
-    public void FieldInitializer_Derived_NoSuper_BaseStaysNull()
+    public void FieldInitializer_Derived_NoSuper_BaseStaysUndefined()
     {
         const string source = "class A { v: int32 = 1; constructor() { this.v = 2; } } class B extends A { w: int32 = 3; constructor() { this.w = 4; } } function main(): int32 { return new B().v; }";
         var result = Run(source);
-        Assert.IsType<TsNull>(result);
+        Assert.IsType<TsVoid>(result);
         Assert.Empty(BindSourceErrors(source));
     }
 

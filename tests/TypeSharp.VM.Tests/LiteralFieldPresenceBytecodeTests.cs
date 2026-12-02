@@ -79,11 +79,19 @@ public class LiteralFieldPresenceBytecodeTests
             "VFNCQwIAAAAGbGVnYWN5AQAAAARtYWluAQAAAAAAAAAAAP////8NAAAAEgAAAAAUAAAAAAundQEAAAABeAAAAAAAAAAAAAAAAA=="));
         var restored = BytecodeSerializer.Deserialize(stream);
         var interpreter = new TypeSharp.VM.Interpreter.Interpreter();
-        var args = new[] { TsValue.FromObject(new TsHeap().AllocateObject("Object")) };
-        Assert.True(Assert.IsType<TsBoolValue>(interpreter.Execute(restored, "main", args)).Value);
+        var heap = new TsHeap();
+        // RT-25: a missing key now reads undefined, so the historical lowering is false for it. It still
+        // differs from HAS_FIELD_LITERAL for a key that is present with the value undefined.
+        var absent = new[] { TsValue.FromObject(heap.AllocateObject("Object")) };
+        Assert.False(Assert.IsType<TsBoolValue>(interpreter.Execute(restored, "main", absent)).Value);
+        var present = heap.AllocateObject("Object");
+        present.SetField("x", TsValue.Void);
+        var args = new[] { TsValue.FromObject(present) };
+        Assert.False(Assert.IsType<TsBoolValue>(interpreter.Execute(restored, "main", args)).Value);
 
         var recompiled = Compile("function main(o: any): bool { return 'x' in o; }");
-        Assert.False(Assert.IsType<TsBoolValue>(interpreter.Execute(recompiled, "main", args)).Value);
+        Assert.False(Assert.IsType<TsBoolValue>(interpreter.Execute(recompiled, "main", absent)).Value);
+        Assert.True(Assert.IsType<TsBoolValue>(interpreter.Execute(recompiled, "main", args)).Value);
     }
 
     private static BytecodeFunction Function(byte[] code) =>

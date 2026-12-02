@@ -36,7 +36,7 @@ internal static class NativeSet
     internal static TsValue ReadProperty(TsSetValue receiver, string name) =>
         name == "size" ? TsValue.FromFloat64(receiver.Value.Count)
         : Methods.TryGetValue(name, out var method) ? method
-        : TsValue.Null;
+        : TsValue.Void;
 
     internal static bool IsSizeKey(TsValue key) => key is TsStringValue { Value: "size" };
 

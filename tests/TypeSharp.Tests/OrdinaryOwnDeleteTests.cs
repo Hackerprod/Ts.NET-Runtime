@@ -23,8 +23,8 @@ public sealed class OrdinaryOwnDeleteTests
     [InlineData("named-index-boolean", """[[true,true,true,false],[true,true,true,false]]""")]
     [InlineData("optional-nullish-control", """[true,true,true,true,"RRRR"]""")]
     [InlineData("optional", """[true,true,true,true,true,false,false,"RRRKCRR"]""")]
-    [InlineData("own-dot", """[[true,true,false],[true,true,true,true],[false,false,false,true],[null,null,2]]""")]
-    [InlineData("own-index", """[[true,true,false],[true,true,true,true],[false,false,false,true],[null,null,2]]""")]
+    [InlineData("own-dot", """[[true,true,false],[true,true,true,true],[false,false,false,true],[undefined,undefined,2]]""")]
+    [InlineData("own-index", """[[true,true,false],[true,true,true,true],[false,false,false,true],[undefined,undefined,2]]""")]
     [InlineData("primitive-keys", """[[true,true,true,true,true,true,true,true,true],[false,false,false,false,false,false,false,false,false]]""")]
     [InlineData("r15-directed-native", """[[true,false,"F","X","F"],[true,true,true,true],"XX","X",[true,true,true,0]]""")]
     [InlineData("r15-directed-retry", """[[true,true,true,false,false],[false,true,true,3],"CCID"]""")]
@@ -97,7 +97,7 @@ public sealed class OrdinaryOwnDeleteTests
         Assert.Equal("0", Show(foreignKey.Value.GetField("count")));
         Assert.Equal("0", Show(oldKey.Value.GetField("count")));
         Assert.True(Deleted(vm, source, current, receiver, key));
-        Assert.Equal("null", Show(receiver.Value.GetField("slot")));
+        Assert.Equal("undefined", Show(receiver.Value.GetField("slot")));
         Assert.Equal("1", Show(key.Value.GetField("count")));
     }
 
@@ -129,7 +129,7 @@ public sealed class OrdinaryOwnDeleteTests
         Assert.Equal(0, context.PendingNativeStringBytes);
 
         Assert.True(Deleted(vm, source, context, receiver, key));
-        Assert.Equal("null", Show(receiver.Value.GetField("slot")));
+        Assert.Equal("undefined", Show(receiver.Value.GetField("slot")));
         Assert.Equal("2", Show(key.Value.GetField("count")));
         Assert.Equal(0, context.PendingNativeStringBytes);
         var numeric = Object(vm.Execute(source, "makeNumericKey", context: context));
@@ -140,7 +140,7 @@ public sealed class OrdinaryOwnDeleteTests
         Assert.Equal("1", Show(numeric.Value.GetField("count")));
         Assert.Equal(0, context.PendingNativeStringBytes);
         Assert.True(Deleted(vm, source, context, receiver, numeric));
-        Assert.Equal("null", Show(receiver.Value.GetField("5")));
+        Assert.Equal("undefined", Show(receiver.Value.GetField("5")));
         Assert.Equal("2", Show(numeric.Value.GetField("count")));
         Assert.Equal("2", Show(receiver.Value.GetField("keep")));
         Assert.Equal(0, context.PendingNativeStringBytes);
@@ -205,7 +205,7 @@ public sealed class OrdinaryOwnDeleteTests
             {
                 receiver.Value.SetField(text, TsValue.FromInt32(9));
                 Assert.True(Deleted(vm, image, context, receiver, key));
-                Assert.Equal("null", Show(receiver.Value.GetField(text)));
+                Assert.Equal("undefined", Show(receiver.Value.GetField(text)));
             }
             Assert.Equal("2", Show(receiver.Value.GetField("keep")));
             Assert.Equal(0, context.PendingNativeStringBytes);

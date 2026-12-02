@@ -116,6 +116,8 @@ public sealed class RuntimeObject : RuntimeValue
         _generationId = generationId;
     }
 
+    // RT-25: intentionally unchanged. This legacy model has no `undefined` value and nothing references
+    // RuntimeObject; the live object model is TsObject, whose GetField now returns TsValue.Void.
     public RuntimeValue GetField(string name) =>
         _fields.TryGetValue(name, out var val) ? val : RuntimeNull.Null;
 

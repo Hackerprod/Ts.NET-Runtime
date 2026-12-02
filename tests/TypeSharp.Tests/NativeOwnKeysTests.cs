@@ -149,7 +149,7 @@ public sealed class NativeOwnKeysTests
         yield return ["guards", "ordinary-missing-null", """
             function main() { let row = { u: undefined, n: null, k: 7 }; let key = "missing"; let { [key]: missing, ...copy } = row;
                 return [missing, copy.u, copy.n, "missing" in copy, "u" in copy, "n" in copy]; }
-            """ + "\n", "[null,U,null,false,true,true]", 0];
+            """ + "\n", "[U,U,null,false,true,true]", 0];
         yield return ["guards", "string-reference-legacy", """
             function referencePair() { let row = "ab"; let key = "toUpperCase"; let { [key]: selected } = row; return [selected, row[key]]; }
             function main() { let pair = referencePair(); return [typeof pair[0], pair[0] === pair[1]]; }

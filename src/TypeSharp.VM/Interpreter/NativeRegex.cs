@@ -72,7 +72,7 @@ internal static class NativeRegex
             Metadata.Unicode => TsValue.FromBool(regex.Flags.Contains('u')),
             Metadata.Sticky => TsValue.FromBool(regex.Flags.Contains('y')),
             Metadata.HasIndices or Metadata.UnicodeSets => TsValue.FromBool(false),
-            _ => TsValue.Null,
+            _ => TsValue.Void,
         };
     }
 

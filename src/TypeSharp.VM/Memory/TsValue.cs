@@ -514,7 +514,7 @@ public sealed class TsObject
     }
 
     public TsValue GetField(string name) =>
-        Fields.TryGetValue(name, out var val) ? val : TsValue.Null;
+        Fields.TryGetValue(name, out var val) ? val : TsValue.Void;
 
     public void SetField(string name, TsValue value) =>
         Fields[name] = value;

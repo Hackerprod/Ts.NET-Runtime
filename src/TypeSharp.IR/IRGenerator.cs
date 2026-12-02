@@ -2177,7 +2177,12 @@ public sealed partial class IRGenerator
         var rightType = GetRuntimeType(bin.Right.Type);
         var operandType = leftType is TsAnyType ? rightType : leftType;
         bool dynAny = false;
-        if (bin.Operator == TokenKind.Plus && (leftType == TsType.String || rightType == TsType.String))
+        if (bin.Operator is TokenKind.TripleEquals or TokenKind.StrictNotEquals or TokenKind.DoubleEquals or TokenKind.NotEquals &&
+            (leftType is TsNullType or TsUndefinedType || rightType is TsNullType or TsUndefinedType))
+        {
+            operandType = TsType.Any; // never a numeric compare against a null/undefined literal
+        }
+        else if (bin.Operator == TokenKind.Plus && (leftType == TsType.String || rightType == TsType.String))
         {
             operandType = TsType.String;
         }

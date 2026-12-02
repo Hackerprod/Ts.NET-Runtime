@@ -120,7 +120,7 @@ public sealed class ShorthandMethodTests
     {
         Assert.Equal("-1,5", await Rt08Harness.Run<string>("""
             interface H { open?(c: number): number }
-            function call(h: H): number { if (h.open !== null) return h.open(5); return -1; }
+            function call(h: H): number { if (h.open !== undefined) return h.open(5); return -1; }
             export function main(): string {
                 const a: H = {};
                 const b: H = { open(c) { return c; } };

@@ -679,7 +679,9 @@ public sealed partial class Interpreter
                                 : receiver is TsArrayValue { Value.IsTemplateFrozen: true } array
                                     ? HasTemplateProperty(array.Value, fieldName)
                                     : (receiver is TsArrayValue matchArray && matchArray.HasMatchProperty(fieldName))
-                                        || !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void);
+                                        || (receiver is TsArrayValue own
+                                            ? fieldName == "length" || (TryObjectRestIndex(fieldName, out int ownIndex) && ownIndex < own.Value.Count && !own.Value.IsHole(ownIndex))
+                                            : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void));
                     frame.Push(new TsBoolValue(hasField));
                     break;
                 }
@@ -3827,7 +3829,8 @@ public sealed partial class Interpreter
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, StringBoxPropertyKey(index)),
         TsObjectValue obj => ReadFieldValue(obj, ToPropertyKey(index)),
         TsNull => throw new InvalidOperationException("Cannot index a null value"),
-        _ => TsValue.Null,
+        TsVoid => TsValue.Null, // nullish receiver: unchanged legacy lenient read (TypeError is a separate ticket)
+        _ => TsValue.Void,
     };
 
     // An exact, current-image competitor can only suppress the legacy
@@ -3871,13 +3874,14 @@ public sealed partial class Interpreter
             "next" => GeneratorNextReference,
             "return" => GeneratorReturnReference,
             "throw" => GeneratorThrowReference,
-            _ => TsValue.Null
+            _ => TsValue.Void
         },
         TsFunctionValue bigInt when NativeBigInt.Read(bigInt, fieldName) is { } member => member,
         TsFunctionValue function when NativeString.ReadFactory(function, fieldName) is { } factory => factory,
         TsUint8ArrayValue bytesVal when fieldName is "length" or "byteLength" => TsValue.FromFloat64(bytesVal.Length),
         TsStringValue strVal when fieldName == "length" => TsValue.FromInt32(strVal.Value.Length),
-        _ => TsValue.Null,
+        TsNull or TsVoid => TsValue.Null, // legacy lenient nullish receiver
+        _ => TsValue.Void,
     };
 
     internal static bool StrictEquals(TsValue left, TsValue right)

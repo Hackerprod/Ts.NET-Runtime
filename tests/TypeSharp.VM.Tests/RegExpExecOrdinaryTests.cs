@@ -43,7 +43,7 @@ public sealed class RegExpExecOrdinaryTests
         Assert.Same(TsValue.Void, r.Get(6));
         Assert.Equal(3d, Number(r.Get(7)));
         Assert.Equal(3d, Number(r.Get(8)));
-        Assert.Same(TsValue.Null, r.Get(9));
+        Assert.Same(TsValue.Void, r.Get(9));
         Assert.True(Assert.IsType<TsBoolValue>(r.Get(10)).Value);
         Assert.False((bool)typeof(TsArray).GetMethod("IsLiveOrdinaryArray", Hidden)!.Invoke(hit, [vm.Heap])!);
     }

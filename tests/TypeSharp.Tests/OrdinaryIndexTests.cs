@@ -24,11 +24,11 @@ public sealed class OrdinaryIndexTests
     [InlineData("represented-control", """[7,7,2,3,4,5,true,8,"b"]""")]
     [InlineData("represented-map-control", """[6,false,""]""")]
     [InlineData("source-role-neighbors-discriminator", """[7,8,22,21,21,3,3,3,3,"RW"]""")]
-    [InlineData("source-role-destructure-verified", """[null,null,null,7,7,null,""]""")]
+    [InlineData("source-role-destructure-verified", """[undefined,undefined,undefined,7,7,undefined,""]""")]
     [InlineData("nested-and-order-verified", """[9,undefined,"rhs",7,20,7,20,"IAXTVU"]""")]
     [InlineData("recursive-capture-verified", """[1,7,7,2,9,30,2,"RSKIRSVKIB"]""")]
     [InlineData("structured-index-verified", """[1,7,7,true,7,"KKK"]""")]
-    [InlineData("native-boundary", """[13,14,"b","b",true,2,0,undefined,3,null,"TTT"]""")]
+    [InlineData("native-boundary", """[13,14,"b","b",true,2,0,undefined,3,undefined,"TTT"]""")]
     public async Task DirectAndAdjacentRoles(string name, string expected)
     {
         await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(Fixture(name)).BuildAsync();
@@ -145,7 +145,7 @@ public sealed class OrdinaryIndexTests
             vm.Execute(source, "store", numberArgs, context)).Message);
         limits.MaximumMemoryBytes = long.MaxValue;
         Field(numeric, "count", "1"); // hook ran but formatting failed before the store
-        Field(receiver, "5", "null");
+        Field(receiver, "5", "undefined");
         Assert.Equal(0, context.PendingNativeStringBytes);
         Assert.Equal("5", Show(vm.Execute(source, "store", numberArgs, context)));
         Field(numeric, "count", "2");
