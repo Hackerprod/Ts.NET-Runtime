@@ -28,9 +28,9 @@ El mismo arreglo cubre generadores, `async`, `try/finally` (el `finally` se ejec
 
 ## Coste
 
-- Programas sin referencia anticipada posible: bytecode idéntico y misma velocidad (`GC/570`, 24 de 24 módulos, e imágenes de `samples` con el mismo hash).
+- Programas sin referencia anticipada posible: bytecode idéntico y velocidad igual dentro del ruido (mediana de 5 rondas en un bucle mínimo limitado por llamadas: +0,5..1,1% con la guardia de longitud y primer carácter delante de las comparaciones del atajo de `Call`; sin la guardia llegaba a +2..4%) (`GC/570`, 24 de 24 módulos, e imágenes de `samples` con el mismo hash).
 - Programas marcados pero correctos (se comportan igual que antes): una devolución de llamada registrada antes de la declaración y llamada después, una función declarada que lee un `let` con flecha posterior tras una sentencia no inerte, `export { K }` antes de `let K`, un método de clase de módulo que lee un `let` posterior. Crecen entre +35 y +67 bytes (una inicialización por entrada al bloque, +27 por lectura comprobada) y no cambian de resultado.
-- Tiempo, bucles de 30 000 iteraciones con cuerpo mínimo: la inicialización por entrada al bloque cuesta alrededor de +5% con el atajo de `Call` (era +9..+14% sin él); la comprobación por lectura en una función declarada caliente que pasa un `let` posterior como valor, +4% (era +8..+14%). Las llamadas al callee y los programas sin marca no pagan nada.
+- Tiempo, bucles de 30 000 iteraciones con cuerpo mínimo: la inicialización por entrada al bloque cuesta entre +5% y +10% con el atajo de `Call` (+9..+14% sin él; el ruido entre rondas es de unos 3%); la comprobación por lectura en una función declarada caliente que pasa un `let` posterior como valor, +4% (era +8..+14%). Las llamadas al callee y los programas sin marca no pagan nada.
 
 ## Límites (siguen en silencio, igual que antes)
 

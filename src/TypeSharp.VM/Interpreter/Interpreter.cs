@@ -1831,18 +1831,21 @@ public sealed partial class Interpreter
                     var calleeName = strings[funcIdx];
                     // RT-58 fast path: same semantics as the Tdz:: Builtins entries (fixed arity is verified), without
                     // the intrinsic dispatch chain below and the argument array.
-                    if (calleeName == TypeSharp.IR.TdzOperand.Uninit)
+                    if (calleeName.Length >= 12 && calleeName[0] == 'T' && calleeName[3] == ':')
                     {
-                        frame.Push(TsVoid.Uninitialized(((TsStringValue)frame.Pop()).Value));
-                        break;
-                    }
-                    if (calleeName == TypeSharp.IR.TdzOperand.Check)
-                    {
-                        frame.Pop();
-                        var tdzValue = frame.Pop();
-                        if (tdzValue is TsVoid { TdzName: { } uninitialised }) throw Builtins.TdzError(uninitialised);
-                        frame.Push(tdzValue);
-                        break;
+                        if (calleeName == TypeSharp.IR.TdzOperand.Uninit)
+                        {
+                            frame.Push(TsVoid.Uninitialized(((TsStringValue)frame.Pop()).Value));
+                            break;
+                        }
+                        if (calleeName == TypeSharp.IR.TdzOperand.Check)
+                        {
+                            frame.Pop();
+                            var tdzValue = frame.Pop();
+                            if (tdzValue is TsVoid { TdzName: { } uninitialised }) throw Builtins.TdzError(uninitialised);
+                            frame.Push(tdzValue);
+                            break;
+                        }
                     }
                     if (calleeName == BytecodeModule.NativePromiseResolveCallOperand)
                     {
