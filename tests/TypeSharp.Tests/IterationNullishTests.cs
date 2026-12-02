@@ -176,12 +176,12 @@ public sealed class IterationNullishTests
     [Fact]
     public async Task InfiniteGeneratorSpreadStopsAtTheExecutionLimit()
     {
-        // Bounded by the 10M-instruction limit or the 30 s execution timeout, whichever is hit first on this machine.
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => Run("""
+        // A low instruction cap keeps this fast (the default 10M instructions take ~17 s); the 60 s wait is a safety net.
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => Rt08Harness.Run<string>("""
             function* nat(): any { let i = 0; while (true) { yield i; i = i + 1; } }
             export function main(): string { return String([...nat()].length); }
-            """).WaitAsync(TimeSpan.FromSeconds(60)));
-        Assert.True(ex is OperationCanceledException || ex.Message.Contains("limit", StringComparison.OrdinalIgnoreCase), ex.ToString());
+            """, builder => builder.ConfigureLimits(limits => limits.MaximumInstructions = 20_000)).WaitAsync(TimeSpan.FromSeconds(60)));
+        Assert.Contains("Execution limit exceeded", ex.Message, StringComparison.Ordinal);
     }
 
     // ---- for...of over a generator: clear, catchable, documented (RT-64) ----
@@ -226,7 +226,7 @@ public sealed class IterationNullishTests
         Assert.Equal("TypeError:Set constructor requires an iterable", await Run(Catching("const x: any = 5; new Set(x);")));
     }
 
-    // ---- non-rest destructuring of a non-array iterable: known limit (RT-62) ----
+    // ---- non-rest destructuring of a non-array iterable: known limit (RT-65) ----
 
     [Fact]
     public async Task NonRestDestructuringOfASetOrGeneratorReadsUndefinedKnownLimit()

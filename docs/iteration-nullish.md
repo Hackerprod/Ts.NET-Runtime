@@ -34,8 +34,11 @@ Un generador infinito en spread, resto o `Array.from` se detiene en los límites
 
 ## Límites conocidos
 
-- Desestructuración sin resto de un iterable que no es arreglo: `const [a, b] = new Set([1, 2])` o `= gen()` da `undefined` en los elementos simples porque son lecturas por índice, mientras que el elemento resto sí itera (`[x, ...r]` da `r` correcto). Con una cadena funciona. Fijado en `IterationNullishTests.NonRestDestructuringOfASetOrGeneratorReadsUndefinedKnownLimit`; corrección prevista en RT-62 (lowering por `IterableValues`, con cuidado para generadores infinitos).
+- Desestructuración sin resto de un iterable que no es arreglo: `const [a, b] = new Set([1, 2])` o `= gen()` da `undefined` en los elementos simples porque son lecturas por índice, mientras que el elemento resto sí itera (`[x, ...r]` da `r` correcto). Con una cadena funciona. Fijado en `IterationNullishTests.NonRestDestructuringOfASetOrGeneratorReadsUndefinedKnownLimit`; corrección prevista en RT-65 (lowering por `IterableValues`, con cuidado para generadores infinitos).
 - `const [a, ...r] = null` con un elemento previo falla antes con `Cannot read properties of null (reading '0')` (u otro texto según el modo) en vez de `null is not iterable`; sigue siendo `TypeError`. Con solo resto (`const [...r] = null`) el texto es el de arriba.
+- Spread en `new`: `new P(...x)` con `x` igual a `null` no lanza (igual que antes); no pasa por el mismo punto que el spread en arreglo y llamada.
+- `a.push(...iterable)`, `splice(i, n, ...iterable)` y `unshift(...iterable)` sobre un arreglo fallan con un error del anfitrión (`Receiver is not an array`) para cualquier iterable, también antes de RT-61; `Math.max(...)`, `String.fromCharCode(...)` y las funciones del script sí funcionan. Propuesto como ticket RT-66.
+- `[...generadorAsync()]` lanza `TypeError: object is not iterable (cannot read property Symbol(Symbol.iterator))`; un generador async no es iterable de forma síncrona, el texto es el genérico.
 - Un objeto con `length` (`{ length: 2 }`) sigue aceptándose en spread (JS lo rechaza); se conserva por compatibilidad.
 - `new Set(5)` sigue siendo `TypeError: Set constructor requires an iterable`; `new Set(null)`, `new Map(null)` son vacíos; `Array.from(null | undefined)` es `TypeError`; `Array.from(5)` y `Array.from(true)` dan `[]` (todo como en JS y fijado en las pruebas).
 - `for (const c of "ab")` con una cadena de tipo literal y `yield*` siguen sin soportarse; la clave dinámica `k in o` sigue siendo el error de compilación TS4001 para receptores no literales.
