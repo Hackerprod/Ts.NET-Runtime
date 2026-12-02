@@ -2521,12 +2521,45 @@ public class InterpreterTests
 
     [Theory]
     [InlineData("length", "[1]")]
-    [InlineData("unrecognized", "null")]
     public void InOperatorRetainsNonObjectFallback(string key, string receiver)
     {
         var source = $"function check(o: any): bool {{ return '{key}' in o; }} function main(): bool {{ return check({receiver}); }}";
         Assert.Empty(BindSourceErrors(source));
         Assert.True(Assert.IsType<TsBoolValue>(Run(source)).Value);
+    }
+
+    // RT-61 (was InOperatorRetainsNonObjectFallback("unrecognized", "null") == true): `"x" in null` answering true
+    // pinned a wrong result, not a contract. JS throws TypeError for a nullish or primitive right operand, so the
+    // case moves here; objects, arrays, Map, Set, functions and String boxes keep their answers (tests above and below).
+    [Theory]
+    [InlineData("null", "null")]
+    [InlineData("undefined", "undefined")]
+    [InlineData("5", "5")]
+    [InlineData("2.5", "2.5")]
+    [InlineData("true", "true")]
+    [InlineData("false", "false")]
+    [InlineData("\"str\"", "str")]
+    public void InOperatorOnNullishOrPrimitive_IsATypeError_InBothModes(string receiver, string text)
+    {
+        var source = $"function check(o: any): bool {{ return 'unrecognized' in o; }} function main(): bool {{ return check({receiver}); }}";
+        Assert.Empty(BindSourceErrors(source));
+        foreach (var options in new TypeSharp.VM.Interpreter.VMRuntimeOptions?[] { null, LenientReads })
+        {
+            var ex = Assert.Throws<TypeSharpScriptException>(() => Run(source, options: options));
+            Assert.Equal("TypeError", ex.ScriptClassName);
+            Assert.Equal($"Cannot use 'in' operator to search for 'unrecognized' in {text}", ex.Message);
+        }
+    }
+
+    [Theory]
+    [InlineData("{ a: 1 }", "a", true)]
+    [InlineData("{ a: 1 }", "b", false)]
+    [InlineData("new Map<string, number>()", "zz", false)]
+    [InlineData("[1, 2]", "length", true)]
+    public void InOperatorOnObjectsIsUnchanged(string receiver, string key, bool expected)
+    {
+        var source = $"function check(o: any): bool {{ return '{key}' in o; }} function main(): bool {{ return check({receiver}); }}";
+        Assert.Equal(expected, Assert.IsType<TsBoolValue>(Run(source)).Value);
     }
 
     [Fact]

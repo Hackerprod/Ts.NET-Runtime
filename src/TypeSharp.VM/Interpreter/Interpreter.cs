@@ -697,6 +697,10 @@ public sealed partial class Interpreter
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var fieldName = strings[fieldIdx];
                     var receiver = frame.Pop();
+                    // RT-61: `in` on a primitive or nullish receiver is a TypeError in JS (was true/false).
+                    if (receiver is TsNull or TsVoid or TsStringValue or TsBoolValue or TsInt32Value or TsInt64Value or TsUInt64Value
+                        or TsBigIntValue or TsFloat32Value or TsFloat64Value or TsDecimalValue)
+                        throw InOperatorTypeError(fieldName, receiver);
                     // Only TsObject gets own-key semantics; preserve the old read/compare
                     // result for other receivers.
                     bool hasField = receiver is TsObjectValue objVal
@@ -3943,6 +3947,16 @@ public sealed partial class Interpreter
             TsBigIntValue => $"bigint {PrimitiveValueText(source)} is not iterable (cannot read property Symbol(Symbol.iterator))",
             _ => "object is not iterable (cannot read property Symbol(Symbol.iterator))",
         });
+
+    // RT-61: `"x" in null` / `in 5` / `in "str"`, V8 wording (the receiver is printed by value).
+    private static TsThrownException InOperatorTypeError(string key, TsValue receiver) =>
+        Builtins.ArrayScriptError("TypeError", $"Cannot use 'in' operator to search for '{key}' in {receiver switch
+        {
+            TsNull => "null",
+            TsVoid => "undefined",
+            TsStringValue text => text.Value,
+            _ => PrimitiveValueText(receiver),
+        }}");
 
     private static string PrimitiveTypeofText(TsValue value) => value is TsBoolValue ? "boolean" : "number";
 
