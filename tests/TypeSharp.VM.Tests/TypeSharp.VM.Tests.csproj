@@ -22,4 +22,7 @@
     <ProjectReference Include="..\..\src\TypeSharp.VM\TypeSharp.VM.csproj" />
     <ProjectReference Include="..\..\src\TypeSharp.Interop\TypeSharp.Interop.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Common/CultureHarness.cs" Link="CultureHarness.cs" />
+  </ItemGroup>
 </Project>

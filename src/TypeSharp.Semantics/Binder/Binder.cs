@@ -7673,7 +7673,7 @@ public sealed class Binder
             if (TryGetReadableMemberType(objectType, key, out var memberType))
                 return memberType;
 
-            if (int.TryParse(key, out var ordinal) && objectType is TsTupleType tuple &&
+            if (int.TryParse(key, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var ordinal) && objectType is TsTupleType tuple &&
                 ordinal >= 0 && ordinal < tuple.ElementTypes.Count)
                 return tuple.ElementTypes[ordinal];
         }
@@ -7806,7 +7806,7 @@ public sealed class Binder
     {
         if (type is TsLiteralType literal)
         {
-            key = literal.Value?.ToString() ?? "";
+            key = literal.Value switch { double dv => TypeSharp.Syntax.NumberFormatting.ToJsString(dv), IFormattable f => f.ToString(null, System.Globalization.CultureInfo.InvariantCulture), var o => o?.ToString() ?? "" };
             return literal.BaseType == TsType.String ||
                    literal.BaseType == TsType.Int64 ||
                    literal.BaseType == TsType.Int32 ||
@@ -7895,14 +7895,14 @@ public sealed class Binder
                     type = TsType.Int32;
                     return true;
                 }
-                if (int.TryParse(name, out _))
+                if (int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _))
                 {
                     type = array.ElementType;
                     return true;
                 }
                 break;
             case TsTupleType tuple:
-                if (int.TryParse(name, out var index) && index >= 0 && index < tuple.ElementTypes.Count)
+                if (int.TryParse(name, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var index) && index >= 0 && index < tuple.ElementTypes.Count)
                 {
                     type = tuple.ElementTypes[index];
                     return true;
@@ -7954,7 +7954,7 @@ public sealed class Binder
                 break;
             case TsTupleType tuple:
                 for (int i = 0; i < tuple.ElementTypes.Count; i++)
-                    AddName(i.ToString());
+                    AddName(i.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 AddName("length");
                 break;
             case TsUnionType union:

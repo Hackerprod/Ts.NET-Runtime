@@ -27,7 +27,7 @@ public sealed class OrdinaryInTests
     [InlineData("receiver-constructor", """["TypeError","The \u0027in\u0027 operator requires a live ordinary object literal receiver","OO"]""")]
     [InlineData("unrepresented-key", """["TypeError",""]""")]
     [InlineData("simple-generator", """[true,"R",true,"RL",false,"RLS",2,true]""")]
-    [InlineData("legacy-numeric-own", "[false,true,true]")]
+    [InlineData("legacy-numeric-own", "[true,false,true]")]
     [InlineData("prototype-misses", """["TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError","TypeError",false,false,true,true,true]""")]
     [InlineData("contextual-shorthand-single", "true")]
     [InlineData("contextual-shorthand-dynamic", "[true,true,false]")]

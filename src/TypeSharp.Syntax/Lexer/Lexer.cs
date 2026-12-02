@@ -275,7 +275,7 @@ public sealed class Lexer
             _position += 3;
             _column += 3;
             string u64Text = text;
-            ulong u64Value = ulong.Parse(u64Text);
+            ulong u64Value = ulong.Parse(u64Text, NumberStyles.None, CultureInfo.InvariantCulture);
             var tok64 = new Token(TokenKind.IntegerLiteral, u64Text + "u64", start, u64Value);
             return tok64;
         }
@@ -285,7 +285,7 @@ public sealed class Lexer
             _position += 3;
             _column += 3;
             string i64Text = text;
-            long i64Value = long.Parse(i64Text);
+            long i64Value = long.Parse(i64Text, NumberStyles.None, CultureInfo.InvariantCulture);
             var tokI64 = new Token(TokenKind.IntegerLiteral, i64Text + "i64", start, i64Value);
             return tokI64;
         }
@@ -306,7 +306,7 @@ public sealed class Lexer
         }
         else
         {
-            long parsed = long.Parse(numericText);
+            long parsed = long.Parse(numericText, NumberStyles.None, CultureInfo.InvariantCulture);
             value = parsed;
         }
 

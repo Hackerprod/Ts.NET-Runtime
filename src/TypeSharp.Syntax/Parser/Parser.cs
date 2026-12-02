@@ -2855,7 +2855,15 @@ public sealed class Parser
     private string ExpectObjectPropertyName()
     {
         if (Check(TokenKind.StringLiteral) || Check(TokenKind.IntegerLiteral) || Check(TokenKind.FloatLiteral))
-            return Advance().Value?.ToString() ?? Peek(-1).Text;
+        {
+            var token = Advance();
+            return token.Value switch
+            {
+                double number => NumberFormatting.ToJsString(number),
+                IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
+                var other => other?.ToString() ?? token.Text,
+            };
+        }
         return ExpectMemberName();
     }
 

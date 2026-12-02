@@ -105,7 +105,7 @@ public sealed class OrdinaryPlusTests
         Assert.Equal(unaffected.Functions[unaffected.FunctionIndex["typed"]].Instructions,
             eligible.Functions[eligible.FunctionIndex["typed"]].Instructions);
         var vm = new Vm();
-        Assert.Equal("x1E-07y", Assert.IsType<TsStringValue>(vm.Execute(eligible, "plain", [TsValue.FromFloat64(1e-7)])).Value);
+        Assert.Equal("x1e-7y", Assert.IsType<TsStringValue>(vm.Execute(eligible, "plain", [TsValue.FromFloat64(1e-7)])).Value);
         Assert.Equal("xR2y", Assert.IsType<TsStringValue>(vm.Execute(eligible, "nested", [TsValue.FromString("R")])).Value);
     }
 

@@ -125,13 +125,13 @@ public static class Marshaller
             case TsInt64Value l: d = l.Value; break;
             case TsFloat64Value f:
                 if (!double.IsFinite(f.Value) || Math.Abs(f.Value) >= 7.9e28)
-                    throw new OverflowException($"Cannot convert script number {f.Value} to {typeof(T).Name}");
+                    throw new OverflowException($"Cannot convert script number {TypeSharp.Syntax.NumberFormatting.ToJsString(f.Value)} to {typeof(T).Name}");
                 d = decimal.Truncate((decimal)f.Value);
                 break;
             default: return fallback;
         }
         if (d < min || d > max)
-            throw new OverflowException($"Script number {d} is outside the range of {typeof(T).Name}");
+            throw new OverflowException($"Script number {d.ToString(System.Globalization.CultureInfo.InvariantCulture)} is outside the range of {typeof(T).Name}");
         return cast(d);
     }
 
@@ -249,14 +249,14 @@ public static class Marshaller
                     System.Globalization.DateTimeStyles.RoundtripKind, out var roundTripUtc))
                 return roundTripUtc;
 
-            if (value is TsStringValue sv && DateTime.TryParse(sv.Value, out var dt))
+            if (value is TsStringValue sv && DateTime.TryParse(sv.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dt))
                 return dt;
             return DateTime.MinValue;
         }
 
         if (targetType == typeof(DateTimeOffset) || targetType == typeof(DateTimeOffset?))
         {
-            if (value is TsStringValue sv && DateTimeOffset.TryParse(sv.Value, out var dto))
+            if (value is TsStringValue sv && DateTimeOffset.TryParse(sv.Value, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var dto))
                 return dto;
             return DateTimeOffset.MinValue;
         }

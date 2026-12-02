@@ -743,38 +743,9 @@ internal static class Uint8ArrayOperations
         return KeyKind.Element;
     }
 
-    internal static string CanonicalNumberText(double value)
-    {
-        if (double.IsNaN(value)) return "NaN";
-        if (double.IsPositiveInfinity(value)) return "Infinity";
-        if (double.IsNegativeInfinity(value)) return "-Infinity";
-        if (value == 0) return "0";
+    internal static string CanonicalNumberText(double value) => TypeSharp.Syntax.NumberFormatting.ToJsString(value);
 
-        string sign = value < 0 ? "-" : "";
-        double magnitude = Math.Abs(value);
-        string raw = magnitude.ToString("R", Invariant);
-        int e = raw.IndexOf('E');
-        int scale = e < 0 ? 0 : int.Parse(raw.AsSpan(e + 1), NumberStyles.AllowLeadingSign, Invariant);
-        string significand = e < 0 ? raw : raw[..e];
-        int dot = significand.IndexOf('.');
-        int decimalPoint = (dot < 0 ? significand.Length : dot) + scale;
-        string digits = dot < 0 ? significand : significand.Remove(dot, 1);
-        int leading = 0;
-        while (digits[leading] == '0') leading++;
-        decimalPoint -= leading;
-        digits = digits[leading..].TrimEnd('0');
-
-        if (magnitude >= 1e-6 && magnitude < 1e21)
-        {
-            if (decimalPoint <= 0) return sign + "0." + new string('0', -decimalPoint) + digits;
-            if (decimalPoint >= digits.Length) return sign + digits + new string('0', decimalPoint - digits.Length);
-            return sign + digits.Insert(decimalPoint, ".");
-        }
-
-        int exponent = decimalPoint - 1;
-        string mantissa = digits.Length == 1 ? digits : digits.Insert(1, ".");
-        return sign + mantissa + "e" + (exponent >= 0 ? "+" : "") + exponent.ToString(Invariant);
-    }
+    internal static string CanonicalFloatText(float value) => TypeSharp.Syntax.NumberFormatting.ToJsString(value);
 
     internal static TsThrownException ScriptError(string name, string message)
     {

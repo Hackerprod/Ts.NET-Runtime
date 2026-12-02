@@ -502,9 +502,8 @@ public static class Builtins
                     {
                         TsNull or TsVoid => string.Empty,
                         TsBoolValue => S(element),
-                        TsFloat32Value f32 when f32.Value == 0f => "0",
-                        TsFloat32Value f32 when float.IsFinite(f32.Value) => f32.Value.ToString(CultureInfo.InvariantCulture),
-                        TsFloat64Value f64 when double.IsFinite(f64.Value) => Uint8ArrayOperations.CanonicalNumberText(f64.Value),
+                        TsFloat32Value f32 => Uint8ArrayOperations.CanonicalFloatText(f32.Value),
+                        TsFloat64Value f64 => Uint8ArrayOperations.CanonicalNumberText(f64.Value),
                         TsDecimalValue dec when dec.Value != 0m => dec.Value.ToString(CultureInfo.InvariantCulture),
                         _ => element.ToString()
                     };
@@ -987,7 +986,7 @@ public static class Builtins
     private static string NumberPrimitiveText(TsValue value) => value switch
     {
         TsFloat64Value number => Uint8ArrayOperations.CanonicalNumberText(number.Value),
-        // A Float32 supplied by CLR is a Number with its exact widened value.
+        // A Float32 supplied by CLR is a Number with its exact widened value (RT-33 keeps this per-site choice).
         TsFloat32Value number => Uint8ArrayOperations.CanonicalNumberText(number.Value),
         TsInt32Value n => n.Value.ToString(CultureInfo.InvariantCulture),
         TsInt64Value n => n.Value.ToString(CultureInfo.InvariantCulture),
@@ -1066,7 +1065,7 @@ public static class Builtins
         }
         catch
         {
-            return Num(long.TryParse(text, out var direct) ? direct : double.NaN);
+            return Num(long.TryParse(text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var direct) ? direct : double.NaN);
         }
     }
 
@@ -1199,6 +1198,7 @@ public static class Builtins
         TsNull => "null",
         TsVoid => "undefined",
         TsBigIntValue b => b.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
+        TsFloat64Value or TsInt32Value or TsInt64Value or TsUInt64Value or TsDecimalValue => NumberPrimitiveText(v),
         _ => v.ToString() ?? ""
     };
 

@@ -20,4 +20,7 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\TypeSharp.Syntax\TypeSharp.Syntax.csproj" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Common/CultureHarness.cs" Link="CultureHarness.cs" />
+  </ItemGroup>
 </Project>

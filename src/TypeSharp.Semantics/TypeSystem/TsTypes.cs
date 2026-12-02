@@ -431,6 +431,8 @@ public sealed class TsLiteralType : TsType
         string text => $"'{text}'",
         bool flag => flag ? "true" : "false",
         null => "null",
+        double number => TypeSharp.Syntax.NumberFormatting.ToJsString(number),
+        IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
         _ => Value?.ToString() ?? "undefined"
     };
     public override bool IsValueType => BaseType.IsValueType;

@@ -1999,7 +1999,7 @@ public sealed partial class IRGenerator
                 }
                 else if (type == TsType.BigInt)
                 {
-                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_BigInt, 0, 0, lit.Value?.ToString() ?? "0"));
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_BigInt, 0, 0, lit.Value is IFormattable bigText ? bigText.ToString(null, System.Globalization.CultureInfo.InvariantCulture) : lit.Value?.ToString() ?? "0"));
                 }
                 else if (type == TsType.Float32)
                 {
@@ -2015,7 +2015,7 @@ public sealed partial class IRGenerator
                 }
                 break;
             case TsPrimitiveType { Name: "string" }:
-                string text = lit.Value?.ToString() ?? "";
+                string text = lit.Value is IFormattable literalText ? literalText.ToString(null, System.Globalization.CultureInfo.InvariantCulture) : lit.Value?.ToString() ?? "";
                 if (lit.IsTemplateText && TemplateDescriptor.HasUnpairedSurrogate(text))
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadTemplateText, 0, 0,
                         TemplateDescriptor.Encode([("", text)])));
@@ -2035,7 +2035,7 @@ public sealed partial class IRGenerator
                 if (lit.Value == null)
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_Null));
                 else
-                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, lit.Value.ToString()));
+                    _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, lit.Value is IFormattable other ? other.ToString(null, System.Globalization.CultureInfo.InvariantCulture) : lit.Value.ToString()));
                 break;
         }
     }

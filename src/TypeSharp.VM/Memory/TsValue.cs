@@ -34,9 +34,10 @@ public abstract class TsValue
     // JS ToString(-0) is "0"; .NET prints "-0". Object.is / 1/x keep the sign on the carrier.
     public override string ToString() => RawValue switch
     {
-        double d when d == 0 => "0",
-        float f when f == 0 => "0",
+        double d => TypeSharp.Syntax.NumberFormatting.ToJsString(d),
+        float f => TypeSharp.Syntax.NumberFormatting.ToJsString(f),
         null => "null",
+        IFormattable formattable => formattable.ToString(null, System.Globalization.CultureInfo.InvariantCulture),
         var raw => raw.ToString() ?? "null"
     };
 }

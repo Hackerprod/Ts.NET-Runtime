@@ -4073,6 +4073,8 @@ public sealed partial class Interpreter
         TsBoolValue v => v.Value ? "true" : "false",
         TsStringValue v => v.Value,
         TsBigIntValue v => v.Value.ToString(CultureInfo.InvariantCulture),
+        TsFloat32Value f32 => TypeSharp.Syntax.NumberFormatting.ToJsString(f32.Value), // narrow, as before
+        TsFloat64Value or TsInt32Value or TsInt64Value or TsUInt64Value or TsDecimalValue => Builtins.FormatNumberPrimitiveText(value),
         _ => value.ToString() ?? ""
     };
 
@@ -5591,9 +5593,8 @@ public sealed partial class Interpreter
         TsInt32Value number => number.Value.ToString(CultureInfo.InvariantCulture),
         TsInt64Value number => number.Value.ToString(CultureInfo.InvariantCulture),
         TsUInt64Value number => number.Value.ToString(CultureInfo.InvariantCulture),
-        TsFloat32Value { Value: 0 } or TsFloat64Value { Value: 0 } => "0", // ToString(-0) is "0"
-        TsFloat32Value number => number.Value.ToString(CultureInfo.InvariantCulture),
-        TsFloat64Value number => number.Value.ToString(CultureInfo.InvariantCulture),
+        TsFloat32Value number => TypeSharp.Syntax.NumberFormatting.ToJsString(number.Value), // also maps -0 to "0"
+        TsFloat64Value number => TypeSharp.Syntax.NumberFormatting.ToJsString(number.Value),
         TsBoolValue boolean => boolean.Value ? "true" : "false",
         TsNull => "null",
         TsVoid => "undefined",

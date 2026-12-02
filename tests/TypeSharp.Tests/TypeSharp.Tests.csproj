@@ -48,4 +48,7 @@
     <None Include="..\..\samples\**\*" Link="samples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\templates\standard-ts\src\main.ts" Link="templates\standard-ts\src\main.ts" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <ItemGroup>
+    <Compile Include="../Common/CultureHarness.cs" Link="CultureHarness.cs" />
+  </ItemGroup>
 </Project>

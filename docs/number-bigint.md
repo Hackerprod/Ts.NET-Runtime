@@ -143,3 +143,30 @@ Bitwise and shift operators on number-class `any` stay 64-bit (not JS ToInt32);
 
 `ulong === long`/`number` is now false (JS semantics). Compare ids with
 `BigInt(x) === id`. See also [`json-parse.md`](json-parse.md).
+
+## Number to string is culture-invariant (RT-33)
+
+Every number-to-string conversion (concatenation, template literals, `String()`,
+`JSON.stringify`, `Array#join`, console, object keys, error messages, binder
+diagnostics) uses `TypeSharp.Syntax.NumberFormatting` (ECMAScript Number::toString:
+shortest round-trip digits, `1e+21`, `1e-7`, `-0` -> `0`, `Infinity`, `NaN`) and
+`InvariantCulture` for the other carriers (`decimal` keeps its scale: `3.7500`). The
+host culture (es-ES, de-DE, sv-SE, ar-SA...) never changes script output.
+
+Known issue (RT-33b): the digits chosen for a `float32` differ per path. Template
+literals, `join` and object keys print the float's own shortest digits (`0.3`);
+concatenation on an `any` operand, `String()`, `JSON.stringify`, console and
+`parseFloat` print the exactly widened double (`0.30000001192092896`). RT-33 only made
+each path invariant; unifying (JS `Math.fround` semantics would be widened everywhere) is a
+separate decision that must also update the float32 pins in `JsonStringifyWireTextTests`,
+`ConsolePrimitiveFormattingTests`, `OrdinaryPlusTests`, `GlobalNumericBuiltinTests`,
+`JsonStringifyHostingWireTextTests` and `ArrayJoinInvariantFiniteElementsTests`.
+
+Forced-culture regression run (opt-in): the test projects honor `RT33_CULTURE`
+(see `tests/Common/CultureHarness.cs`):
+
+    RT33_CULTURE=sv-SE dotnet test tests/TypeSharp.VM.Tests
+
+Follow-ups: RT-33b (float32 per-path digits, above) and RT-33c (enable CA1305 as an
+error; 14 `Convert.ToXxx(object)` sites remain: `IRGenerator` 1964-2000, `BytecodeCompiler`
+637/641/649/653/1115, `Binder` 3179, `Marshaller` 278).
