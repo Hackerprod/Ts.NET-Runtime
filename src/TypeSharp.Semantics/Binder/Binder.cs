@@ -5069,6 +5069,18 @@ public sealed partial class Binder
 
     private BoundNode BindCall(CallExpressionSyntax call)
     {
+        var bound = BindCallCore(call);
+        if (bound is BoundCallExpression boundCall)
+        {
+            boundCall.ContinuesChain = call.ContinuesChain;
+            boundCall.CalleeEndsChain = !call.ContinuesChain && !call.IsNullConditional &&
+                OptionalChain.IsRoot(call.Callee) && OptionalChain.HasOptionalLink(call.Callee);
+        }
+        return bound;
+    }
+
+    private BoundNode BindCallCore(CallExpressionSyntax call)
+    {
         bool tagged = call is TaggedTemplateSyntax;
         int firstCallDiagnostic = _diagnostics.All.Count;
         var callee = call.Callee is not MemberAccessExpressionSyntax && IsDirectEnumReference(call.Callee)
@@ -5231,7 +5243,7 @@ public sealed partial class Binder
         }
 
         var boundReturnType = TsType.Substitute(returnType, genericArguments);
-        if (call.IsNullConditional && boundReturnType is not TsNullableType)
+        if (WrapsChainResult(call) && boundReturnType is not TsNullableType)
             boundReturnType = new TsNullableType(boundReturnType);
         var boundCall = new BoundCallExpression(callee, boundArgs, boundReturnType, call.IsNullConditional)
         {
@@ -5666,6 +5678,29 @@ public sealed partial class Binder
         NumberConstantUse constantUse = NumberConstantUse.Read, bool taggedReceiver = false,
         bool allowTextEncoderCall = false)
     {
+        var bound = BindMemberAccessCore(member, allowBuiltinNumberStaticCall, constantUse, taggedReceiver, allowTextEncoderCall);
+        if (bound is BoundMemberAccessExpression access) access.ContinuesChain = member.ContinuesChain;
+        return bound;
+    }
+
+    // `(a?.b).c`: the parentheses end the chain, so reading through its value is checked at run time.
+    private BoundNode BindReceiver(ExpressionSyntax receiver, bool consumerInChain)
+    {
+        var bound = BindExpression(receiver);
+        if (consumerInChain || !(OptionalChain.IsRoot(receiver) && OptionalChain.HasOptionalLink(receiver)))
+            return bound;
+        var type = bound.Type is TsNullableType nullable ? nullable.ElementType
+            : TryRemoveNullish(bound.Type, out var nonNull) ? nonNull : bound.Type;
+        return new BoundCastExpression(bound, type) { RequiresNonNullish = true };
+    }
+
+    // Optional chains: a link is typed with its plain type; only the chain root adds `| undefined`.
+    private static bool WrapsChainResult(ExpressionSyntax node) =>
+        OptionalChain.IsRoot(node) && OptionalChain.HasOptionalLink(node);
+
+    private BoundNode BindMemberAccessCore(MemberAccessExpressionSyntax member, bool allowBuiltinNumberStaticCall,
+        NumberConstantUse constantUse, bool taggedReceiver, bool allowTextEncoderCall)
+    {
         if (member.Object is IdentifierExpressionSyntax namespaceId &&
             _symbolTable.Lookup(namespaceId.Name) is ModuleSymbol namespaceSymbol)
             return BindNamespaceMember(namespaceSymbol, member, constantUse);
@@ -5683,7 +5718,7 @@ public sealed partial class Binder
             return new BoundLiteralExpression(null, TsType.Any);
         }
 
-        var obj = BindExpression(member.Object);
+        var obj = BindReceiver(member.Object, member.ContinuesChain || member.IsNullConditional);
         if (ContainsStringNumberRecord(obj.Type))
         {
             bool ordinary = obj.Type is TsStringNumberRecordType && !member.IsNullConditional &&
@@ -5987,7 +6022,7 @@ public sealed partial class Binder
         var baseType = memberSym is MethodSymbol methodSym
             ? FunctionTypeOf(methodSym.Parameters, methodSym.Type, methodSym.HasDynamicSignature)
             : memberSym.Type;
-        var resultType = member.IsNullConditional && baseType is not TsNullableType
+        var resultType = WrapsChainResult(member) && baseType is not TsNullableType
             ? new TsNullableType(baseType)
             : baseType;
 
@@ -7224,7 +7259,8 @@ public sealed partial class Binder
                     return RejectRecordWrite(deleteExpr.Range.Start);
                 return new BoundDeleteFieldExpression(obj, memberAccess.MemberName, memberAccess.IsNullConditional)
                 {
-                    AllowOrdinaryOwnDelete = true
+                    AllowOrdinaryOwnDelete = true,
+                    ContinuesChain = memberAccess.ContinuesChain
                 };
             }
             case IndexExpressionSyntax indexExpr:
@@ -7237,7 +7273,8 @@ public sealed partial class Binder
                 return new BoundDeleteIndexExpression(obj, index, indexExpr.IsNullConditional)
                 {
                     IsMapStorage = EffectiveIndexReceiver(obj.Type, indexExpr.IsNullConditional) is TsMapType,
-                    AllowOrdinaryOwnDelete = true
+                    AllowOrdinaryOwnDelete = true,
+                    ContinuesChain = indexExpr.ContinuesChain
                 };
             }
             default:
@@ -7304,6 +7341,13 @@ public sealed partial class Binder
     private BoundNode BindNonNullAssertion(NonNullAssertionSyntax nonNull)
     {
         var operand = BindExpression(nonNull.Expression);
+        var bound = NonNullOf(operand);
+        if (bound is BoundCastExpression cast && !ReferenceEquals(cast, operand)) cast.ContinuesChain = nonNull.ContinuesChain;
+        return bound;
+    }
+
+    private static BoundNode NonNullOf(BoundNode operand)
+    {
         return operand.Type switch
         {
             TsNullableType nullable => new BoundCastExpression(operand, nullable.ElementType),
@@ -7594,7 +7638,7 @@ public sealed partial class Binder
 
     private BoundIndexExpression BindIndexExpression(IndexExpressionSyntax indexExpr)
     {
-        var obj = BindExpression(indexExpr.Object);
+        var obj = BindReceiver(indexExpr.Object, indexExpr.ContinuesChain || indexExpr.IsNullConditional);
         if (ReferenceEquals(obj.Type, _nativeTextEncoder))
             _diagnostics.Error("Native TextEncoder does not support computed member access", indexExpr.Range.Start);
         var index = BindExpression(indexExpr.Index);
@@ -7680,12 +7724,13 @@ public sealed partial class Binder
                 indexExpr.Index.Range.Start);
         }
 
-        if (indexExpr.IsNullConditional && resultType is not TsNullableType)
+        if (WrapsChainResult(indexExpr) && resultType is not TsNullableType)
             resultType = new TsNullableType(resultType);
         return new BoundIndexExpression(obj, index, resultType, indexExpr.IsNullConditional)
         {
             IsMapStorage = objType is TsMapType,
-            IsSourceIndexRead = true
+            IsSourceIndexRead = true,
+            ContinuesChain = indexExpr.ContinuesChain
         };
     }
 

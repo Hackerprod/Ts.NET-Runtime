@@ -83,15 +83,16 @@ public sealed class NativeStringBoxTests
         Assert.Equal(expected, Show(new Interpreter().Execute(warmed, "main")));
     }
 
+    // RT-11: `nil?.extra(arg())` on a null receiver short-circuits (it used to throw "Function 'extra' not found"
+    // after evaluating the argument). A present receiver without the member still fails the ordinary way.
     [Theory]
-    [InlineData("missing.ts")]
-    [InlineData("nonbox-nullish-optional.ts")]
-    public async Task ArbitraryUnbrandedOptionalCallRetainsLegacyDispatch(string name)
+    [InlineData("missing.ts", "\"amauan\"")]
+    [InlineData("nonbox-nullish-optional.ts", "[\"\",undefined]")]
+    public async Task OptionalCallOnNullReceiverShortCircuits(string name, string expected)
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures", "NativeStringBoxes", name);
         await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(path).BuildAsync();
-        var error = Assert.Throws<InvalidOperationException>(() => runtime.Invoke("main"));
-        Assert.Equal("Function 'extra' not found for receiver null argCount=2", error.Message);
+        Assert.Equal(expected, Show(runtime.Invoke("main")));
     }
 
     [Theory]

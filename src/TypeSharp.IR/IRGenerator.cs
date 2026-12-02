@@ -1693,6 +1693,16 @@ public sealed partial class IRGenerator
 
     private void GenerateExpression(BoundNode expr)
     {
+        if (_chainTemps.Count > 0 && _chainTemps.TryGetValue(expr, out int testedSlot))
+        {
+            EmitLoadLocal(testedSlot);
+            return;
+        }
+        if (StartsOptionalChain(expr))
+        {
+            GenerateOptionalChain(expr);
+            return;
+        }
         switch (expr)
         {
             case BoundTemplateObject template:
@@ -1808,6 +1818,7 @@ public sealed partial class IRGenerator
                 break;
             case BoundCastExpression cast:
                 GenerateExpression(cast.Operand);
+                if (cast.RequiresNonNullish) EmitRequireNonNullish();
                 if (cast.CoercesToBigInt)
                     _currentBlock!.Instructions.Add(new Instruction(DynNumericIR.Unary, (int)DynUnaryKind.CoerceBigInt));
                 else if (cast.TruncatesToInteger)
@@ -2749,7 +2760,7 @@ public sealed partial class IRGenerator
         _currentBlock = join; // [captured base, selected]; next comes the template
     }
 
-    private void GenerateCall(BoundCallExpression call)
+    private void GenerateCallBody(BoundCallExpression call)
     {
         if (call.OrdinaryErrorConstruction != null)
             throw new InvalidOperationException("Ordinary Error subclass super must be a direct statement");
@@ -3832,9 +3843,12 @@ public sealed partial class IRGenerator
         _currentBlock = nullBlock;
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
-        // ECMAScript optional chaining produces undefined, not null.
-        _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
-        EmitBranch(endBlock.Id);
+        if (!TryEmitChainExit(call))
+        {
+            // ECMAScript optional chaining produces undefined, not null.
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+            EmitBranch(endBlock.Id);
+        }
 
         _currentBlock = invokeBlock;
         _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));

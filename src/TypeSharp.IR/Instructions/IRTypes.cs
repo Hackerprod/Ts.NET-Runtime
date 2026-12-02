@@ -398,6 +398,8 @@ public sealed class FunctionIR
     public bool IsAsync { get; set; }
     public bool IsGenerator { get; set; }
     internal bool UsesGeneratorRegions { get; set; }
+    // Contains an optional chain guard: the bytecode compiler checks its stack joins (ChainDepthVerifier).
+    internal bool HasOptionalChain { get; set; }
     internal GeneratorBlockOwner? GeneratorOwner { get; set; }
 
     // Names of variables captured from enclosing functions; their boxes are

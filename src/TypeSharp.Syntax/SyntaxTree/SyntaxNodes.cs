@@ -228,6 +228,9 @@ public sealed class UnaryExpressionSyntax : ExpressionSyntax
 
 public class CallExpressionSyntax : ExpressionSyntax
 {
+    // Optional chain flags: see MemberAccessExpressionSyntax.
+    public bool ContinuesChain { get; internal set; }
+    public bool IsChainRoot { get; internal set; }
     internal bool HasPlainSuperCall { get; init; }
     internal bool HasExplicitCallTypeArgumentList { get; init; }
     internal bool WasParenthesized { get; set; }
@@ -288,6 +291,11 @@ public sealed class RegexLiteralExpressionSyntax : ExpressionSyntax
 
 public sealed class MemberAccessExpressionSyntax : ExpressionSyntax
 {
+    // ContinuesChain: this link belongs to the same optional chain as its Object (it follows a `?.` link
+    // in the same postfix sequence; a parenthesis starts a new chain). IsChainRoot: last link of a chain
+    // that contains a `?.`; the whole chain short-circuits to undefined at this node.
+    public bool ContinuesChain { get; internal set; }
+    public bool IsChainRoot { get; internal set; }
     public ExpressionSyntax Object { get; }
     public string MemberName { get; }
     public bool IsNullConditional { get; }
@@ -305,6 +313,8 @@ public sealed class MemberAccessExpressionSyntax : ExpressionSyntax
 
 public sealed class IndexExpressionSyntax : ExpressionSyntax
 {
+    public bool ContinuesChain { get; internal set; }
+    public bool IsChainRoot { get; internal set; }
     public ExpressionSyntax Object { get; }
     public ExpressionSyntax Index { get; }
     public bool IsNullConditional { get; }
@@ -1401,6 +1411,8 @@ public sealed class VariableDeclarationListSyntax : StatementSyntax
 // `expr!` — non-null assertion; strips nullability statically, no runtime effect.
 public sealed class NonNullAssertionSyntax : ExpressionSyntax
 {
+    public bool ContinuesChain { get; internal set; }
+    public bool IsChainRoot { get; internal set; }
     public ExpressionSyntax Expression { get; }
 
     public NonNullAssertionSyntax(ExpressionSyntax expression, SourceRange range)
@@ -1800,4 +1812,61 @@ internal sealed class TemplateObjectSyntax : ExpressionSyntax
     internal TemplateObjectSyntax(System.Collections.Immutable.ImmutableArray<TemplateSegment> segments, SourceRange range)
         : base(SyntaxNodeType.LiteralExpression, range) => Segments = segments;
     public override IEnumerable<SyntaxNode> GetChildren() => Array.Empty<SyntaxNode>();
+}
+
+// Optional chain helpers shared by the parser, the binder and tests.
+public static class OptionalChain
+{
+    public static bool IsChainNode(ExpressionSyntax expression) =>
+        expression is MemberAccessExpressionSyntax or IndexExpressionSyntax or CallExpressionSyntax or NonNullAssertionSyntax;
+
+    // True for the last link of a chain that contains a `?.`, including a parenthesised chain.
+    public static bool IsRoot(ExpressionSyntax expression) => expression switch
+    {
+        MemberAccessExpressionSyntax member => member.IsChainRoot,
+        IndexExpressionSyntax index => index.IsChainRoot,
+        CallExpressionSyntax call => call.IsChainRoot,
+        NonNullAssertionSyntax nonNull => nonNull.IsChainRoot,
+        _ => false
+    };
+
+    // True when `expression` or a link below it (within the same chain) is a `?.` link.
+    public static bool HasOptionalLink(ExpressionSyntax expression)
+    {
+        while (true)
+        {
+            switch (expression)
+            {
+                case MemberAccessExpressionSyntax { IsNullConditional: true }:
+                case IndexExpressionSyntax { IsNullConditional: true }:
+                case CallExpressionSyntax { IsNullConditional: true }:
+                    return true;
+                case MemberAccessExpressionSyntax { ContinuesChain: true } member:
+                    expression = member.Object;
+                    break;
+                case IndexExpressionSyntax { ContinuesChain: true } index:
+                    expression = index.Object;
+                    break;
+                case CallExpressionSyntax { ContinuesChain: true } call:
+                    expression = call.Callee;
+                    break;
+                case NonNullAssertionSyntax { ContinuesChain: true } nonNull:
+                    expression = nonNull.Expression;
+                    break;
+                default:
+                    return false;
+            }
+        }
+    }
+
+    internal static void MarkRoot(ExpressionSyntax expression)
+    {
+        switch (expression)
+        {
+            case MemberAccessExpressionSyntax member: member.IsChainRoot = true; break;
+            case IndexExpressionSyntax index: index.IsChainRoot = true; break;
+            case CallExpressionSyntax call: call.IsChainRoot = true; break;
+            case NonNullAssertionSyntax nonNull: nonNull.IsChainRoot = true; break;
+        }
+    }
 }

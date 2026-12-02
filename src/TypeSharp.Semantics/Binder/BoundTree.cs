@@ -219,6 +219,10 @@ internal sealed class BoundTaggedReference(BoundNode receiver, BoundNode? index,
 
 public sealed class BoundCallExpression : BoundNode
 {
+    // Same optional chain as the node below it (see OptionalChain in the syntax tree).
+    internal bool ContinuesChain { get; set; }
+    // `(a?.b)()`: the callee is a parenthesised optional chain; its short-circuit is a call on undefined.
+    internal bool CalleeEndsChain { get; set; }
     internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
     internal BoundTaggedReference? TaggedReference { get; set; }
     internal bool IsDirectIdentifierCall { get; init; }
@@ -269,6 +273,8 @@ internal enum DateStaticSelector { None, Now, Parse, Utc }
 
 public sealed class BoundMemberAccessExpression : BoundNode
 {
+    // Same optional chain as the node below it (see OptionalChain in the syntax tree).
+    internal bool ContinuesChain { get; set; }
     internal object? ManagedMethodDefinition { get; init; }
     internal TypedDotDeclaration? TypedDotDeclaration { get; init; }
     internal bool IsNativeBigIntStatic { get; init; }
@@ -348,6 +354,8 @@ public sealed class BoundVoidExpression : BoundNode
 // `delete obj.prop` — removes a named field, returns bool.
 public sealed class BoundDeleteFieldExpression : BoundNode
 {
+    // Same optional chain as the node below it (see OptionalChain in the syntax tree).
+    internal bool ContinuesChain { get; set; }
     public BoundNode Object { get; }
     public string FieldName { get; }
     public bool IsNullConditional { get; }
@@ -366,6 +374,8 @@ public sealed class BoundDeleteFieldExpression : BoundNode
 // `delete obj[expr]` or `delete obj?.[expr]` — removes an indexed element, returns bool.
 public sealed class BoundDeleteIndexExpression : BoundNode
 {
+    // Same optional chain as the node below it (see OptionalChain in the syntax tree).
+    internal bool ContinuesChain { get; set; }
     public bool IsMapStorage { get; init; }
     public BoundNode Object { get; }
     public BoundNode Index { get; }
@@ -397,6 +407,10 @@ public sealed class BoundDeleteNonReferenceExpression : BoundNode
 // `expr as T` — pure static retype; no runtime conversion is emitted.
 public sealed class BoundCastExpression : BoundNode
 {
+    // Same optional chain as the node below it (see OptionalChain in the syntax tree).
+    internal bool ContinuesChain { get; set; }
+    // `(a?.b).c`: reading through a nullish parenthesised optional chain result throws a TypeError.
+    internal bool RequiresNonNullish { get; init; }
     public bool CoercesToBigInt { get; init; }
     // `x as int32` / `x as int64` on a floating `number` truncates (ToInt32 / toward zero) instead of being a no-op.
     public bool TruncatesToInteger { get; init; }
@@ -588,6 +602,8 @@ public sealed class BoundObjectLiteralExpression : BoundNode
 
 public sealed class BoundIndexExpression : BoundNode
 {
+    // Same optional chain as the node below it (see OptionalChain in the syntax tree).
+    internal bool ContinuesChain { get; set; }
     internal bool IsSourceIndexRead { get; set; }
     public bool IsMapStorage { get; init; }
     public BoundNode Object { get; }

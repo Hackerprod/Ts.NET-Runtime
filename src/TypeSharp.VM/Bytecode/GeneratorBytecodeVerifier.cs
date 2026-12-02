@@ -262,7 +262,18 @@ public static partial class BytecodeVerifier
 
     private static int SaturatingPlusOne(int value) => value == int.MaxValue ? int.MaxValue : value + 1;
 
-    private static (int Required, int Delta) GeneratorStackEffect(BytecodeFunction f, GeneratorInstruction ins) =>
+    private const int UnknownStackContract = int.MinValue;
+
+    private static (int Required, int Delta) GeneratorStackEffect(BytecodeFunction f, GeneratorInstruction ins)
+    {
+        var effect = StackEffectOrUnknown(f, ins);
+        return effect.Required == UnknownStackContract
+            ? throw new BytecodeVerificationException(
+                $"'{f.Name}': no generator stack contract for 0x{ins.Op:X2} at {ins.Offset}")
+            : effect;
+    }
+
+    private static (int Required, int Delta) StackEffectOrUnknown(BytecodeFunction f, GeneratorInstruction ins) =>
         ins.Op switch
         {
             Opcodes.LoadArg or Opcodes.LoadConstBigInt or Opcodes.LoadConstBool or Opcodes.LoadConstDecimal or
@@ -320,7 +331,6 @@ public static partial class BytecodeVerifier
             Opcodes.CallTemplateValue or Opcodes.CallDynamic or Opcodes.ObjectRest or Opcodes.ObjectRestComputed => (SaturatingPlusOne(ins.A), -ins.A),
             Opcodes.Branch or Opcodes.EnterTry or Opcodes.LeaveTry or Opcodes.Nop or
             Opcodes.ReturnVoid => (0, 0),
-            _ => throw new BytecodeVerificationException(
-                $"'{f.Name}': no generator stack contract for 0x{ins.Op:X2} at {ins.Offset}")
+            _ => (UnknownStackContract, 0)
         };
 }

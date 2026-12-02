@@ -1694,6 +1694,7 @@ public sealed class Parser
             Check(TokenKind.QuestionQuestionEquals))
         {
             var op = Advance();
+            CheckAssignmentTarget(left);
             // The same literal parse also represents destructuring targets.
             if (op.Kind == TokenKind.Equals && left is ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax)
                 DiscardBindingSeparatorDiagnostics(leftDiagnostics, left);
@@ -1896,6 +1897,8 @@ public sealed class Parser
         {
             var op = Advance();
             var operand = ParseUnary();
+            if (op.Kind is TokenKind.PlusPlus or TokenKind.MinusMinus && OptionalChain.IsRoot(operand))
+                ReportChainTarget(operand);
             return new UnaryExpressionSyntax(op, operand, true, new SourceRange(op.Location, operand.Range.End));
         }
 
@@ -1933,6 +1936,16 @@ public sealed class Parser
             int typeStart = _position;
             var typeAtom = Peek();
             var type = ParseType();
+            if (Check(TokenKind.QuestionDot))
+            {
+                Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                    "Invalid optional chain from new expression", Peek().Location));
+                while (Check(TokenKind.QuestionDot) || Check(TokenKind.Dot))
+                {
+                    Advance();
+                    ExpectMemberName();
+                }
+            }
             bool plainNamed = _position == typeStart + 1 && IsPlainIdentifier(typeAtom) &&
                 type is NamedTypeSyntax { TypeArguments.Count: 0 } named && named.Name == typeAtom.Text;
             Expect(TokenKind.OpenParen);
@@ -1958,6 +1971,7 @@ public sealed class Parser
         bool optionalChain = false;
         while (true)
         {
+            bool inChain = optionalChain;
             var typeArguments = TryParseCallTypeArguments();
             if (typeArguments != null)
             {
@@ -1968,6 +1982,7 @@ public sealed class Parser
                 {
                     HasExplicitCallTypeArgumentList = true
                 };
+                ((CallExpressionSyntax)expr).ContinuesChain = inChain;
             }
             else if (Check(TokenKind.OpenParen))
             {
@@ -1978,6 +1993,7 @@ public sealed class Parser
                 {
                     HasPlainSuperCall = expr is SuperExpressionSyntax { WasParenthesized: false }
                 };
+                ((CallExpressionSyntax)expr).ContinuesChain = inChain;
             }
             else if (Check(TokenKind.Dot))
             {
@@ -1987,6 +2003,7 @@ public sealed class Parser
                     : Check(TokenKind.AsyncKeyword) ? Advance().Text : ExpectMemberName();
                 expr = new MemberAccessExpressionSyntax(expr, member, false,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
+                ((MemberAccessExpressionSyntax)expr).ContinuesChain = inChain;
             }
             else if (Check(TokenKind.QuestionDot))
             {
@@ -1999,6 +2016,7 @@ public sealed class Parser
                     Expect(TokenKind.CloseParen);
                     expr = new CallExpressionSyntax(expr, new List<TypeSyntax>(), args,
                         new SourceRange(expr.Range.Start, Peek(-1).Location), isNullConditional: true);
+                    ((CallExpressionSyntax)expr).ContinuesChain = inChain;
                 }
                 else if (Check(TokenKind.OpenBracket))
                 {
@@ -2007,12 +2025,14 @@ public sealed class Parser
                     Expect(TokenKind.CloseBracket);
                     expr = new IndexExpressionSyntax(expr, index,
                         new SourceRange(expr.Range.Start, Peek(-1).Location), isNullConditional: true);
+                    ((IndexExpressionSyntax)expr).ContinuesChain = inChain;
                 }
                 else
                 {
                     var member = ExpectMemberName();
                     expr = new MemberAccessExpressionSyntax(expr, member, true,
                         new SourceRange(expr.Range.Start, Peek(-1).Location));
+                    ((MemberAccessExpressionSyntax)expr).ContinuesChain = inChain;
                 }
             }
             else if (Check(TokenKind.TemplateLiteral))
@@ -2034,11 +2054,14 @@ public sealed class Parser
                 Expect(TokenKind.CloseBracket);
                 expr = new IndexExpressionSyntax(expr, index,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
+                ((IndexExpressionSyntax)expr).ContinuesChain = inChain;
             }
             else if ((Check(TokenKind.PlusPlus) || Check(TokenKind.MinusMinus))
                 && Previous().Location.Line == Peek().Location.Line)
             {
                 var op = Advance();
+                if (optionalChain && OptionalChain.IsChainNode(expr) || OptionalChain.IsRoot(expr))
+                    ReportChainTarget(expr);
                 expr = new UnaryExpressionSyntax(op, expr, false,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
             }
@@ -2048,6 +2071,7 @@ public sealed class Parser
                 var castType = ParseType();
                 expr = new AsExpressionSyntax(expr, castType,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
+                optionalChain = false;
             }
             else if (Check(TokenKind.Identifier) && Peek().Text == "satisfies")
             {
@@ -2055,6 +2079,7 @@ public sealed class Parser
                 var targetType = ParseType();
                 expr = new SatisfiesExpressionSyntax(expr, targetType,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
+                optionalChain = false;
             }
             else if (Check(TokenKind.Bang)
                 && (!_enforcePostfixBangLineBoundary || !Peek().HasPrecedingLineTerminator))
@@ -2064,6 +2089,7 @@ public sealed class Parser
                 Advance();
                 expr = new NonNullAssertionSyntax(expr,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
+                ((NonNullAssertionSyntax)expr).ContinuesChain = inChain;
             }
             else
             {
@@ -2071,7 +2097,35 @@ public sealed class Parser
             }
         }
 
+        if (optionalChain) OptionalChain.MarkRoot(expr);
         return expr;
+    }
+
+    private void ReportChainTarget(ExpressionSyntax target) =>
+        Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+            "The left-hand side of an assignment cannot be an optional chain", target.Range.Start));
+
+    // `l?.v = x`, `[l?.v] = xs`, `({ p: l?.v } = o)`: an optional chain is never a write target.
+    private void CheckAssignmentTarget(ExpressionSyntax target)
+    {
+        switch (target)
+        {
+            case ArrayLiteralExpressionSyntax array:
+                foreach (var element in array.Elements) CheckAssignmentTarget(element);
+                break;
+            case ObjectLiteralExpressionSyntax obj:
+                foreach (var property in obj.Properties) CheckAssignmentTarget(property.Value);
+                break;
+            case AssignmentExpressionSyntax { OperatorToken.Kind: TokenKind.Equals } withDefault:
+                CheckAssignmentTarget(withDefault.Target);
+                break;
+            case SpreadExpressionSyntax spread:
+                CheckAssignmentTarget(spread.Expression);
+                break;
+            default:
+                if (OptionalChain.IsRoot(target)) ReportChainTarget(target);
+                break;
+        }
     }
 
     private List<TypeSyntax>? TryParseCallTypeArguments()

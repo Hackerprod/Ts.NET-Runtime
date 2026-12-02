@@ -488,6 +488,8 @@ public static class BytecodeCompiler
             function.Parameters.FindIndex(p => p.IsRest));
         if (bytecode.Length > 0 && bytecode[0] == Opcodes.GStart)
             compiled.OperandStackCapacity = Math.Max(1, BytecodeVerifier.VerifyStructuredGenerator(compiled));
+        if (function.HasOptionalChain)
+            ChainDepthVerifier.Verify(compiled);
         return compiled;
     }
 
