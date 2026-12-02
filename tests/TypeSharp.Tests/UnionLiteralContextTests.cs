@@ -86,6 +86,26 @@ public sealed class UnionLiteralContextTests
     }
 
     [Fact]
+    public async Task NarrowedTernaryBranchesKeepTheExpectedType()
+    {
+        Assert.Equal("1,2|7,8|2|9", await Run("""
+            function d(a: number[] | null): number[] { const r: number[] = a == null ? [1, 2] : a; return r; }
+            function e(a: number[] | null): number[] { return a != null ? a : [7, 8]; }
+            function f(x: number[]): number { return x.length; }
+            function g(a: number[] | null): number { return f(a == null ? [1, 2] : a); }
+            function h(a: number[] | null): number { return a != null ? a[0] : 9; }
+            export function main(): string { return d(null).join(",") + "|" + e(null).join(",") + "|" + g(null) + "|" + h(null); }
+            """));
+    }
+
+    [Fact]
+    public void NarrowedTernaryWrongLiteralStillErrors()
+    {
+        Assert.NotEmpty(Rt08Harness.Errors("function d(a: number[] | null): number[] { const r: number[] = a == null ? ['x'] : a; return r; }"));
+        Assert.NotEmpty(Rt08Harness.Errors("function d(a: string[] | null): number[] { return a != null ? [1] : a; }"));
+    }
+
+    [Fact]
     public void WrongLiteralsStillError()
     {
         Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null) {} f(['a']);"));

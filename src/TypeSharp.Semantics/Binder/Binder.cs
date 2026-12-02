@@ -5229,9 +5229,10 @@ public sealed partial class Binder
     private BoundNode BindExpressionWithTemporaryNarrowings(
         ExpressionSyntax expression,
         IReadOnlyList<NullCheckNarrowing> narrowings,
-        bool useTrueType)
+        bool useTrueType,
+        TsType? expected = null)
     {
-        return BindWithTemporaryNarrowings(narrowings, useTrueType, () => BindExpression(expression));
+        return BindWithTemporaryNarrowings(narrowings, useTrueType, () => BindBranch(expression, expected));
     }
 
     private BoundNode BindUnary(UnaryExpressionSyntax unary)
@@ -7163,11 +7164,11 @@ public sealed partial class Binder
         ValidateCondition(condition, cond.Condition.Range.Start);
         var trueNarrowings = DropNarrowingsWrittenIn(TryGetTruePathNullCheckNarrowings(cond.Condition), cond.Condition);
         var whenTrue = trueNarrowings.Count > 0
-            ? BindExpressionWithTemporaryNarrowings(cond.WhenTrue, trueNarrowings, useTrueType: true)
+            ? BindExpressionWithTemporaryNarrowings(cond.WhenTrue, trueNarrowings, useTrueType: true, expected)
             : BindBranch(cond.WhenTrue, expected);
         var falseNarrowings = DropNarrowingsWrittenIn(TryGetFalsePathNullCheckNarrowings(cond.Condition), cond.Condition);
         var whenFalse = falseNarrowings.Count > 0
-            ? BindExpressionWithTemporaryNarrowings(cond.WhenFalse, falseNarrowings, useTrueType: false)
+            ? BindExpressionWithTemporaryNarrowings(cond.WhenFalse, falseNarrowings, useTrueType: false, expected)
             : BindBranch(cond.WhenFalse, expected);
 
         TsType resultType = InferConditionalResultType(whenTrue.Type, whenFalse.Type);
