@@ -815,8 +815,10 @@ public sealed partial class Interpreter
                     var source = frame.Pop();
                     if (source is TsNull or TsVoid)
                         throw NotIterableError(source);
+                    // RT-61: a string, Set, Map or typed-array source is iterated like `[...source]`; a
+                    // non-iterable (5, {}, true) throws a script TypeError.
                     if (source is not TsArrayValue arrayValue)
-                        throw new InvalidOperationException("Array rest binding requires an array value");
+                        arrayValue = new TsArrayValue(MaterializeIterableValues(source));
                     // Allocate only the observable suffix; do not retain a backing
                     // array or expose host collections through the rest binding.
                     int first = Math.Clamp(start, 0, arrayValue.Value.Count);
@@ -3928,10 +3930,25 @@ public sealed partial class Interpreter
             $"Cannot destructure '{(source is TsNull ? "null" : "undefined")}' as it is {(source is TsNull ? "null" : "undefined")}.");
 
     // `const [...r] = null`: a TypeError in both modes (was a host exception).
+    // RT-61: the same error for spread (`[...x]`, `f(...x)`), `for (x of y)` and array rest on null, undefined or a
+    // non-iterable. There is no source text at run time (V8 prints `x is not iterable`), so a primitive names its
+    // type and value like V8's builtin form.
     private static TsThrownException NotIterableError(TsValue source) =>
-        Builtins.ArrayScriptError("TypeError", source is TsNull
-            ? "null is not iterable"
-            : "undefined is not iterable (cannot read property Symbol(Symbol.iterator))");
+        Builtins.ArrayScriptError("TypeError", source switch
+        {
+            TsNull => "null is not iterable",
+            TsVoid => "undefined is not iterable (cannot read property Symbol(Symbol.iterator))",
+            TsBoolValue or TsInt32Value or TsInt64Value or TsUInt64Value or TsFloat32Value or TsFloat64Value or TsDecimalValue
+                => $"{PrimitiveTypeofText(source)} {PrimitiveValueText(source)} is not iterable (cannot read property Symbol(Symbol.iterator))",
+            TsBigIntValue => $"bigint {PrimitiveValueText(source)} is not iterable (cannot read property Symbol(Symbol.iterator))",
+            _ => "object is not iterable (cannot read property Symbol(Symbol.iterator))",
+        });
+
+    private static string PrimitiveTypeofText(TsValue value) => value is TsBoolValue ? "boolean" : "number";
+
+    private static string PrimitiveValueText(TsValue value) => value is TsBoolValue flag
+        ? (flag.Value ? "true" : "false")
+        : value.ToString() ?? "value";
 
     // Message-only key text: never leaks a CLR type name (`undefined[{}]` reads '[object Object]' like V8,
     // an array key joins its elements with commas). Property keys themselves still go through ToPropertyKey.
@@ -5846,10 +5863,8 @@ public sealed partial class Interpreter
                     result.Add(objectValue.Value.GetField(i.ToString(CultureInfo.InvariantCulture)));
                 return result;
             }
-            case TsNull or TsVoid:
-                throw new InvalidOperationException("Cannot spread null or undefined");
             default:
-                throw new InvalidOperationException($"Value '{DescribeValue(source)}' is not iterable");
+                throw NotIterableError(source);
         }
     }
 

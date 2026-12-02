@@ -7404,17 +7404,35 @@ public class InterpreterTests
         Assert.Equal(8, Assert.IsType<TsInt32Value>(Run(source)).Value);
     }
 
+    // RT-61 (was ArrayRestOfANonArraySource_IsStillAHostError_InBothModes): a string, Set or Map IS iterable in JS,
+    // so `[x, ...r] = source` collects the rest like `[...source]` does instead of failing with a host exception.
+    // The old pin only recorded the missing support; non-iterables below keep failing, now as a script TypeError.
     [Theory]
-    [InlineData("let o: any = \"abc\"; let [x, ...r] = o; return 1;")]
-    [InlineData("let o: any = new Set<number>(); let [x, ...r] = o; return 1;")]
-    [InlineData("let o: any = new Map<string, number>(); let [x, ...r] = o; return 1;")]
-    public void ArrayRestOfANonArraySource_IsStillAHostError_InBothModes(string body)
+    [InlineData("let o: any = \"abc\"; let [x, ...r] = o; return r.length;", 2)]
+    [InlineData("let o: any = \"a\uD83D\uDE00b\"; let [x, ...r] = o; return r.length;", 2)]
+    [InlineData("let o: any = new Set<number>(); let [x, ...r] = o; return r.length;", 0)]
+    [InlineData("let o: any = new Set<number>([5, 6, 7]); let [...r] = o; return r.length;", 3)]
+    [InlineData("let o: any = new Map<string, number>(); let [x, ...r] = o; return r.length;", 0)]
+    [InlineData("let o: any = new Map<string, number>([['a', 1], ['b', 2]]); let [x, ...r] = o; return r.length;", 1)]
+    public void ArrayRestOfAnIterableNonArraySource_Iterates_InBothModes(string body, int expected)
+    {
+        var source = "function main(): int32 { " + body + " }";
+        foreach (var options in new TypeSharp.VM.Interpreter.VMRuntimeOptions?[] { null, LenientReads })
+            Assert.Equal(expected, Assert.IsType<TsInt32Value>(Run(source, options: options)).Value);
+    }
+
+    [Theory]
+    [InlineData("let o: any = 5; let [x, ...r] = o; return 1;", "number 5 is not iterable")]
+    [InlineData("let o: any = {}; let [x, ...r] = o; return 1;", "object is not iterable")]
+    [InlineData("let o: any = true; let [...r] = o; return 1;", "boolean true is not iterable")]
+    public void ArrayRestOfANonIterable_IsATypeError_InBothModes(string body, string message)
     {
         var source = "function main(): int32 { " + body + " }";
         foreach (var options in new TypeSharp.VM.Interpreter.VMRuntimeOptions?[] { null, LenientReads })
         {
-            var ex = Assert.ThrowsAny<Exception>(() => Run(source, options: options));
-            Assert.IsNotType<TypeSharpScriptException>(ex);
+            var ex = Assert.Throws<TypeSharpScriptException>(() => Run(source, options: options));
+            Assert.Equal("TypeError", ex.ScriptClassName);
+            Assert.Contains(message, ex.Message, StringComparison.Ordinal);
         }
     }
 
