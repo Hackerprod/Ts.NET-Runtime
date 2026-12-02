@@ -104,6 +104,28 @@ public sealed class LogicalOperandTypeTests
         Assert.Equal(6, await Body("const c = 1 < 0; const x = c ? 1 : 2; return x * 3;"));
     }
 
+    // Folded unary literals are fresh literals too: widen by literal type, not by node kind.
+    [Fact]
+    public async Task AndOrIdiomWithSignedLiteralsIsUsable()
+    {
+        Assert.Equal(0, await Body("const c = 1 > 0; const r = c && -1 || -2; return r + 1;"));
+        Assert.Equal(-3, await Body("const c = 1 < 0; const r = c && -1 || -2; return r + -1;"));
+        Assert.Equal(-2, await Body("const c = 1 > 0; const r = c && -1 || -2; return r * 2;"));
+        Assert.Equal(4, await Body("const c = 1 < 0; const r = c && -1 || -2; return r * -2;"));
+        Assert.Equal(3, await Body("const c = 1 > 0; const r = c && +1 || +2; return r * 3;"));
+        Assert.Equal(6, await Body("const c = 1 < 0; const r = c && +1 || +2; return r * 3;"));
+        Assert.Equal(6, await Body("const c = 1 < 0; const r = c && (1) || (2); return r * 3;"));
+        Assert.Equal(2, await Body("const c = 1 > 0; const l = c && -1 || -2; const m = c ? -1 : -2; return l * m * 2;"));
+    }
+
+    [Fact]
+    public void DeclaredLiteralConstantKeepsItsLiteralType()
+    {
+        // `const A = 1; A || 2`: A is a declared literal-typed variable, so it is not widened (1 is truthy: result 1 | int32).
+        Assert.Empty(Rt08Harness.Errors("const A = 1; const r: number = A || 2;"));
+        Assert.NotEmpty(Rt08Harness.Errors("const A = 1; const r: string = A || 2;"));
+    }
+
     [Fact]
     public async Task DeclaredLiteralTypedVariablesKeepTheirLiteral()
     {

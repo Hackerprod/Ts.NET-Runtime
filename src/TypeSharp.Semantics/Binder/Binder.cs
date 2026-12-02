@@ -5143,8 +5143,8 @@ public sealed partial class Binder
         if (bin.OperatorToken.Kind is TokenKind.PipePipe or TokenKind.AmpersandAmpersand && !HasLiteralMember(expected))
         {
             // RT-53: like `c ? 1 : 2`, a fresh literal operand does not make a literal union (`c && 1 || 2` is a number).
-            if (left is BoundLiteralExpression) leftType = WidenLiteralType(leftType);
-            if (right is BoundLiteralExpression) rightType = WidenLiteralType(rightType);
+            if (IsFreshLiteralOperand(left)) leftType = WidenLiteralType(leftType);
+            if (IsFreshLiteralOperand(right)) rightType = WidenLiteralType(rightType);
         }
         var resultType = InferBinaryResultType(leftType, rightType, bin.OperatorToken.Kind);
 
@@ -9357,6 +9357,11 @@ public sealed partial class Binder
         members.Add(right);
         return ReduceLogicalUnion(members);
     }
+
+    // A literal-typed operand written as a constant (`1`, `-1`, `+1`, `(2)`), not a declared literal-typed variable or member.
+    private static bool IsFreshLiteralOperand(BoundNode node) =>
+        node.Type is TsLiteralType &&
+        node is not (BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression or BoundCallExpression);
 
     private static bool HasLiteralMember(TsType? type) => type switch
     {
