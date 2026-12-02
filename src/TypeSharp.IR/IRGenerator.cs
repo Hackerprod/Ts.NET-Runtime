@@ -72,6 +72,14 @@ public sealed partial class IRGenerator
     private bool _usesClassLineage;
     // The compilation as a whole needs lineage tables: every module that declares classes carries one.
     public bool ForceClassLineage { get; init; }
+
+    /// <summary>
+    /// RT-55 stage 3b. When true, a typed instance call or typed getter on a receiver that may hold null at run time
+    /// is preceded by a <c>CheckReceiver</c> guard. Off by default for this low-level generator so that direct
+    /// users keep the exact IR they always got; the compilation pipeline (<c>TypeScriptCompilation</c>, module
+    /// loading) turns it on unless <c>ThrowOnNullishMemberRead(false)</c> was requested.
+    /// </summary>
+    public bool EmitNullishReceiverGuards { get; init; }
     private const string ErrorInitOperand = "Error::<init>";
 
     public ModuleIR Generate(BoundSourceFile sourceFile)
@@ -3219,7 +3227,12 @@ public sealed partial class IRGenerator
                 && memberAccess.Member is MethodSymbol staticMethodSym
                 && staticMethodSym.Parameters.Count > 0;
             if (!isStatic)
+            {
                 GenerateExpressionOrLoadCaptured(memberAccess.Object, receiverSlot);
+                // Before the arguments, so the TypeError is raised before they are evaluated (as in JavaScript).
+                if (!memberAccess.IsNullConditional && NeedsReceiverGuard(memberAccess.Object))
+                    _currentBlock!.Instructions.Add(new Instruction(NullishReceiverIROpcodes.Check, 0, 0, memberAccess.Member.Name));
+            }
             else if (emitDummyReceiver)
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
             for (int i = 0; i < call.Arguments.Count; i++)
@@ -4486,7 +4499,11 @@ public sealed partial class IRGenerator
             // así que el ficticio es incondicional aquí y el `argCount` pasa
             // a ser 1 en ambos caminos.
             if (!prop.IsStatic)
+            {
                 GenerateExpressionOrLoadCaptured(member.Object, objectSlot);
+                if (!member.IsNullConditional && NeedsReceiverGuard(member.Object))
+                    _currentBlock!.Instructions.Add(new Instruction(NullishReceiverIROpcodes.Check, 0, 0, prop.Name));
+            }
             else
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 1,
@@ -4539,6 +4556,13 @@ public sealed partial class IRGenerator
 
         _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
     }
+
+    // RT-55 stage 3b. Every receiver except the ones that can never be null: `this`, `super`, `new`, literals and
+    // lambdas. Casts (`x!`, `x as C`), locals and parameters, index and call results, field reads and JSON/host data
+    // all enter typed code where the static type can lie about null, so they are all guarded.
+    private bool NeedsReceiverGuard(BoundNode receiver) => EmitNullishReceiverGuards && receiver is not
+        (BoundThisExpression or BoundSuperExpression or BoundNewExpression or BoundLiteralExpression or
+         BoundArrayLiteralExpression or BoundObjectLiteralExpression or BoundLambdaExpression);
 
     private static string GetRuntimeFieldName(Symbol member) => member switch
     {

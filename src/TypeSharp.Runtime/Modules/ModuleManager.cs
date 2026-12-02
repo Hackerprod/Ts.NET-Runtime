@@ -148,7 +148,7 @@ public sealed class TsModuleManager
                 $"Type errors in {filePath}:\n{formatted}");
         }
 
-        var irGen = new TypeSharp.IR.IRGenerator();
+        var irGen = new TypeSharp.IR.IRGenerator { EmitNullishReceiverGuards = _interpreter.ThrowOnNullishMemberRead };
         var moduleIR = irGen.Generate(boundTree);
 
         var pipeline = new TypeSharp.IR.Optimizations.IRPipeline();

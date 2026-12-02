@@ -408,7 +408,7 @@ public class InterpreterTests
         Assert.Equal(expected, actual);
     }
 
-    private static TsValue? Run(string code, string entryPoint = "main", TsValue[]? args = null, TypeSharp.VM.Interpreter.VMRuntimeOptions? options = null)
+    private static TsValue? Run(string code, string entryPoint = "main", TsValue[]? args = null, TypeSharp.VM.Interpreter.VMRuntimeOptions? options = null, bool receiverGuards = false)
     {
         var lexer = new TypeSharp.Syntax.Lexer(code);
         var tokens = lexer.Tokenize();
@@ -419,7 +419,7 @@ public class InterpreterTests
         var binder = new TypeSharp.Semantics.Binder.Binder();
         var boundTree = binder.Bind(syntaxTree);
 
-        var irGen = new IRGenerator();
+        var irGen = new IRGenerator { EmitNullishReceiverGuards = receiverGuards };
         var moduleIR = irGen.Generate(boundTree);
 
         var bytecodeModule = BytecodeCompiler.Compile(moduleIR);
@@ -7363,6 +7363,22 @@ public class InterpreterTests
             Assert.Equal("TypeError", ex.ScriptClassName);
             Assert.Contains(message, ex.Message, StringComparison.Ordinal);
         }
+    }
+
+    // RT-55 stage 3b: typed instance calls and getters need the CheckReceiver guard (an IR option of the generator).
+    [Fact]
+    public void TypedCallOnNullReceiver_WithGuards_ThrowsTypeError_AndLenientOptionRunsWithNullThis()
+    {
+        const string source = "class C { m(): int32 { return 7; } get p(): int32 { return 1; } } function main(): int32 { let c: C | null = null; return c!.m(); }";
+        var ex = Assert.Throws<TypeSharpScriptException>(() => Run(source, receiverGuards: true));
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot read properties of null (reading 'm')", ex.Message, StringComparison.Ordinal);
+        // The same image run with the option off: the guard is a no-op.
+        Assert.Equal(7, Assert.IsType<TsInt32Value>(Run(source, options: LenientReads, receiverGuards: true)).Value);
+        // Without the guard (generator default) the legacy behaviour is untouched.
+        Assert.Equal(7, Assert.IsType<TsInt32Value>(Run(source)).Value);
+        var getter = Assert.Throws<TypeSharpScriptException>(() => Run(source.Replace("c!.m()", "c!.p"), receiverGuards: true));
+        Assert.Contains("(reading 'p')", getter.Message, StringComparison.Ordinal);
     }
 
     [Fact]

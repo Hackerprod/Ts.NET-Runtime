@@ -133,7 +133,10 @@ public sealed class TypeSharpRuntimeBuilder
             var sourceRoot = DetermineSourceRoot(filesToLoad, _sourceDirectories);
             if (_sourceDirectories.Count == 1 && Directory.Exists(sourceRoot))
                 configuredSourceRoot = sourceRoot;
-            var compilation = new TypeScriptCompilation(sourceRoot, _hostRegistry.CreateGlobalSymbols());
+            var compilation = new TypeScriptCompilation(sourceRoot, _hostRegistry.CreateGlobalSymbols())
+            {
+                EmitNullishReceiverGuards = interpreter.ThrowOnNullishMemberRead,
+            };
             // On Linux, let compilation deduplicate normalized paths ordinally.
             var initialFiles = OperatingSystem.IsLinux()
                 ? filesToLoad
@@ -1192,7 +1195,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
         var sourceRoot = _configuredSourceRoot
             ?? TypeSharpRuntimeBuilder.DetermineSourceRoot(files, Array.Empty<string>());
-        var compilation = new TypeScriptCompilation(sourceRoot, _hostRegistry.CreateGlobalSymbols());
+        var compilation = new TypeScriptCompilation(sourceRoot, _hostRegistry.CreateGlobalSymbols())
+        {
+            EmitNullishReceiverGuards = _interpreter.ThrowOnNullishMemberRead,
+        };
         foreach (var file in files)
             compilation.AddSourceFile(file);
 

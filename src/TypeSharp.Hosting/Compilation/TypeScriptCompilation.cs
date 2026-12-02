@@ -57,6 +57,12 @@ public sealed class TypeScriptCompilation
     private readonly List<string> _moduleOrder = new();
 
     public DiagnosticBag Diagnostics => _diagnostics;
+
+    /// <summary>
+    /// RT-55 stage 3b: emit receiver guards for typed calls and getters. The runtime builder sets this from
+    /// <c>ThrowOnNullishMemberRead</c>; false produces the pre-stage-3 bytecode and image version.
+    /// </summary>
+    public bool EmitNullishReceiverGuards { get; set; } = true;
     public IReadOnlyDictionary<string, CompiledModule> CompiledModules => _compiledModules;
 
     /// <summary>
@@ -555,7 +561,7 @@ public sealed class TypeScriptCompilation
                 continue;
             try
             {
-                var irGen = new IRGenerator { ForceClassLineage = lineage };
+                var irGen = new IRGenerator { ForceClassLineage = lineage, EmitNullishReceiverGuards = EmitNullishReceiverGuards };
                 var moduleIR = irGen.Generate(boundTree);
 
                 var pipeline = new TypeSharp.IR.Optimizations.IRPipeline();
