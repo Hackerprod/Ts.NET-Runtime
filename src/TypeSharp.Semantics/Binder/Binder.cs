@@ -3302,6 +3302,8 @@ public sealed partial class Binder
             ForOfStatementSyntax forOf => BindForOf(forOf),
             ForInStatementSyntax forIn => BindForIn(forIn),
             LabelledStatementSyntax labelled => BindLabelled(labelled),
+            // RT-57: a local overload signature is only a hoisted signature (DeclareFunctionSignature); it has no body to emit.
+            FunctionDeclarationSyntax { IsOverloadSignature: true } => new BoundBlockStatement(new List<BoundNode>()),
             FunctionDeclarationSyntax nestedFunc => BindFunction(nestedFunc),
             ClassDeclarationSyntax cls => BindClass(cls),
             VariableDeclarationListSyntax varList => new BoundBlockStatement(

@@ -151,8 +151,8 @@ public sealed class ParameterUndefinedDefaultTests
             """));
     }
 
-    // Overload resolution shares IsArgumentAssignableToParameter: compile-level only (overload
-    // dispatch at runtime returns null on the base build too; see docs/lexer-patterns-records.md).
+    // Overload resolution shares IsArgumentAssignableToParameter: compile-level check here. The runtime
+    // result (module level and local, RT-57) is pinned in OverloadTests.
     [Fact]
     public void OverloadWithDefaultedParameterResolvesForUndefined() =>
         Assert.Empty(Rt08Harness.Errors("""
