@@ -7556,7 +7556,8 @@ public sealed partial class Binder
                 }
 
                 // RT-60: a mutable property widens a fresh literal (`{ n: 0 }.n` is `number`); `as const` keeps it.
-                var fieldType = constContext ? value.Type : WidenFreshPropertyType(value);
+                // A type assertion states the type, so `{ k: v as "a" | "b" }` keeps it.
+                var fieldType = constContext || prop.Value is AsExpressionSyntax ? value.Type : WidenFreshPropertyType(value);
                 properties.Add(new BoundObjectPropertyNode(prop.Key, value, fieldType));
                 structuralType.Fields[prop.Key] = new TsField(prop.Key, fieldType)
                 {
@@ -7959,10 +7960,9 @@ public sealed partial class Binder
     {
         if (asExpr.TargetType is NamedTypeSyntax { Name: "const" })
         {
-            // RT-60: `as const` is the one place object-literal properties keep their literal types.
-            return asExpr.Expression is ObjectLiteralExpressionSyntax constObject
-                ? BindObjectLiteral(constObject, expectedType: null, constContext: true)
-                : BindExpression(asExpr.Expression);
+            // RT-60: `as const` is the one place object-literal properties keep their literal types, also
+            // for objects inside an array literal (`[{ k: "a" }] as const`).
+            return BindExpressionForConstInference(asExpr.Expression);
         }
         var operand = BindExpression(asExpr.Expression);
         var targetType = ResolveType(asExpr.TargetType);
