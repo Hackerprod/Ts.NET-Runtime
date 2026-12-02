@@ -196,6 +196,33 @@ public sealed class UnionLiteralContextTests
     }
 
     [Fact]
+    public async Task TupleUnionsPickTheMemberByArityAndPositions()
+    {
+        Assert.Equal("2,3,2,3,2,2,1", await Run("""
+            type P = [number, string] | [number, string, boolean];
+            function f(p: P): number { return p.length; }
+            function g(p: [number, string] | number[]): number { return p.length; }
+            function r(): [number, string] | [number] { return [1, "a"]; }
+            export function main(): string {
+                const t: [number, string] | [number] = [1, "a"];
+                const u: [number, string] | [number] = [7];
+                return J([f([1, "a"]), f([1, "a", true]), g([1, "a"]), g([1, 2, 3]), t.length, r().length, u.length]);
+            }
+            """));
+    }
+
+    [Fact]
+    public void WrongTupleLiteralsStillError()
+    {
+        const string P = "type P = [number, string] | [number, string, boolean]; function f(p: P) {} ";
+        Assert.NotEmpty(Rt08Harness.Errors(P + "f([1]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(P + "f(['a', 1]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(P + "f([1, 'a', 2]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(P + "f([1, 'a', true, 4]);"));
+        Assert.NotEmpty(Rt08Harness.Errors("const t: [number, string] | [number] = ['a'];"));
+    }
+
+    [Fact]
     public void WrongLiteralsStillError()
     {
         Assert.NotEmpty(Rt08Harness.Errors("function f(a: number[] | null) {} f(['a']);"));

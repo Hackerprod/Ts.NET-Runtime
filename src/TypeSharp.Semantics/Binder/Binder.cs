@@ -7678,13 +7678,20 @@ public sealed partial class Binder
             ? declared
             : target.Type;
 
-    // `number[] | string[]` expected for `[1, 2]`: pick the array member whose element type accepts
-    // every (syntactically classifiable) element; otherwise leave the union alone.
+    // `number[] | string[]` expected for `[1, 2]`: pick the member (in union order) whose shape
+    // accepts every syntactically classifiable element: an array member by element type, a tuple
+    // member by equal arity and per-position fit (a spread disables the tuple pick). Otherwise
+    // leave the union alone.
     private static TsType PickUnionArrayMember(ArrayLiteralExpressionSyntax array, TsUnionType union)
     {
-        foreach (var member in union.Types.OfType<TsArrayType>())
+        foreach (var member in union.Types)
         {
-            if (array.Elements.All(e => e is SpreadExpressionSyntax || ElementFitsSyntactically(e, member.ElementType)))
+            if (member is TsArrayType arrayMember &&
+                array.Elements.All(e => e is SpreadExpressionSyntax || ElementFitsSyntactically(e, arrayMember.ElementType)))
+                return member;
+            if (member is TsTupleType tuple &&
+                array.Elements.Count == tuple.ElementTypes.Count &&
+                array.Elements.Select((e, i) => e is not SpreadExpressionSyntax && ElementFitsSyntactically(e, tuple.ElementTypes[i])).All(fits => fits))
                 return member;
         }
         return union;
