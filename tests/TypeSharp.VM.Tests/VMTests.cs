@@ -7259,11 +7259,12 @@ public class InterpreterTests
     }
 
     [Fact]
-    public void NullCall_Control()
+    public void NullCall_ThrowsCatchableTypeError()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o.f(); return 1; }"));
-        Assert.Contains("Function 'f' not found for receiver null", ex.Message, StringComparison.Ordinal);
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot read properties of null (reading 'f')", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]

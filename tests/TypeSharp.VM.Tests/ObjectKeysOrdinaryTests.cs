@@ -142,7 +142,8 @@ public sealed class ObjectKeysOrdinaryTests
         Assert.Equal("13", vm.Execute(module, "local")?.ToString());
         Assert.Equal("local", Assert.IsType<TsStringValue>(vm.Execute(module, "branch")).Value);
         Assert.Equal("""{"beta":1}""", Assert.IsType<TsStringValue>(vm.Execute(module, "json")).Value);
-        Assert.Contains("not callable", Assert.Throws<InvalidOperationException>(() => vm.Execute(module, "jsonComputed")).Message);
+        // RT-55 stage 2: calling a non-function value is a script TypeError, no longer a host InvalidOperationException.
+        Assert.Contains("is not a function", Assert.Throws<TypeSharpScriptException>(() => vm.Execute(module, "jsonComputed")).Message);
         var result = Assert.IsType<TsArrayValue>(vm.Execute(module, "fences")).Value;
         Assert.Equal("1", result.Get(0).ToString()); // only the Uint8Array is still unsupported
         Assert.Equal("beta", Assert.IsType<TsStringValue>(result.Get(1)).Value);

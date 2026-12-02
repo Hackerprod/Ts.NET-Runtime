@@ -1576,6 +1576,7 @@ public sealed partial class Interpreter
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var fieldName = strings[fieldIdx];
                     var obj = frame.Pop();
+                    if (obj is TsNull or TsVoid) throw NullishDeleteError();
                     if (op == Opcodes.DeleteOwnField &&
                         obj is TsObjectValue literal && CanUseOrdinaryIndexReceiver(literal, module, ctx))
                     {
@@ -1614,6 +1615,7 @@ public sealed partial class Interpreter
                 {
                     var indexVal = frame.Pop();
                     var obj = frame.Pop();
+                    if (obj is TsNull or TsVoid) throw NullishDeleteError();
                     if (op == Opcodes.DeleteOwnIndex &&
                         obj is TsObjectValue literal && CanUseOrdinaryIndexReceiver(literal, module, ctx))
                     {
@@ -2087,6 +2089,7 @@ public sealed partial class Interpreter
                         (calleeValue is not TsFunctionValue tagged || tagged.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal)))
                         throw Builtins.ArrayScriptError("TypeError", "Template tag is not callable");
 
+                    if (calleeValue is not TsFunctionValue) throw NotAFunctionError(calleeValue);
                     frame.Push(InvokeCallableCore(calleeValue, dynArgs, module, ctx, frame, null, false, ordinaryDynamic: true));
                     break;
                 }
@@ -2095,6 +2098,7 @@ public sealed partial class Interpreter
                 {
                     var argumentArray = frame.Pop();
                     var calleeValue = frame.Pop();
+                    if (calleeValue is not TsFunctionValue) throw NotAFunctionError(calleeValue);
                     frame.Push(InvokeCallable(calleeValue, ToArgumentArray(argumentArray), module, ctx, frame));
                     break;
                 }
@@ -2191,6 +2195,9 @@ public sealed partial class Interpreter
                     var callArgs = new TsValue[argCount];
                     for (int i = argCount - 1; i >= 0; i--)
                         callArgs[i] = frame.Pop();
+                    // RT-55 stage 2: a member call on a null/undefined receiver is a script TypeError.
+                    if (callArgs.Length > 0 && callArgs[0] is TsNull or TsVoid)
+                        throw NullishCallError(callArgs[0], calleeName);
                     // A bare native Array call must not read or write the managed inline cache.
                     if (callArgs.Length > 0 && callArgs[0] is TsArrayValue &&
                         ResolveArrayRelative(operand, direct: false) is { } arrayRelative)
@@ -2321,8 +2328,7 @@ public sealed partial class Interpreter
                     }
                     else
                     {
-                        throw new InvalidOperationException(
-                            $"Function '{calleeName}' not found for receiver {DescribeReceiver(callArgs)} argCount={callArgs.Length}");
+                        throw Builtins.ArrayScriptError("TypeError", $"{calleeName} is not a function");
                     }
                     break;
                 }
@@ -3830,6 +3836,19 @@ public sealed partial class Interpreter
     private static TsThrownException NullishStoreError(TsValue receiver, string key) =>
         Builtins.ArrayScriptError("TypeError",
             $"Cannot set properties of {(receiver is TsNull ? "null" : "undefined")} (setting '{key}')");
+
+    private static TsThrownException NullishDeleteError() =>
+        Builtins.ArrayScriptError("TypeError", "Cannot convert undefined or null to object");
+
+    // RT-55 stage 2: `o.m()` on a nullish receiver, and a call of a non-function value.
+    // The runtime has no source text, so the callee is named by its selector or its value.
+    private static TsThrownException NullishCallError(TsValue receiver, string key) =>
+        Builtins.ArrayScriptError("TypeError",
+            $"Cannot read properties of {(receiver is TsNull ? "null" : "undefined")} (reading '{key}')");
+
+    private static TsThrownException NotAFunctionError(TsValue callee) =>
+        Builtins.ArrayScriptError("TypeError",
+            $"{(callee is TsNull ? "null" : callee is TsVoid ? "undefined" : callee.ToString())} is not a function");
 
     private static TsThrownException NullishReadError(TsValue index) =>
         Builtins.ArrayScriptError("TypeError",
