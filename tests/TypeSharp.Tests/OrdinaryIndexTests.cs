@@ -113,7 +113,7 @@ public sealed class OrdinaryIndexTests
         var receiver = Object(vm.Execute(source, "makeReceiver", context: context));
         var args = new TsValue[] { receiver, key, TsValue.FromInt32(7) };
         key.Value.SetField("fail", TsValue.FromBool(true));
-        Assert.Contains("hook", Assert.Throws<InvalidOperationException>(() => vm.Execute(source, "store", args, context)).Message);
+        Assert.Contains("hook", Assert.Throws<TypeSharpScriptException>(() => vm.Execute(source, "store", args, context)).Message);
         Field(receiver, "slot", "3");
         Field(key, "count", "1");
         Assert.Equal(0, context.PendingNativeStringBytes);

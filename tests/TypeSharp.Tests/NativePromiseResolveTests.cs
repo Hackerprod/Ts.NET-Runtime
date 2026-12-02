@@ -199,11 +199,11 @@ public sealed class NativePromiseResolveTests
         using var files = new Sources(source.Replace("__LANE__", LaneError, StringComparison.Ordinal));
         await using var runtime = await files.Builder().BuildAsync();
         Assert.True(await runtime.InvokeAsync<bool>("app", "main"));
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.InvokeAsync<bool>("app", "outside"));
+        var error = await Assert.ThrowsAsync<TypeSharpScriptException>(() => runtime.InvokeAsync<bool>("app", "outside"));
         Assert.Equal(LaneError, error.Message);
         using var nominal = new Sources("class Object {} export async function main() { return await Promise.resolve(new Object()); }");
         await using var nominalRuntime = await nominal.Builder().BuildAsync();
-        Assert.Equal(LaneError, (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        Assert.Equal(LaneError, (await Assert.ThrowsAsync<TypeSharpScriptException>(() =>
             nominalRuntime.InvokeAsync<object>("app", "main"))).Message);
     }
 

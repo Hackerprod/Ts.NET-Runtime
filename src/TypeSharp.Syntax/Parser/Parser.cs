@@ -214,6 +214,7 @@ public sealed class Parser
         if (Check(TokenKind.OpenBrace))
         {
             body = ParseBlock();
+            body = ApplyParameterPatterns(parameters, body);
         }
         else if (Check(TokenKind.Semicolon))
         {
@@ -566,6 +567,7 @@ public sealed class Parser
         bool plainHeader = Peek() is { Kind: TokenKind.Identifier, Text: "constructor" } && mods.Count == 0;
         var name = ExpectIdentifier();
         var parameters = ParseParameterList();
+        RejectParameterPatterns(parameters);
         var body = ParseBlock();
         var ctor = new ConstructorDeclarationSyntax(parameters, body, body.Range)
         {
@@ -596,6 +598,7 @@ public sealed class Parser
         if (Check(TokenKind.OpenParen))
         {
             var parameters = ParseParameterList();
+            RejectParameterPatterns(parameters);
             if (isGetter && parameters.Count != 0)
                 Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error, "A getter cannot have parameters", accessorToken.Location));
             if (!isGetter && parameters.Count != 1)
@@ -652,6 +655,7 @@ public sealed class Parser
             var parameters = ParseParameterList();
             var returnType = Check(TokenKind.Colon) ? (TypeSyntax?)ParseTypeAnnotation() : null;
             SyntaxNode? body = Check(TokenKind.OpenBrace) ? ParseBlock() : null;
+            if (body != null) body = ApplyParameterPatterns(parameters, body);
             if (body == null && Check(TokenKind.Semicolon)) Advance();
 
             bool isAsync = mods.Any(m => m.Token.Kind == TokenKind.AsyncKeyword);
@@ -737,8 +741,23 @@ public sealed class Parser
             }
             bool hasIdentifierName = Check(TokenKind.Identifier);
             bool plainName = IsPlainIdentifier(Peek());
-            var name = ExpectMemberName();
-            var nameLocation = Peek(-1).Location;
+            ExpressionSyntax? bindingPattern = null;
+            string name;
+            SourceLocation nameLocation;
+            if (!isPropertyParameter && (Check(TokenKind.OpenBracket) || Check(TokenKind.OpenBrace)))
+            {
+                // `([k, v]: T)` / `({ a, b }: T)`: a synthetic parameter plus a
+                // destructuring declaration prepended to the body.
+                bindingPattern = ParseBindingPatternSyntax();
+                name = SyntheticPatternName("$pat", bindingPattern);
+                nameLocation = bindingPattern.Range.Start;
+                plainName = false;
+            }
+            else
+            {
+                name = ExpectMemberName();
+                nameLocation = Peek(-1).Location;
+            }
             bool optional = false;
             if (Check(TokenKind.Question) && Peek(1).Kind == TokenKind.Colon)
             {
@@ -773,12 +792,15 @@ public sealed class Parser
                 defaultVal = ParseExpression();
             }
             var paramRange = new SourceRange(Peek(-1).Location, Peek().Location);
-            parameters.Add(new ParameterSyntax(name, type, defaultVal, paramRange, typeWasInferred, isRest)
+            var parameter = new ParameterSyntax(name, type, defaultVal, paramRange, typeWasInferred, isRest)
             {
                 IsPropertyParameter = isPropertyParameter,
                 HasPlainPrimitiveParameter = plainName && plainType && !isPropertyParameter &&
                     !isRest && !optional && defaultVal == null
-            });
+            };
+            parameters.Add(parameter);
+            if (bindingPattern != null)
+                _parameterPatterns[parameter] = bindingPattern;
             if (isRest && !Check(TokenKind.CloseParen))
                 Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
                     "A rest parameter must be the last parameter", Peek().Location));
@@ -789,6 +811,92 @@ public sealed class Parser
 
         Expect(TokenKind.CloseParen);
         return parameters;
+    }
+
+    private readonly Dictionary<ParameterSyntax, ExpressionSyntax> _parameterPatterns =
+        new(ReferenceEqualityComparer.Instance);
+
+    // Array or object binding pattern in a parameter or for-of header. The
+    // pattern is kept as the same literal syntax that a destructuring
+    // declaration uses, so the binder needs no new construct.
+    private ExpressionSyntax ParseBindingPatternSyntax()
+    {
+        int patternDiagnostics = Diagnostics.Count;
+        var pattern = Check(TokenKind.OpenBracket) ? (ExpressionSyntax)ParseArrayLiteral() : ParseObjectLiteral();
+        DiscardBindingSeparatorDiagnostics(patternDiagnostics, pattern);
+        ValidateBindingPattern(pattern);
+        return pattern;
+    }
+
+    private static string SyntheticPatternName(string prefix, ExpressionSyntax pattern)
+    {
+        var at = pattern.Range.Start;
+        return $"{prefix}{at.Line}_{at.Column}_{at.Offset}";
+    }
+
+    // Prepends `let <pattern> = <synthetic parameter>` for every pattern
+    // parameter. The declarations live in the function body scope, like the
+    // parameters themselves.
+    private SyntaxNode ApplyParameterPatterns(List<ParameterSyntax> parameters, SyntaxNode body)
+    {
+        List<SyntaxNode>? declarations = null;
+        foreach (var parameter in parameters)
+        {
+            if (!_parameterPatterns.TryGetValue(parameter, out var pattern)) continue;
+            declarations ??= new List<SyntaxNode>();
+            declarations.Add(new DestructuringVariableDeclarationSyntax(pattern is ArrayLiteralExpressionSyntax,
+                new List<BindingElementSyntax>(),
+                new IdentifierExpressionSyntax(parameter.Name, new SourceRange(pattern.Range.Start, pattern.Range.Start)),
+                isConst: false, pattern.Range, pattern)
+            { IsLet = true });
+        }
+        if (declarations == null) return body;
+        if (body is BlockStatementSyntax block)
+        {
+            declarations.AddRange(block.Statements);
+            return new BlockStatementSyntax(declarations, block.Range);
+        }
+        declarations.Add(body);
+        return new BlockStatementSyntax(declarations, body.Range);
+    }
+
+    private void RejectParameterPatterns(List<ParameterSyntax> parameters)
+    {
+        foreach (var parameter in parameters)
+            if (_parameterPatterns.TryGetValue(parameter, out var pattern))
+                Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                    "Destructuring parameters are not supported in constructors and accessors", pattern.Range.Start));
+    }
+
+    // True when the parenthesis at `openPosition` closes before `=>` or a `:`
+    // return type. Keeps the tentative pattern parse away from `({ ... })`
+    // expressions, which would otherwise be parsed twice per nesting level.
+    private bool ParenListEndsInArrowOrReturnType(int openPosition)
+    {
+        int depth = 0;
+        for (int i = openPosition; i < _tokens.Count; i++)
+        {
+            var kind = _tokens[i].Kind;
+            if (kind == TokenKind.OpenParen) depth++;
+            else if (kind == TokenKind.CloseParen && --depth == 0)
+                return i + 1 < _tokens.Count &&
+                    _tokens[i + 1].Kind is TokenKind.FatArrow or TokenKind.Colon;
+        }
+        return false;
+    }
+
+    // `[` or `{` at `openPosition`: true when its matching close is followed by `of`.
+    private bool PatternFollowedByOf(int openPosition)
+    {
+        int depth = 0;
+        for (int i = openPosition; i < _tokens.Count; i++)
+        {
+            var kind = _tokens[i].Kind;
+            if (kind is TokenKind.OpenBracket or TokenKind.OpenBrace) depth++;
+            else if (kind is TokenKind.CloseBracket or TokenKind.CloseBrace && --depth == 0)
+                return i + 1 < _tokens.Count && _tokens[i + 1].Kind == TokenKind.OfKeyword;
+        }
+        return false;
     }
 
     private List<GenericParameterSyntax> ParseGenericParameters()
@@ -1403,6 +1511,31 @@ public sealed class Parser
     {
         var forKw = Advance();
         Expect(TokenKind.OpenParen);
+
+        // for (const [k, v] of pairs) / for (let { id } of rows): the variable
+        // becomes a synthetic one and the pattern a destructuring declaration
+        // at the top of each iteration's body.
+        if ((Check(TokenKind.LetKeyword) || Check(TokenKind.ConstKeyword)) &&
+            (Peek(1).Kind is TokenKind.OpenBracket or TokenKind.OpenBrace) &&
+            PatternFollowedByOf(_position + 1))
+        {
+            bool patternConst = Check(TokenKind.ConstKeyword);
+            var declarationKeyword = Advance();
+            var pattern = ParseBindingPatternSyntax();
+            Advance(); // of
+            var patternIterable = ParseExpression();
+            Expect(TokenKind.CloseParen);
+            var patternBody = ToStatement(ParseStatement());
+            string synthetic = SyntheticPatternName("$of_", pattern);
+            var declaration = new DestructuringVariableDeclarationSyntax(pattern is ArrayLiteralExpressionSyntax,
+                new List<BindingElementSyntax>(),
+                new IdentifierExpressionSyntax(synthetic, new SourceRange(pattern.Range.Start, pattern.Range.Start)),
+                patternConst, pattern.Range, pattern)
+            { IsLet = !patternConst };
+            var wrapped = new BlockStatementSyntax(new List<SyntaxNode> { declaration, patternBody }, patternBody.Range);
+            return new ForOfStatementSyntax(synthetic, true, patternIterable, wrapped,
+                new SourceRange(forKw.Location, Peek(-1).Location));
+        }
 
         // for (const x of iterable) { ... } / for (const key in value) { ... }
         if ((Check(TokenKind.LetKeyword) || Check(TokenKind.ConstKeyword)) &&
@@ -2235,7 +2368,7 @@ public sealed class Parser
                 ? Advance().Text : null;
             var parameters = ParseParameterList();
             TypeSyntax? returnType = Check(TokenKind.Colon) ? ParseTypeAnnotation() : null;
-            var body = ParseBlock();
+            var body = ApplyParameterPatterns(parameters, ParseBlock());
             return new LambdaExpressionSyntax(parameters, returnType, body, false,
                 new SourceRange(functionKeyword.Location, body.Range.End), isGenerator)
                 { IsOrdinaryFunction = true, OrdinarySelfName = selfName };
@@ -2462,12 +2595,28 @@ public sealed class Parser
 
         while (!Check(TokenKind.CloseParen) && !IsAtEnd())
         {
-            if (!IsMemberNameToken(Peek().Kind))
+            ExpressionSyntax? bindingPattern = null;
+            Token nameToken;
+            string parameterName;
+            if ((Check(TokenKind.OpenBracket) || Check(TokenKind.OpenBrace)) && ParenListEndsInArrowOrReturnType(savedPosition))
             {
-                wellFormed = false;
-                break;
+                // `([k, v]) => ...`: synthetic parameter plus a destructuring
+                // declaration at the top of the body.
+                var patternStart = Peek();
+                bindingPattern = ParseBindingPatternSyntax();
+                nameToken = patternStart;
+                parameterName = SyntheticPatternName("$pat", bindingPattern);
             }
-            var nameToken = Advance();
+            else
+            {
+                if (!IsMemberNameToken(Peek().Kind))
+                {
+                    wellFormed = false;
+                    break;
+                }
+                nameToken = Advance();
+                parameterName = nameToken.Text;
+            }
             // Only an explicitly annotated optional parameter belongs to this tentative path.
             bool isOptional = Check(TokenKind.Question) && Peek(1).Kind == TokenKind.Colon;
             if (isOptional)
@@ -2486,9 +2635,12 @@ public sealed class Parser
                 Advance();
                 defaultVal = ParseExpression();
             }
-            parameters.Add(new ParameterSyntax(nameToken.Text, paramType, defaultVal,
+            var arrowParameter = new ParameterSyntax(parameterName, paramType, defaultVal,
                 new SourceRange(nameToken.Location, Peek(-1).Location),
-                typeWasInferred));
+                typeWasInferred);
+            parameters.Add(arrowParameter);
+            if (bindingPattern != null)
+                _parameterPatterns[arrowParameter] = bindingPattern;
             if (Check(TokenKind.Comma))
             {
                 Advance();
@@ -2507,7 +2659,7 @@ public sealed class Parser
             if (Check(TokenKind.FatArrow))
             {
                 Advance();
-                var body = ParseArrowBody();
+                var body = ApplyParameterPatterns(parameters, ParseArrowBody());
                 return new LambdaExpressionSyntax(parameters, returnType, body, isAsync,
                     new SourceRange(open.Location, body.Range.End));
             }
@@ -2816,7 +2968,7 @@ public sealed class Parser
         var genericParams = ParseGenericParameters();
         var parameters = ParseParameterList();
         TypeSyntax? returnType = Check(TokenKind.Colon) ? ParseTypeAnnotation() : null;
-        var body = ParseBlock();
+        var body = ApplyParameterPatterns(parameters, ParseBlock());
         var range = new SourceRange(start, body.Range.End);
 
         if (isAccessor)

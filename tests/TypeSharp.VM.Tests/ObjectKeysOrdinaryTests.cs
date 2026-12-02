@@ -103,12 +103,12 @@ public sealed class ObjectKeysOrdinaryTests
                 emptySpread["gamma"] = 3;
                 const { beta, ...rest } = source;
                 let failed = 0;
-                try { Object.keys(spread); } catch (e) { const x: any = e; if (x.name === "TypeError") failed++; }
-                try { Object.keys(emptySpread); } catch (e) { const x: any = e; if (x.name === "TypeError") failed++; }
-                try { Object.keys(rest); } catch (e) { const x: any = e; if (x.name === "TypeError") failed++; }
+                // Spread and rest results and class instances now enumerate in Fields order.
+                const viaSpread = Object.keys(spread).join(","), viaEmpty = Object.keys(emptySpread).join(",");
+                const viaRest = Object.keys(rest).join(",");
                 try { Object.keys(new Uint8Array(2)); } catch (e) { const x: any = e; if (x.name === "TypeError") failed++; }
-                try { Object.keys(new Item()); } catch (e) { const x: any = e; if (x.name === "TypeError") failed++; }
-                return [failed, Object.keys(source)[0]];
+                const viaClass = Object.keys(new Item()).join(",");
+                return [failed, Object.keys(source)[0], viaSpread, viaEmpty, viaRest, viaClass];
             }
             function invokeOwn(route: string): any {
                 const input = { beta: 1 };
@@ -144,8 +144,12 @@ public sealed class ObjectKeysOrdinaryTests
         Assert.Equal("""{"beta":1}""", Assert.IsType<TsStringValue>(vm.Execute(module, "json")).Value);
         Assert.Contains("not callable", Assert.Throws<InvalidOperationException>(() => vm.Execute(module, "jsonComputed")).Message);
         var result = Assert.IsType<TsArrayValue>(vm.Execute(module, "fences")).Value;
-        Assert.Equal("5", result.Get(0).ToString());
+        Assert.Equal("1", result.Get(0).ToString()); // only the Uint8Array is still unsupported
         Assert.Equal("beta", Assert.IsType<TsStringValue>(result.Get(1)).Value);
+        Assert.Equal("alpha,beta", result.Get(2).ToString());
+        Assert.Equal("alpha,gamma", result.Get(3).ToString());
+        Assert.Equal("", result.Get(4).ToString());
+        Assert.Equal("title", result.Get(5).ToString());
 
         ImageLifecycle(vm);
 
@@ -200,12 +204,17 @@ public sealed class ObjectKeysOrdinaryTests
         using var context = vm.CreateContext();
         TsValue Run(BytecodeModule image, string entry, params TsValue[] args) =>
             Assert.IsAssignableFrom<TsValue>(vm.Execute(image, entry, args, context));
+        // Untracked but never-deleted objects of an older image enumerate in Fields order;
+        // one that lost a key is no longer trustworthy and is refused.
         var old = Run(outside, "make");
-        Assert.Equal("TypeError", Run(inside, "inspect", old).ToString());
+        AssertKeys(Run(inside, "inspect", old), "beta", "alpha", "gamma");
+        var dirty = Run(outside, "make");
+        Run(outside, "move", dirty);
+        Assert.Equal("TypeError", Run(inside, "inspect", dirty).ToString());
         var fresh = Run(inside, "make");
         Run(outside, "move", fresh);
         AssertKeys(Run(inside, "inspect", fresh), "beta", "gamma", "alpha");
-        Assert.Equal("TypeError", Run(inside, "inspect", Run(outside, "make")).ToString());
+        AssertKeys(Run(inside, "inspect", Run(outside, "make")), "beta", "alpha", "gamma");
 
         long before = vm.Heap.LogicalBytes;
         var decoy = Run(outside, "decoy");
@@ -213,12 +222,12 @@ public sealed class ObjectKeysOrdinaryTests
         before = vm.Heap.LogicalBytes;
         Run(outside, "control");
         Assert.Equal(decoyDelta, vm.Heap.LogicalBytes - before);
-        Assert.Equal("TypeError", Run(inside, "inspect", decoy).ToString());
+        AssertKeys(Run(inside, "inspect", decoy), "label");
 
         AssertKeys(Run(inside, "runSame"), "delta");
-        Assert.Equal("TypeError", Run(inside, "resume", Run(outside, "detached")).ToString());
+        AssertKeys(Run(inside, "resume", Run(outside, "detached")), "delta");
         var resumed = Assert.IsType<TsPromiseValue>(Run(inside, "resumeAsync", Run(outside, "asyncDetached")));
-        Assert.Equal("TypeError", resumed.Await().ToString());
+        AssertKeys(resumed.Await(), "epsilon");
     }
 
     private static void AssertKeys(TsValue? value, params string[] expected)

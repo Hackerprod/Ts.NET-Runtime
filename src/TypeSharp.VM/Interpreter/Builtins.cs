@@ -215,6 +215,11 @@ public static class Builtins
                 : TsValue.FromString(JsonStringify(args[0])),
             [NativeJsonParse.Name] = NativeJsonParse.Standalone,
             [NativeObjectKeys.Name] = NativeObjectKeys.Standalone,
+            [NativeObjectKeys.ValuesName] = NativeObjectKeys.StandaloneFor("values"),
+            [NativeObjectKeys.EntriesName] = NativeObjectKeys.StandaloneFor("entries"),
+            [NativeObjectKeys.AssignName] = NativeObjectKeys.StandaloneFor("assign"),
+            [NativeObjectKeys.HasOwnName] = NativeObjectKeys.StandaloneFor("hasOwn"),
+            [NativeObjectKeys.FromEntriesName] = NativeObjectKeys.StandaloneFor("fromEntries"),
 
             // ── Array construction + statics ──
             ["Array::ctor"] = args =>

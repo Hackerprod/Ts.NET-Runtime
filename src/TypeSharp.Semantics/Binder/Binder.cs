@@ -5181,6 +5181,8 @@ public sealed partial class Binder
     {
         bool tagged = call is TaggedTemplateSyntax;
         int firstCallDiagnostic = _diagnostics.All.Count;
+        if (!tagged && TryBindHasOwnProperty(call) is { } hasOwnProperty)
+            return hasOwnProperty;
         var callee = call.Callee is not MemberAccessExpressionSyntax && IsDirectEnumReference(call.Callee)
             ? RejectEnumReference(call.Callee, NumberConstantUse.Call)
             : call.Callee is MemberAccessExpressionSyntax member
@@ -5266,6 +5268,11 @@ public sealed partial class Binder
             expectedParams = methodSym.Parameters.Count > 0 || tagged && methodSym.HasManagedBody
                 ? methodSym.Parameters.Select(ToCallParameter).ToList()
                 : null;
+            // fromEntries gets the pair-array shape as expected type so a literal of tuples binds.
+            if (methodSym is { DeclaringClassName: "<object-keys>", Name: "fromEntries" } &&
+                call.Arguments is [ArrayLiteralExpressionSyntax])
+                expectedParams = [new CallParameter("entries",
+                    new TsArrayType(new TsTupleType([TsType.String, TsType.Any])), false, false)];
         }
         else if (callee.Type is TsFunctionType fnType)
         {
@@ -5285,6 +5292,13 @@ public sealed partial class Binder
             // Ciclo 10 (W, W-5): llamar al valor de un campo/propiedad de tipo
             // `any` produce `any`, como llamar a una variable `any`. Sin esta
             // rama el retorno quedaba en `Void` y toda llamada diagnosticaba.
+            returnType = TsType.Any;
+            expectedParams = null;
+        }
+        else if (callee is BoundVariableExpression { Symbol: LocalSymbol or ParameterSymbol } && callee.Type is TsAnyType)
+        {
+            // Calling an `any` local or parameter (including a destructured element such as
+            // the handler of `[name, handler]`) yields `any`, like calling an `any` member.
             returnType = TsType.Any;
             expectedParams = null;
         }
@@ -5340,6 +5354,11 @@ public sealed partial class Binder
             if (reference != null) _taggedReferences.Add(reference);
         }
 
+        if (!tagged && callee is BoundMemberAccessExpression
+            { Member: MethodSymbol { DeclaringClassName: "<object-keys>" } objectStatic } &&
+            !boundArgs.Any(arg => arg is BoundSpreadExpression))
+            returnType = ObjectStaticResultType(objectStatic.Name, boundArgs, returnType, call.Range.Start);
+
         var boundReturnType = TsType.Substitute(returnType, genericArguments);
         if (WrapsChainResult(call) && boundReturnType is not TsNullableType)
             boundReturnType = new TsNullableType(boundReturnType);
@@ -5382,6 +5401,197 @@ public sealed partial class Binder
             errorOwner.BoundInitializerSite = boundCall;
         return boundCall;
     }
+
+    // Per-call typing of the Object statics, computed after argument binding.
+    private TsType ObjectStaticResultType(string name, IReadOnlyList<BoundNode> args, TsType fallback, SourceLocation at)
+    {
+        switch (name)
+        {
+            case "values" or "entries":
+            {
+                if (args.Count != 1)
+                {
+                    _diagnostics.Error($"Object.{name} expects exactly one argument", at);
+                    return fallback;
+                }
+                if (IsNullishLiteral(args[0]))
+                {
+                    _diagnostics.Error($"Object.{name} cannot be called with null or undefined", at);
+                    return fallback;
+                }
+                TsType element = ObjectValueElementType(args[0].Type);
+                return name == "values"
+                    ? new TsArrayType(element)
+                    : new TsArrayType(new TsTupleType([TsType.String, element]));
+            }
+            case "hasOwn":
+            {
+                if (args.Count != 2)
+                {
+                    _diagnostics.Error("Object.hasOwn expects an object and a property key", at);
+                    return fallback;
+                }
+                if (IsNullishLiteral(args[0]))
+                    _diagnostics.Error("Object.hasOwn cannot be called with null or undefined", at);
+                CheckPropertyKeyType("Object.hasOwn", args[1], at);
+                return TsType.Bool;
+            }
+            case "fromEntries":
+            {
+                if (args.Count != 1)
+                {
+                    _diagnostics.Error("Object.fromEntries expects exactly one argument", at);
+                    return fallback;
+                }
+                if (IsNullishLiteral(args[0]))
+                {
+                    _diagnostics.Error("Object.fromEntries cannot be called with null or undefined", at);
+                    return fallback;
+                }
+                TsType valueType = args[0].Type switch
+                {
+                    TsArrayType { ElementType: TsTupleType { ElementTypes.Count: 2 } pair } => pair.ElementTypes[1],
+                    TsMapType map => map.ValueType,
+                    _ => TsType.Any,
+                };
+                return valueType is TsPrimitiveType { Name: "number" }
+                    ? TsStringNumberRecordType.Instance
+                    : new TsRecordType(TsType.String, valueType);
+            }
+            case "assign":
+            {
+                if (args.Count == 0)
+                {
+                    _diagnostics.Error("Object.assign expects a target object", at);
+                    return fallback;
+                }
+                if (IsNullishLiteral(args[0]) || args[0].Type is TsPrimitiveType or TsLiteralType or TsArrayType or TsTupleType)
+                {
+                    _diagnostics.Error("Object.assign requires an object target (arrays and primitives are not supported)", at);
+                    return fallback;
+                }
+                return AssignResultType(args);
+            }
+            default:
+                return fallback;
+        }
+    }
+
+    private void CheckPropertyKeyType(string function, BoundNode key, SourceLocation at)
+    {
+        static bool Key(TsType t) => t switch
+        {
+            TsPrimitiveType { Name: "string" } => true,
+            TsPrimitiveType { IsNumericType: true } => true,
+            TsLiteralType literal => Key(literal.BaseType),
+            TsUnionType union => union.Types.All(Key),
+            TsAnyType or TsTypeParameter => true,
+            _ => false,
+        };
+        if (!Key(key.Type))
+            _diagnostics.Error($"{function} requires a string or number property key, got '{key.Type.Name}'", at);
+    }
+
+    // `T & U & ...` for object-like operands; the later operand wins on a clash, as at runtime.
+    // Anonymous object literal types are merged into one anonymous type; anything unknown is any.
+    private static TsType AssignResultType(IReadOnlyList<BoundNode> args)
+    {
+        var types = args.Select(arg => arg.Type).ToList();
+        if (types.Any(t => t is TsAnyType or TsTypeParameter or TsNullType or TsUndefinedType or TsNullableType))
+            return TsType.Any;
+        if (types.All(t => t is TsClassType { Name: "Object" }))
+        {
+            var merged = new TsClassType("Object");
+            foreach (TsClassType literal in types)
+            {
+                foreach (var field in literal.Fields) merged.Fields[field.Key] = field.Value;
+                foreach (var property in literal.Properties) merged.Properties[property.Key] = property.Value;
+            }
+            return merged;
+        }
+        if (types.All(t => t is TsClassType or TsInterfaceType) && !HasClashingMembers(types))
+            return types.Count == 1 ? types[0] : new TsIntersectionType(DistinctTypes(types));
+        return TsType.Any;
+    }
+
+    private static IEnumerable<string> OwnMemberNames(TsType type) => type switch
+    {
+        TsClassType c => c.Fields.Keys.Concat(c.Properties.Keys).Concat(c.Methods.Keys),
+        TsInterfaceType i => i.Properties.Keys.Concat(i.Methods.Keys),
+        _ => [],
+    };
+
+    private static bool HasClashingMembers(IReadOnlyList<TsType> types)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var type in types)
+            foreach (var name in OwnMemberNames(type).Distinct())
+                if (!seen.Add(name)) return true;
+        return false;
+    }
+
+    // A plain path, possibly wrapped in casts or non-null assertions (parentheses leave no node).
+    private static bool IsSimpleReceiverPath(ExpressionSyntax expression) => expression switch
+    {
+        IdentifierExpressionSyntax or MemberAccessExpressionSyntax or IndexExpressionSyntax or ThisExpressionSyntax => true,
+        AsExpressionSyntax cast => IsSimpleReceiverPath(cast.Expression),
+        NonNullAssertionSyntax nonNull => IsSimpleReceiverPath(nonNull.Expression),
+        _ => false,
+    };
+
+    // `receiver.hasOwnProperty(key)` becomes `Object.hasOwn(receiver, key)` unless the static type declares
+    // a member of that name. Only plain paths are bound here so a rejected receiver can be rebound normally.
+    private BoundNode? TryBindHasOwnProperty(CallExpressionSyntax call)
+    {
+        if (call.Callee is not MemberAccessExpressionSyntax { MemberName: "hasOwnProperty", IsNullConditional: false } member ||
+            call.IsNullConditional || call.TypeArguments.Count != 0 || call.Arguments.Count != 1 ||
+            call.Arguments[0] is SpreadExpressionSyntax ||
+            !IsSimpleReceiverPath(member.Object))
+            return null;
+
+        int diagnostics = _diagnostics.All.Count;
+        var receiver = BindExpression(member.Object);
+        if (_diagnostics.All.Count != diagnostics || !CanLowerHasOwnProperty(receiver.Type))
+            return null;
+        var key = BindExpression(call.Arguments[0]);
+        CheckPropertyKeyType("hasOwnProperty", key, call.Range.Start);
+        var method = BuiltinMethod("hasOwn", TsType.Bool, "<object-keys>", member.Range);
+        method.IsStatic = true;
+        var callee = new BoundMemberAccessExpression(new BoundVariableExpression(_builtinObjectNamespace), method, false,
+            FunctionTypeOf(method.Parameters, method.Type, method.HasDynamicSignature));
+        return new BoundCallExpression(callee, [receiver, key], TsType.Bool);
+    }
+
+    private static bool CanLowerHasOwnProperty(TsType type) => type switch
+    {
+        TsAnyType or TsRecordType or TsStringNumberRecordType => true,
+        TsClassType c => !DeclaresMember(c, "hasOwnProperty"),
+        TsInterfaceType i => !i.TryFindProperty("hasOwnProperty", out _) && !i.TryFindMethod("hasOwnProperty", out _),
+        _ => false,
+    };
+
+    private static bool DeclaresMember(TsClassType type, string name)
+    {
+        for (var current = type; current != null; current = current.BaseType)
+            if (current.Fields.ContainsKey(name) || current.Properties.ContainsKey(name) || current.Methods.ContainsKey(name))
+                return true;
+        return false;
+    }
+
+    private static bool IsNullishLiteral(BoundNode node) =>
+        node is BoundLiteralExpression { Type: TsNullType or TsUndefinedType };
+
+    // `V` for Record<string, V>, `T` for T[], `string` for a string; any otherwise.
+    private static TsType ObjectValueElementType(TsType source) => source switch
+    {
+        TsRecordType record => record.ValueType,
+        TsStringNumberRecordType => TsType.Number,
+        TsArrayType array => array.ElementType,
+        TsTupleType tuple => tuple.UnifiedElementType(),
+        TsPrimitiveType { Name: "string" } => TsType.String,
+        TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } } => TsType.String,
+        _ => TsType.Any,
+    };
 
     private static bool TrySelectOverload(
         IReadOnlyList<BoundNode> args,
@@ -5839,14 +6049,33 @@ public sealed partial class Binder
             return new BoundLiteralExpression(null, TsType.Any);
         }
         if (!member.IsNullConditional && constantUse != NumberConstantUse.Write &&
-            member.MemberName == "keys" && member.Object is IdentifierExpressionSyntax &&
+            member.MemberName == "freeze" && member.Object is IdentifierExpressionSyntax &&
+            obj is BoundVariableExpression frozenNamespace && IsProvenObjectNamespace(frozenNamespace.Symbol))
+        {
+            _diagnostics.Error("Object.freeze is not supported yet: the runtime cannot enforce immutability, " +
+                "and a freeze that did not would silently mislead", member.Range.Start);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
+        if (!member.IsNullConditional && constantUse != NumberConstantUse.Write &&
+            member.MemberName is "keys" or "values" or "entries" or "assign" or "hasOwn" or "fromEntries" && member.Object is IdentifierExpressionSyntax &&
             obj is BoundVariableExpression objectNamespace && IsProvenObjectNamespace(objectNamespace.Symbol))
         {
             // No parameters in the signature: this uses the existing receiverless ABI.
-            var keys = BuiltinMethod("keys", new TsArrayType(TsType.String), "<object-keys>", member.Range);
-            keys.IsStatic = true;
-            return new BoundMemberAccessExpression(obj, keys, false,
-                FunctionTypeOf(keys.Parameters, keys.Type, keys.HasDynamicSignature));
+            // The default result is the alias-safe one; a direct call refines it
+            // from its argument (see ObjectStaticResultType).
+            TsType defaultResult = member.MemberName switch
+            {
+                "keys" => new TsArrayType(TsType.String),
+                "values" => new TsArrayType(TsType.Any),
+                "assign" => TsType.Any,
+                "hasOwn" => TsType.Bool,
+                "fromEntries" => new TsRecordType(TsType.String, TsType.Any),
+                _ => new TsArrayType(new TsTupleType([TsType.String, TsType.Any])),
+            };
+            var statics = BuiltinMethod(member.MemberName, defaultResult, "<object-keys>", member.Range);
+            statics.IsStatic = true;
+            return new BoundMemberAccessExpression(obj, statics, false,
+                FunctionTypeOf(statics.Parameters, statics.Type, statics.HasDynamicSignature));
         }
         if (!member.IsNullConditional && member.Object is IdentifierExpressionSyntax &&
             _builtinDateClass != null && obj is BoundVariableExpression date &&

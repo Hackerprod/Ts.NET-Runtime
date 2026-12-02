@@ -1391,7 +1391,7 @@ public class IntegrationTests
             var valid = await runtime.InvokeAsync<double>("app", "valid");
             Assert.Equal(1111, valid);
             Assert.True(await runtime.InvokeAsync<bool>("app", "invalidTime"));
-            await Assert.ThrowsAsync<InvalidOperationException>(() => runtime.InvokeAsync<string>("app", "invalidIso"));
+            await Assert.ThrowsAsync<TypeSharpScriptException>(() => runtime.InvokeAsync<string>("app", "invalidIso"));
         }
         finally
         {

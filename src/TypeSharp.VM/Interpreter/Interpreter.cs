@@ -220,8 +220,9 @@ public sealed partial class Interpreter
             catch (TsThrownException thrown)
             {
                 // Uncaught script throw crossing into the host surfaces as a
-                // plain InvalidOperationException with the thrown message.
-                throw new InvalidOperationException(thrown.Message);
+                // TypeSharpScriptException (an InvalidOperationException with the
+                // thrown message and a snapshot of the thrown value).
+                throw TypeSharpScriptException.From(thrown);
             }
         }
         finally
@@ -719,8 +720,7 @@ public sealed partial class Interpreter
                     var target = frame.Pop();
                     if (target is TsObjectValue targetObject)
                     {
-                        targetObject.Value.DeactivateOrdinaryObjectKeys(ctx);
-                        CopyOwnObjectFields(source, targetObject.Value);
+                        CopyOwnObjectFields(source, targetObject.Value, ctx);
                     }
                     break;
                 }
@@ -737,7 +737,7 @@ public sealed partial class Interpreter
                             var names = new List<string>();
                             foreach (var key in ordinaryObject.Value.Fields.Keys)
                             {
-                                if (IsPrivateRuntimeField(key))
+                                if (NativeObjectKeys.IsHiddenKey(ordinaryObject.Value, key))
                                     continue;
                                 if (uint.TryParse(key, NumberStyles.None, CultureInfo.InvariantCulture, out var index)
                                     && index != uint.MaxValue
@@ -756,7 +756,7 @@ public sealed partial class Interpreter
                         }
                         case TsObjectValue objectValue:
                             foreach (var key in objectValue.Value.Fields.Keys)
-                                if (!IsPrivateRuntimeField(key))
+                                if (!NativeObjectKeys.IsHiddenKey(objectValue.Value, key))
                                     keys.Add(TsValue.FromString(key));
                             break;
                         case TsArrayValue arrayValue:
@@ -830,7 +830,7 @@ public sealed partial class Interpreter
                         or TsInt32Value or TsFloat64Value or TsBoolValue))
                         throw new InvalidOperationException("Object rest binding requires an object value");
                     var copy = ctx.Heap.AllocateObject("Object");
-                    CopyOwnObjectFields(source, copy, excluded);
+                    CopyOwnObjectFields(source, copy, ctx, excluded);
                     frame.Push(new TsObjectValue(copy));
                     break;
                 }
@@ -1664,7 +1664,7 @@ public sealed partial class Interpreter
                     }
                     else if (obj is TsObjectValue { Value.NativeDateTimestamp: not null } date)
                     {
-                        date.Value.Fields.Remove(ToPropertyKey(indexVal));
+                        date.Value.Fields.Remove(ToPropertyKey(indexVal)); // branded Date: never enumerated through Fields
                         deleted = true;
                     }
                     else if (obj is TsMapValue mapVal)
@@ -3724,36 +3724,37 @@ public sealed partial class Interpreter
 
     // Copy only represented own slots. In particular, a byte view enumerates
     // its logical window, and a string contributes UTF-16 units, not runes.
-    private static void CopyOwnObjectFields(TsValue source, TsObject target, HashSet<string>? excluded = null)
+    // Objects copy in JS key order (array indices first), through SetField so a
+    // tracked target keeps its ordered-key view.
+    private static void CopyOwnObjectFields(TsValue source, TsObject target, ExecutionContext ctx, HashSet<string>? excluded = null)
     {
         bool Include(string key) => excluded is null || !excluded.Contains(key);
         switch (source)
         {
             case TsObjectValue obj:
-                foreach (var field in obj.Value.Fields)
-                    if (!IsPrivateRuntimeField(field.Key) && Include(field.Key))
-                        target.SetField(field.Key, field.Value);
+                foreach (var key in NativeObjectKeys.OrderedOwnKeys(obj.Value, ctx))
+                    if (Include(key)) target.SetField(key, obj.Value.Fields[key], ctx);
                 break;
             case TsArrayValue array:
                 for (int i = 0; i < array.Value.Count; i++)
                 {
                     if (array.Value.IsHole(i)) continue;
                     string key = i.ToString(CultureInfo.InvariantCulture);
-                    if (Include(key)) target.SetField(key, array.Value.Get(i));
+                    if (Include(key)) target.SetField(key, array.Value.Get(i), ctx);
                 }
                 break;
             case TsStringValue text:
                 for (int i = 0; i < text.Value.Length; i++)
                 {
                     string key = i.ToString(CultureInfo.InvariantCulture);
-                    if (Include(key)) target.SetField(key, TsValue.FromString(text.Value[i].ToString()));
+                    if (Include(key)) target.SetField(key, TsValue.FromString(text.Value[i].ToString()), ctx);
                 }
                 break;
             case TsUint8ArrayValue bytes:
                 for (int i = 0; i < bytes.Length; i++)
                 {
                     string key = i.ToString(CultureInfo.InvariantCulture);
-                    if (Include(key)) target.SetField(key, TsValue.FromFloat64(bytes.Get(i)));
+                    if (Include(key)) target.SetField(key, TsValue.FromFloat64(bytes.Get(i)), ctx);
                 }
                 break;
         }
@@ -4083,8 +4084,6 @@ public sealed partial class Interpreter
         _ => value.ToString() ?? ""
     };
 
-    private static bool IsPrivateRuntimeField(string name) =>
-        name.StartsWith("\uE000private:", StringComparison.Ordinal);
 
     private static CallFrame CreateCallFrame(BytecodeFunction function, CallFrame? caller,
         IReadOnlyList<TsValue> args, ExecutionContext ctx, IReadOnlyList<TsValue>? captured = null,
@@ -4267,10 +4266,10 @@ public sealed partial class Interpreter
 
         if (name == NativeJsonParse.Name)
             return NativeJsonParse.Parse(args, context, context.CanSelectObjectKeys(module));
-        if (name == NativeObjectKeys.Name)
+        if (NativeObjectKeys.IsName(name))
             return context.CanSelectObjectKeys(module)
-                ? NativeObjectKeys.Invoke(args, context)
-                : NativeObjectKeys.Standalone(args);
+                ? NativeObjectKeys.InvokeNamed(name, args, context)
+                : NativeObjectKeys.StandaloneFor(name[NativeObjectKeys.Prefix.Length..])(args);
 
         if (name == NativeRegex.TestName)
             return NativeRegex.TestBuiltin(args, RegexOwnCall(module, context, caller));
@@ -5592,7 +5591,7 @@ public sealed partial class Interpreter
         _ => ToPropertyKey(value),
     };
 
-    private static string ToPropertyKey(TsValue value) => value switch
+    internal static string ToPropertyKey(TsValue value) => value switch
     {
         TsStringValue text => text.Value,
         TsInt32Value number => number.Value.ToString(CultureInfo.InvariantCulture),

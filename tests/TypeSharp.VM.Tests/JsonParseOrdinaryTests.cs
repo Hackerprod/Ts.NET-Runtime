@@ -58,7 +58,7 @@ public sealed class JsonParseOrdinaryTests
         foreach (string malformed in new[] { "", "[1,]", "true false", "{n:1}" })
             Assert.Equal("SyntaxError", Assert.IsType<TsStringValue>(
                 vm.Execute(module, "main", [TsValue.FromString(malformed)])).Value);
-        Assert.Equal("Invalid JSON document", Assert.Throws<InvalidOperationException>(() =>
+        Assert.Equal("Invalid JSON document", Assert.Throws<TypeSharpScriptException>(() =>
             vm.Execute(module, "uncaught", [TsValue.FromString("[1,]")])).Message);
         Assert.Equal("nearby", Assert.IsType<TsStringValue>(vm.Execute(module, "control")).Value);
     }

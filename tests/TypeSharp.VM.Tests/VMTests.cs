@@ -2880,7 +2880,7 @@ public class InterpreterTests
     [Fact]
     public void GeneratorThrow_ClosesAndPropagatesUnhandledScriptValue()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() =>
+        var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function* numbers(): any { yield 1; yield 2; } function main(): int32 { let g: any = numbers(); g.next(); g.throw('boom'); return 0; }"));
         Assert.Contains("boom", ex.Message, StringComparison.Ordinal);
     }
@@ -3627,7 +3627,7 @@ public class InterpreterTests
 
         var ex = Record.Exception(() => Run(code, "main"));
         Assert.NotNull(ex);
-        Assert.IsType<InvalidOperationException>(ex);
+        Assert.IsType<TypeSharpScriptException>(ex);
         Assert.Contains("something broke", ex.Message);
     }
 

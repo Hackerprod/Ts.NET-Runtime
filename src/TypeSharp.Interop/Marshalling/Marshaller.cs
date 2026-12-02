@@ -3,19 +3,35 @@ using System.Numerics;
 
 namespace TypeSharp.Interop.Marshalling;
 
+/// <summary>Switches for how managed values become script values.</summary>
+public sealed class MarshalOptions
+{
+    /// <summary>Today's behaviour: every non-primitive host object is a property bag of its public properties.</summary>
+    public static MarshalOptions Default { get; } = new();
+
+    /// <summary>Host <c>IDictionary&lt;string,T&gt;</c>, <c>IReadOnlyDictionary&lt;string,T&gt;</c> and <c>TsDictionary&lt;string,T&gt;</c> become plain script objects of their entries.</summary>
+    public static MarshalOptions DictionariesAsObjects { get; } = new() { HostDictionariesAsObjects = true };
+
+    public bool HostDictionariesAsObjects { get; init; }
+}
+
 public static class Marshaller
 {
-    public static TsValue FromManaged(object? value)
+    public static TsValue FromManaged(object? value) => FromManaged(value, MarshalOptions.Default);
+
+    public static TsValue FromManaged(object? value, MarshalOptions options) => FromManaged(value, options, 0);
+
+    private static TsValue FromManaged(object? value, MarshalOptions options, int depth)
     {
         if (value == null) return TsValue.Null;
 
         if (value is TsValue tv) return tv;
-        if (value is Task task) return FromTask(task);
-        if (value is ValueTask valueTask) return FromTask(valueTask.AsTask());
+        if (value is Task task) return FromTask(task, options);
+        if (value is ValueTask valueTask) return FromTask(valueTask.AsTask(), options);
 
         var runtimeType = value.GetType();
         if (runtimeType.IsGenericType && runtimeType.GetGenericTypeDefinition() == typeof(ValueTask<>))
-            return FromTask(ConvertGenericValueTaskToTask(value));
+            return FromTask(ConvertGenericValueTaskToTask(value), options);
 
         return value switch
         {
@@ -37,7 +53,9 @@ public static class Marshaller
             DateTime dt => TsValue.FromString(dt.ToString("O")),
             DateTimeOffset dto => TsValue.FromString(dto.ToString("O")),
             byte[] bytes => FromByteArray(bytes),
-            _ => WrapAsObject(value),
+            _ => options.HostDictionariesAsObjects && TryWrapDictionary(value, options, depth, out var dictionary)
+                ? dictionary
+                : WrapAsObject(value, options, depth),
         };
     }
 
@@ -53,9 +71,9 @@ public static class Marshaller
         return resolved ?? TsValue.Void;
     }
 
-    private static TsValue FromTask(Task task)
+    private static TsValue FromTask(Task task, MarshalOptions options)
     {
-        return TsValue.FromPromise(AwaitManagedTaskAsync(task));
+        return TsValue.FromPromise(AwaitManagedTaskAsync(task, options));
     }
 
     private static Task ConvertGenericValueTaskToTask(object valueTask)
@@ -65,7 +83,7 @@ public static class Marshaller
         return (Task)asTask.Invoke(valueTask, null)!;
     }
 
-    private static async Task<TsValue?> AwaitManagedTaskAsync(Task task)
+    private static async Task<TsValue?> AwaitManagedTaskAsync(Task task, MarshalOptions options)
     {
         await task.ConfigureAwait(false);
 
@@ -77,10 +95,57 @@ public static class Marshaller
             return TsValue.Void;
 
         var result = taskType.GetProperty("Result")?.GetValue(task);
-        return FromManaged(result);
+        return FromManaged(result, options);
     }
 
-    private static TsValue WrapAsObject(object value)
+    private const int MaxDictionaryDepth = 64;
+
+    // Entries of a string-keyed host dictionary as a plain script object, in the dictionary's own enumeration
+    // order. Entries with a null key or a runtime-private key are dropped; null values stay `null`.
+    private static bool TryWrapDictionary(object value, MarshalOptions options, int depth, out TsValue wrapped)
+    {
+        wrapped = TsValue.Null;
+        var type = value.GetType();
+        if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(TypeSharp.Runtime.Collections.TsDictionary<,>) &&
+            type.GetGenericArguments()[0] == typeof(string))
+            value = type.GetMethod(nameof(TypeSharp.Runtime.Collections.TsDictionary<string, object>.AsReadOnly))!.Invoke(value, null)!;
+
+        bool stringKeyed = false;
+        foreach (var contract in value.GetType().GetInterfaces())
+        {
+            if (!contract.IsGenericType) continue;
+            var definition = contract.GetGenericTypeDefinition();
+            if ((definition == typeof(IDictionary<,>) || definition == typeof(IReadOnlyDictionary<,>)) &&
+                contract.GetGenericArguments()[0] == typeof(string))
+            {
+                stringKeyed = true;
+                break;
+            }
+        }
+        if (!stringKeyed || value is not System.Collections.IEnumerable entries) return false;
+
+        var obj = new TsObject("Object");
+        if (depth >= MaxDictionaryDepth)
+        {
+            wrapped = TsValue.FromString(value.ToString() ?? "");
+            return true;
+        }
+        System.Reflection.PropertyInfo? keyProperty = null, valueProperty = null;
+        foreach (var entry in entries)
+        {
+            if (entry == null) continue;
+            var entryType = entry.GetType();
+            keyProperty ??= entryType.GetProperty("Key");
+            valueProperty ??= entryType.GetProperty("Value");
+            if (keyProperty?.GetValue(entry) is not string key || key.StartsWith("\uE000private:", StringComparison.Ordinal))
+                continue;
+            obj.SetField(key, FromManaged(valueProperty?.GetValue(entry), options, depth + 1));
+        }
+        wrapped = new TsObjectValue(obj);
+        return true;
+    }
+
+    private static TsValue WrapAsObject(object value, MarshalOptions options, int depth)
     {
         var obj = new TsObject(value.GetType().Name);
         var type = value.GetType();
@@ -93,7 +158,7 @@ public static class Marshaller
                 try
                 {
                     var propValue = prop.GetValue(value);
-                    obj.SetField(prop.Name, FromManaged(propValue));
+                    obj.SetField(prop.Name, FromManaged(propValue, options, depth + 1));
                 }
                 catch
                 {

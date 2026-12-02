@@ -519,6 +519,11 @@ public sealed class TsObject
     public void SetField(string name, TsValue value) =>
         Fields[name] = value;
 
+    // Set by any removal. Dictionary enumeration order equals insertion order
+    // only while nothing was removed, so an untracked object that ever lost a
+    // key is no longer enumerable in a reliable order.
+    internal bool FieldOrderDirty { get; private set; }
+
     internal OrdinaryObjectKeyOrder? OrdinaryObjectKeys { get; private set; }
 
     internal void AttachOrdinaryObjectKeys(Interpreter.ExecutionContext context) =>
@@ -543,6 +548,7 @@ public sealed class TsObject
 
     internal bool RemoveField(string name, Interpreter.ExecutionContext context)
     {
+        FieldOrderDirty = true;
         if (OrdinaryObjectKeys is { } order && order.IsCurrent(context))
         {
             NativeObjectKeys.Debit(context, 1L + name.Length); // additional dictionary hash

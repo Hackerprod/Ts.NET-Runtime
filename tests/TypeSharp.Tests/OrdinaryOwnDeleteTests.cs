@@ -112,7 +112,7 @@ public sealed class OrdinaryOwnDeleteTests
         var key = Object(vm.Execute(source, "makeKey", context: context));
         var receiver = Object(vm.Execute(source, "makeReceiver", context: context));
         key.Value.SetField("fail", TsValue.FromBool(true));
-        Assert.Contains("hook", Assert.Throws<InvalidOperationException>(() => Deleted(vm, source, context, receiver, key)).Message);
+        Assert.Contains("hook", Assert.Throws<TypeSharpScriptException>(() => Deleted(vm, source, context, receiver, key)).Message);
         Assert.Equal("3", Show(receiver.Value.GetField("slot")));
         Assert.Equal("1", Show(key.Value.GetField("count")));
         Assert.Equal(0, context.PendingNativeStringBytes);

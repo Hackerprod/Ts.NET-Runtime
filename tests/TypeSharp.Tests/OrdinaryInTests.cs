@@ -80,7 +80,7 @@ public sealed class OrdinaryInTests
     {
         await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(Fixture("prototype-boundary")).BuildAsync();
         Assert.Contains("The 'in' operator does not support inherited Object.prototype properties",
-            Assert.Throws<InvalidOperationException>(() => runtime.Invoke("main")).Message);
+            Assert.Throws<TypeSharpScriptException>(() => runtime.Invoke("main")).Message);
     }
 
     [Fact]
@@ -140,7 +140,7 @@ public sealed class OrdinaryInTests
         var host = TsValue.FromObject(vm.Heap.AllocateObject("Object"));
         foreach (var rejected in new[] { oldKey, otherKey, host })
             Assert.Contains("requires a represented property key",
-                Assert.Throws<InvalidOperationException>(() => vm.Execute(latest, "query", [rejected], current)).Message);
+                Assert.Throws<TypeSharpScriptException>(() => vm.Execute(latest, "query", [rejected], current)).Message);
         Assert.Equal("0", Show(oldKey.Value.GetField("count")));
         Assert.Equal("0", Show(otherKey.Value.GetField("count")));
         Assert.Equal("true", Show(vm.Execute(latest, "query", [liveKey], current)));
@@ -158,7 +158,7 @@ public sealed class OrdinaryInTests
         using var context = vm.CreateContext();
         var key = Assert.IsType<TsObjectValue>(vm.Execute(module, "makeKey", context: context));
         key.Value.SetField("fail", TsValue.FromBool(true));
-        Assert.Contains("hook", Assert.Throws<InvalidOperationException>(() => vm.Execute(module, "query", [key], context)).Message);
+        Assert.Contains("hook", Assert.Throws<TypeSharpScriptException>(() => vm.Execute(module, "query", [key], context)).Message);
         Assert.Equal(0, context.PendingNativeStringBytes);
         key.Value.SetField("fail", TsValue.FromBool(false));
 

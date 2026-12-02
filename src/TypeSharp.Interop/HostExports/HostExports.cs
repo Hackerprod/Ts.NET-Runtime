@@ -63,6 +63,9 @@ public sealed class HostRegistry
         "ReferenceEquals", "MemberwiseClone"
     };
 
+    /// <summary>How results of registered host objects are marshalled; set by the runtime builder.</summary>
+    public TypeSharp.Interop.Marshalling.MarshalOptions MarshalOptions { get; set; } = TypeSharp.Interop.Marshalling.MarshalOptions.Default;
+
     public IReadOnlyDictionary<string, HostFunctionDescriptor> Functions => _functions;
     public IReadOnlyDictionary<string, IHostService> Services => _services;
 
@@ -157,13 +160,14 @@ public sealed class HostRegistry
                 funcName,
                 method.ReturnType,
                 paramTypes,
-                args => InvokeHostMethod(instance, method, args));
+                args => InvokeHostMethod(instance, method, args, MarshalOptions));
 
             RegisterFunction(funcDesc);
         }
     }
 
-    private static TsValue? InvokeHostMethod(object instance, System.Reflection.MethodInfo method, TsValue[] args)
+    private static TsValue? InvokeHostMethod(object instance, System.Reflection.MethodInfo method, TsValue[] args,
+        TypeSharp.Interop.Marshalling.MarshalOptions options)
     {
         var parameters = method.GetParameters();
         var managedArgs = new object?[args.Length];
@@ -176,7 +180,7 @@ public sealed class HostRegistry
             }
 
             var result = method.Invoke(instance, managedArgs);
-            return TypeSharp.Interop.Marshalling.Marshaller.FromManaged(result);
+            return TypeSharp.Interop.Marshalling.Marshaller.FromManaged(result, options);
         }
         catch (TargetInvocationException ex) when (ex.InnerException != null)
         {

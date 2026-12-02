@@ -60,9 +60,9 @@ public sealed class GlobalNumericBuiltinTests
             "try { return isNaN(7n); } catch(e: any) { return e.name; }", "isNaN", 1)).Value);
         Assert.Equal("TypeError", Assert.IsType<TsStringValue>(Evaluate(
             "try { return isFinite(7n); } catch(e: any) { return e.name; }", "isFinite", 1)).Value);
-        var escaped = Assert.Throws<InvalidOperationException>(() => Evaluate("return isFinite(7n);", "isFinite", 1));
+        var escaped = Assert.Throws<TypeSharpScriptException>(() => Evaluate("return isFinite(7n);", "isFinite", 1));
         Assert.Equal("Cannot convert a BigInt value to a number", escaped.Message);
-        Assert.Null(escaped.InnerException);
+        Assert.IsType<TsThrownException>(escaped.InnerException);
     }
 
     private static TsValue? Evaluate(string body, string target, int arity, TsValue[]? args = null)

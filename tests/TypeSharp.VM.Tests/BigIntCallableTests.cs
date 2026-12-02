@@ -65,9 +65,9 @@ public sealed class BigIntCallableTests
         array.Add(TsValue.FromString("0xFF"));
         Assert.Equal(new BigInteger(255), Assert.IsType<TsBigIntValue>(Run(program, new TsArrayValue(array))).Value);
 
-        var fault = Assert.Throws<InvalidOperationException>(() => Run(Compile("return BigInt(input);"), TsValue.FromString("0b2")));
+        var fault = Assert.Throws<TypeSharpScriptException>(() => Run(Compile("return BigInt(input);"), TsValue.FromString("0b2")));
         Assert.Equal("Cannot convert string to BigInt", fault.Message);
-        Assert.Null(fault.InnerException);
+        Assert.IsType<TsThrownException>(fault.InnerException);
     }
 
     private static BytecodeModule Compile(string body)

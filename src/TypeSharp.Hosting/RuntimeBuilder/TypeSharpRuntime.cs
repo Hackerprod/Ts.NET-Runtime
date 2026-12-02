@@ -57,6 +57,22 @@ public sealed class TypeSharpRuntimeBuilder
         return this;
     }
 
+    /// <summary>
+    /// Marshals string-keyed host dictionaries (<c>Dictionary&lt;string,T&gt;</c>, <c>IDictionary</c>, <c>IReadOnlyDictionary</c>,
+    /// <c>TsDictionary</c>) returned by host services as plain script objects of their entries instead of a bag of CLR
+    /// properties (Count, Keys, ...). Off by default. Custom host functions marshal with <see cref="MarshalOptions"/>.
+    /// </summary>
+    public TypeSharpRuntimeBuilder HostDictionariesAsObjects(bool enabled = true)
+    {
+        _hostRegistry.MarshalOptions = enabled
+            ? TypeSharp.Interop.Marshalling.MarshalOptions.DictionariesAsObjects
+            : TypeSharp.Interop.Marshalling.MarshalOptions.Default;
+        return this;
+    }
+
+    /// <summary>The options this builder marshals with; pass them to <c>Marshaller.FromManaged</c> inside a custom host function.</summary>
+    public TypeSharp.Interop.Marshalling.MarshalOptions MarshalOptions => _hostRegistry.MarshalOptions;
+
     public TypeSharpRuntimeBuilder AddHostService(string name, object service)
     {
         _hostServices[name] = service;
@@ -360,9 +376,18 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         {
             EnsureModuleInitializers(lease.Generation, linkedModule, context);
             var result = _interpreter.Execute(linkedModule, linkedName, tsArgs, context);
-            var managed = await TypeSharp.Interop.Marshalling.Marshaller
-                .ToManagedAsync(result ?? TsValue.Null, typeof(T), context.CancellationToken)
-                .ConfigureAwait(false);
+            object? managed;
+            try
+            {
+                managed = await TypeSharp.Interop.Marshalling.Marshaller
+                    .ToManagedAsync(result ?? TsValue.Null, typeof(T), context.CancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (TsThrownException thrown)
+            {
+                // A rejected script promise surfaces like a synchronous uncaught throw.
+                throw TypeSharpScriptException.From(thrown);
+            }
             return (T)(managed ?? default(T)!);
         }
         finally

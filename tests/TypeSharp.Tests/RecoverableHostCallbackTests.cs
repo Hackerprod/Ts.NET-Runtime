@@ -67,9 +67,9 @@ public sealed class RecoverableHostCallbackTests
             AssertSafeError(runtime.Invoke("read"));
             Assert.Equal(2, hits);
             Assert.Equal(new[] { "before", "inner", "finally" }, phases);
-            var uncaught = Assert.Throws<InvalidOperationException>(() => runtime.Invoke("unhandled"));
+            var uncaught = Assert.Throws<TypeSharpScriptException>(() => runtime.Invoke("unhandled"));
             Assert.Equal(Message, uncaught.Message);
-            Assert.Null(uncaught.InnerException);
+            Assert.IsType<TsThrownException>(uncaught.InnerException);
             Assert.Empty(uncaught.Data);
             Assert.Equal(3, hits);
 

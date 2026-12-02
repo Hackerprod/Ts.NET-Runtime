@@ -355,7 +355,7 @@ public static partial class BytecodeVerifier
                 needsScopedStackCheck |= function.StringConstants[ReadInt32(code, ip)] is
                     TextEncoderOperand.Construct or TextEncoderOperand.Encode;
             if (collectObjectKeys && !objectKeys && opcode is (Opcodes.Call or Opcodes.LoadFunc))
-                objectKeys = function.StringConstants[ReadInt32(code, ip)] == Interpreter.NativeObjectKeys.Name;
+                objectKeys = Interpreter.NativeObjectKeys.IsName(function.StringConstants[ReadInt32(code, ip)]);
             ip += format.OperandBytes;
             boundaries.Add(ip);
         }
