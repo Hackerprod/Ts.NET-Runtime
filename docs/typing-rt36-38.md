@@ -32,8 +32,8 @@
 
 ## RT-37 (fase 1): `Record<K, V>`
 
-- Nuevo tipo semántico `TsRecordType(K, V)`. `Record<string, number>` exacto sigue siendo `TsStringNumberRecordType` (GC-13, con sus
-  restricciones); no se unifican en esta fase (RT-37b).
+- Nuevo tipo semántico `TsRecordType(K, V)`. El `Record<string, number>` exacto fue en esta fase un tipo aparte (GC-13, de solo lectura);
+  RT-42 (RT-37b) lo unificó con este: ver [`lexer-patterns-records.md`](lexer-patterns-records.md).
 - Resolución: `K` string o number da `TsRecordType`; `K` parámetro de tipo (`K extends string`) o enum también; unión o alias de
   literales (`"a" | "b"`, `keyof X`) se expande a una interfaz anónima con una propiedad por clave (literal exhaustivo, `m.a` tipado,
   clave que falta o sobrante es error); otra clave es error. Cantidad de argumentos distinta de 2 es error. Una declaración de
@@ -46,9 +46,9 @@
 - Escritura `r[k] = v`, `r.a = v`, compuestas y `++` se comprueban contra `V`; `delete r[k]`, `Object.keys`, `for...in` funcionan (los valores son bolsas de propiedades; no cambia IR ni VM).
 - Asignabilidad: `Record<K, V>` acepta otro `Record` con `V` compatible, un `Record<string, number>` cuyo `number` encaje en `V`, un literal anónimo
   guardado en una variable con campos compatibles y, si `V` es `any`, cualquier objeto. `Record<string, string>` no se asigna a `Record<string, number>`.
-- Anidado: `Record<string, Record<string, number>>` funciona porque el valor interno usa el `Record<string, number>` exacto (con sus
-  reglas: escribir `r["a"]["x"] = 1` sigue rechazado).
-- Pendiente: RT-37b (unificar `TsStringNumberRecordType`), firmas de índice en interfaces y el tipo literal `{ [k: string]: V }`,
+- Anidado: `Record<string, Record<string, number>>` funciona y, desde RT-42, también la escritura `r["a"]["x"] = 1` (el valor interno es el mismo
+  `TsRecordType`). Una fila ausente sigue siendo un no-op silencioso al escribir a través de ella (RT-55).
+- Pendiente (RT-37b cerrado en RT-42): firmas de índice en interfaces y el tipo literal `{ [k: string]: V }`,
   `Partial<Record<...>>`, `Object.values`/`entries` tipados (siguen sin tipo preciso).
 - Pruebas: `RecordTypeTests` (incluye la tabla de rutas de extremo a extremo).
 

@@ -11,20 +11,10 @@ internal sealed class TsStringBoxType : TsType
     public override bool IsReferenceType => true;
 }
 
-// Semantic-only identity; values use the ordinary object literal and access nodes.
-internal sealed class TsStringNumberRecordType : TsType
-{
-    internal static readonly TsStringNumberRecordType Instance = new();
-    private TsStringNumberRecordType() { }
-    public override string Name => "Record<string, number>";
-    public override bool IsValueType => false;
-    public override bool IsReferenceType => true;
-}
-
 /// <summary>
 /// RT-37: `Record&lt;K, V&gt;` for `K` of string, number or a type parameter (literal-union keys expand to an anonymous
 /// interface instead). Values are ordinary property bags at runtime; the type is semantic only. Reads give `V`.
-/// `Record&lt;string, number&gt;` keeps its own restrictive <see cref="TsStringNumberRecordType"/> (GC-13).
+/// RT-42: the exact `Record&lt;string, number&gt;` (formerly a separate read-only GC-13 type) is the same type.
 /// </summary>
 public sealed class TsRecordType : TsType
 {
@@ -53,8 +43,6 @@ public sealed class TsRecordType : TsType
                         other.KeyType is TsTypeParameter || KeyType is TsTypeParameter ||
                         KeyType is TsPrimitiveType { Name: "string" } || IsCompatibleWith(other.KeyType, KeyType)) &&
                        IsCompatibleWith(other.ValueType, ValueType);
-            case TsStringNumberRecordType:
-                return AcceptsStringKeys && IsCompatibleWith(Number, ValueType);
             case TsClassType { Name: "Object" } literal when literal.IndexSignatures.Count == 0:
                 return literal.Fields.Values.All(f => IsCompatibleWith(f.Type, ValueType));
             case TsClassType or TsInterfaceType or TsMapType:

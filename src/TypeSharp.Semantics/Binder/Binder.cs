@@ -2231,6 +2231,12 @@ public sealed partial class Binder
                 _diagnostics.Error(
                     $"Default value for parameter '{symbol.Name}' has type '{defaultExpression.Type}', which is not assignable to '{symbol.Type}'",
                     syntaxParameter.DefaultValue.Range.Start);
+            else if (!symbol.IsTypeInferred && !symbol.IsRest &&
+                     TryStripUndefined(symbol.Type, out var declared) && declared != null && symbol.Type is TsUnionType &&
+                     TryStripUndefined(defaultExpression.Type, out _) == false)
+                // RT-40: the default was checked against the declared `T | undefined`; the body only
+                // sees `T` because an absent or undefined argument is replaced by the default.
+                symbol.Type = declared;
         }
     }
 
@@ -3880,10 +3886,7 @@ public sealed partial class Binder
                 var fallback = BindExpression(element.DefaultValue);
                 var isUndefined = new BoundBinaryExpression(value, TokenKind.TripleEquals,
                     new BoundLiteralExpression(null, TsType.Void), TsType.Bool);
-                var isNull = new BoundBinaryExpression(value, TokenKind.TripleEquals,
-                    new BoundLiteralExpression(null, TsType.Any), TsType.Bool);
-                var isMissing = new BoundBinaryExpression(isUndefined, TokenKind.PipePipe, isNull, TsType.Bool);
-                value = new BoundConditionalExpression(isMissing, fallback, value, TsType.Any);
+                value = new BoundConditionalExpression(isUndefined, fallback, value, TsType.Any);
             }
 
             var symbol = new LocalSymbol(element.Name, TsType.Any, element.Range, declaration.IsConst);
@@ -5203,8 +5206,6 @@ public sealed partial class Binder
             : BindExpression(unary.Operand);
         if (writesOperand)
         {
-            if (operand.Type is TsStringNumberRecordType || IsRecordSlot(operand))
-                return RejectRecordWrite(unary.OperatorToken.Location);
             MarkIndexReferenceRoot(operand);
             RecordInstanceofOriginWrite(operand);
             ReportUnsupportedIncrementTarget(unary, operand);
@@ -5625,9 +5626,7 @@ public sealed partial class Binder
                     TsMapType map => map.ValueType,
                     _ => TsType.Any,
                 };
-                return valueType is TsPrimitiveType { Name: "number" }
-                    ? TsStringNumberRecordType.Instance
-                    : new TsRecordType(TsType.String, valueType);
+                return new TsRecordType(TsType.String, valueType);
             }
             case "assign":
             {
@@ -5735,7 +5734,7 @@ public sealed partial class Binder
 
     private static bool CanLowerHasOwnProperty(TsType type) => type switch
     {
-        TsAnyType or TsRecordType or TsStringNumberRecordType => true,
+        TsAnyType or TsRecordType => true,
         TsClassType c => !DeclaresMember(c, "hasOwnProperty"),
         TsInterfaceType i => !i.TryFindProperty("hasOwnProperty", out _) && !i.TryFindMethod("hasOwnProperty", out _),
         _ => false,
@@ -5756,7 +5755,6 @@ public sealed partial class Binder
     private static TsType ObjectValueElementType(TsType source) => source switch
     {
         TsRecordType record => record.ValueType,
-        TsStringNumberRecordType => TsType.Number,
         TsArrayType array => array.ElementType,
         TsTupleType tuple => tuple.UnifiedElementType(),
         TsPrimitiveType { Name: "string" } => TsType.String,
@@ -6063,8 +6061,33 @@ public sealed partial class Binder
     {
         if (argumentType == TsType.Void && parameter.IsOptional)
             return true;
+        // RT-40: `undefined`, `T | undefined` and `T?` stand for "not passed" on an optional or defaulted parameter.
+        if (parameter.IsOptional && TryStripUndefined(argumentType, out var remainder) &&
+            (remainder is null || TsType.IsCompatibleWith(remainder, parameter.Type)))
+            return true;
 
         return TsType.IsCompatibleWith(argumentType, parameter.Type);
+    }
+
+    // True for `undefined`, `T | undefined` and `T?`; remainder is what must still be assignable
+    // (null when nothing remains). Other types return false and are left to the ordinary rule.
+    private static bool TryStripUndefined(TsType type, out TsType? remainder)
+    {
+        remainder = null;
+        switch (type)
+        {
+            case TsUndefinedType:
+                return true;
+            case TsNullableType nullable:
+                remainder = nullable.ElementType;
+                return true;
+            case TsUnionType union when union.Types.Any(t => t is TsUndefinedType):
+                var rest = union.Types.Where(t => t is not TsUndefinedType).ToList();
+                remainder = rest.Count == 0 ? null : rest.Count == 1 ? rest[0] : new TsUnionType(rest);
+                return true;
+            default:
+                return false;
+        }
     }
 
     private enum NumberConstantUse { Read, Write, Call }
@@ -6198,17 +6221,6 @@ public sealed partial class Binder
         }
 
         var obj = BindReceiver(member.Object, member.ContinuesChain || member.IsNullConditional);
-        if (ContainsStringNumberRecord(obj.Type))
-        {
-            bool ordinary = obj.Type is TsStringNumberRecordType && !member.IsNullConditional &&
-                IsOrdinaryRecordKey(member.MemberName);
-            if (!ordinary)
-                ReportUnsupportedRecordRead(member.Range.Start);
-            // Keep the receiver here so write binding can reject an already
-            // diagnosed access without treating it as a writable ordinary slot.
-            return new BoundMemberAccessExpression(obj, new FieldSymbol(member.MemberName,
-                ordinary ? TsType.Number : TsType.Void, member.Range), member.IsNullConditional);
-        }
         if (ReferenceEquals(obj.Type, _nativeTextEncoder))
         {
             if (allowTextEncoderCall && member.MemberName == "encode" &&
@@ -6733,8 +6745,28 @@ public sealed partial class Binder
         return sym;
     }
 
+    // RT-41b: `t ??= v`, `t &&= v` and `t ||= v` are lowered to `t = t op v`, which evaluates the target's
+    // receiver and key twice. That is only equivalent when evaluating them has no side effects.
+    private static bool IsSideEffectFreeTarget(ExpressionSyntax e) => e switch
+    {
+        IdentifierExpressionSyntax or LiteralExpressionSyntax or ThisExpressionSyntax => true,
+        MemberAccessExpressionSyntax m => IsSideEffectFreeTarget(m.Object),
+        IndexExpressionSyntax i => IsSideEffectFreeTarget(i.Object) && IsSideEffectFreeTarget(i.Index),
+        NonNullAssertionSyntax n => IsSideEffectFreeTarget(n.Expression),
+        BinaryExpressionSyntax b => IsSideEffectFreeTarget(b.Left) && IsSideEffectFreeTarget(b.Right),
+        UnaryExpressionSyntax { OperatorToken.Kind: not (TokenKind.PlusPlus or TokenKind.MinusMinus) } u =>
+            IsSideEffectFreeTarget(u.Operand),
+        _ => false
+    };
+
     private BoundNode BindAssignment(AssignmentExpressionSyntax assign)
     {
+        if (assign.OperatorToken.Kind is TokenKind.QuestionQuestionEquals or TokenKind.AmpersandAmpersandEquals
+                or TokenKind.PipePipeEquals && !IsSideEffectFreeTarget(assign.Target))
+            _diagnostics.Error(
+                $"The target of '{assign.OperatorToken.Text}' must not contain calls, '++'/'--' or assignments " +
+                "(it would be evaluated twice); hoist the receiver or key into a local",
+                assign.Target.Range.Start);
         if (assign.OperatorToken.Kind == TokenKind.Equals &&
             assign.Target is ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax)
         {
@@ -6750,13 +6782,9 @@ public sealed partial class Binder
         _assignTargetKey = previousAssignKey;
         _bindingAssignmentTarget = previousBindingAssignmentTarget;
         RecordInstanceofOriginWrite(target);
-        if (IsRecordSlot(target) ||
-            target.Type is TsStringNumberRecordType && assign.OperatorToken.Kind != TokenKind.Equals)
-            return RejectRecordWrite(assign.OperatorToken.Location);
 
         MarkIndexReferenceRoot(target);
-        var value = target.Type is TsStringNumberRecordType ||
-                    (target is BoundIndexExpression or BoundMemberAccessExpression && IsRecordSlotOf(target))
+        var value = target is BoundIndexExpression or BoundMemberAccessExpression && IsRecordSlotOf(target)
             ? BindExpressionWithExpectedType(assign.Value, target.Type)
             : assign.OperatorToken.Kind == TokenKind.Equals && target.Type is not TsAnyType &&
               IsFreshLiteralContext(assign.Value)
@@ -7021,10 +7049,8 @@ public sealed partial class Binder
     {
         var isUndefined = new BoundBinaryExpression(value, TokenKind.TripleEquals,
             new BoundLiteralExpression(null, TsType.Undefined), TsType.Bool);
-        var isNull = new BoundBinaryExpression(value, TokenKind.TripleEquals,
-            new BoundLiteralExpression(null, TsType.Any), TsType.Bool);
-        var isMissing = new BoundBinaryExpression(isUndefined, TokenKind.PipePipe, isNull, TsType.Bool);
-        return new BoundConditionalExpression(isMissing, fallback, value, TsType.Any);
+        // RT-39: like JS, the default applies to `undefined` (absent) only; an explicit `null` is kept.
+        return new BoundConditionalExpression(isUndefined, fallback, value, TsType.Any);
     }
 
     // Scope only a fully flat object root with a simple local destination for
@@ -7076,8 +7102,6 @@ public sealed partial class Binder
         if (IsDirectEnumReference(target))
             return RejectEnumReference(target, NumberConstantUse.Write);
         var bound = BindExpression(target);
-        if (bound.Type is TsStringNumberRecordType || IsRecordSlot(bound))
-            return RejectRecordWrite(target.Range.Start);
         MarkIndexReferenceRoot(bound);
         if (bound is not (BoundVariableExpression or BoundMemberAccessExpression or BoundIndexExpression))
             _diagnostics.Error("Invalid destructuring assignment target", target.Range.Start);
@@ -7173,14 +7197,14 @@ public sealed partial class Binder
         var type = nativeString ? TsStringBoxType.Instance : newExpr.Type is NamedTypeSyntax named
             ? ResolveNamedType(named, out intrinsicArray, out ordinaryClassBranch)
             : ResolveType(newExpr.Type);
-        if (type is TsStringNumberRecordType ||
+        if (type is TsRecordType ||
             newExpr.Type is NamedTypeSyntax { Name: "Record", TypeArguments.Count: 0 } &&
             _symbolTable.Lookup("Record") == null && FindRecordClassDeclaration() == null &&
             !_typeAliases.ContainsKey("Record") && !_typeAliasDeclarations.ContainsKey("Record") &&
             !_interfaceTypes.ContainsKey("Record") && !_enumTypes.ContainsKey("Record") &&
             LookupTypeParameter("Record") == null && !_typeValueScopes.Any(scope => scope.ContainsKey("Record")))
         {
-            _diagnostics.Error("Record<string, number> is a type, not a constructor", newExpr.Range.Start);
+            _diagnostics.Error("Record<K, V> is a type, not a constructor", newExpr.Range.Start);
             return new BoundLiteralExpression(null, TsType.Void);
         }
         if (!nativeString && type is TsStringBoxType && newExpr.Type is NamedTypeSyntax ordinary)
@@ -7362,12 +7386,8 @@ public sealed partial class Binder
         TsType? expectedType,
         bool constContext)
     {
-        if (expectedType is TsStringNumberRecordType)
-            return BindStringNumberRecordLiteral(objLit);
         if (expectedType is TsRecordType expectedRecord)
             return BindRecordLiteral(objLit, expectedRecord);
-        if (expectedType != null && ContainsStringNumberRecord(expectedType))
-            _diagnostics.Error("Record<string, number> literal requires an exact, unwrapped Record context", objLit.Range.Start);
 
         var properties = new List<BoundObjectPropertyNode>();
         var structuralType = new TsClassType("Object");
@@ -7563,62 +7583,11 @@ public sealed partial class Binder
         _ => false
     };
 
-    private BoundObjectLiteralExpression BindStringNumberRecordLiteral(ObjectLiteralExpressionSyntax literal)
-    {
-        var properties = new List<BoundObjectPropertyNode>();
-        foreach (var property in literal.Properties)
-        {
-            if (property.GetType() != typeof(ObjectPropertySyntax) ||
-                !property.IsTextualDataProperty || !IsOrdinaryRecordKey(property.Key))
-            {
-                _diagnostics.Error("Record<string, number> entries require ordinary static text keys",
-                    property.Range.Start);
-                continue;
-            }
-
-            var value = BindExpression(property.Value);
-            var primitive = WidenLiteralType(value.Type);
-            if (primitive is not TsPrimitiveType { IsNumericType: true } ||
-                !TsType.IsCompatibleWith(primitive, TsType.Number))
-            {
-                _diagnostics.Error($"Record entry '{property.Key}': cannot assign '{primitive}' to 'number'",
-                    property.Range.Start);
-            }
-            properties.Add(new BoundObjectPropertyNode(property.Key, value, value.Type));
-        }
-        return new BoundObjectLiteralExpression(properties, TsStringNumberRecordType.Instance);
-    }
-
     // Ordinary object data only, not inherited or specially interpreted slots.
     private static bool IsOrdinaryRecordKey(string name) =>
         name is not ("prototype" or "constructor" or "__proto__" or "toString" or "toLocaleString" or "valueOf" or
             "hasOwnProperty" or "isPrototypeOf" or "propertyIsEnumerable" or "__defineGetter__" or "__defineSetter__" or
             "__lookupGetter__" or "__lookupSetter__");
-
-    private static bool ContainsStringNumberRecord(TsType type) => type switch
-    {
-        TsStringNumberRecordType => true,
-        TsNullableType nullable => ContainsStringNumberRecord(nullable.ElementType),
-        TsUnionType union => union.Types.Any(ContainsStringNumberRecord),
-        _ => false
-    };
-
-    private static bool IsRecordSlot(BoundNode target) => target switch
-    {
-        BoundMemberAccessExpression member => ContainsStringNumberRecord(member.Object.Type),
-        BoundIndexExpression index => ContainsStringNumberRecord(index.Object.Type),
-        _ => false
-    };
-
-    private void ReportUnsupportedRecordRead(SourceLocation location) =>
-        _diagnostics.Error("Record<string, number> reads require an exact, non-optional receiver and an ordinary static text key",
-            location);
-
-    private BoundNode RejectRecordWrite(SourceLocation location)
-    {
-        _diagnostics.Error("Record<string, number> supports reads and plain whole-value assignment only", location);
-        return new BoundLiteralExpression(null, TsType.Void);
-    }
 
     private static void AddSpreadFieldsToStructuralType(TsClassType target, TsType spreadType)
     {
@@ -7694,7 +7663,7 @@ public sealed partial class Binder
 
     private BoundNode BindExpressionWithExpectedType(ExpressionSyntax expression, TsType expectedType)
     {
-        if (expression is ArrayLiteralExpressionSyntax unionArray && !ContainsStringNumberRecord(expectedType) &&
+        if (expression is ArrayLiteralExpressionSyntax unionArray &&
             expectedType is TsUnionType multi &&
             multi.Types.Count(t => t is not (TsNullType or TsUndefinedType or TsNeverType)) > 1)
             expectedType = PickUnionArrayMember(unionArray, multi);
@@ -7716,10 +7685,6 @@ public sealed partial class Binder
 
     private static TsType GetContextualObjectLiteralType(TsType expectedType)
     {
-        // Preserve the declared wrapper for both expected-expression and call
-        // arguments so BindObjectLiteral cannot mistake it for an exact context.
-        if (ContainsStringNumberRecord(expectedType))
-            return expectedType;
         if (expectedType is TsNullableType nullable)
             return nullable.ElementType;
 
@@ -7837,9 +7802,6 @@ public sealed partial class Binder
             case MemberAccessExpressionSyntax memberAccess:
             {
                 var obj = BindExpression(memberAccess.Object);
-                if (ContainsStringNumberRecord(obj.Type) ||
-                    !memberAccess.IsNullConditional && IsRecordValuedDeleteMember(obj, memberAccess.MemberName))
-                    return RejectRecordWrite(deleteExpr.Range.Start);
                 return new BoundDeleteFieldExpression(obj, memberAccess.MemberName, memberAccess.IsNullConditional)
                 {
                     AllowOrdinaryOwnDelete = true,
@@ -7850,9 +7812,6 @@ public sealed partial class Binder
             {
                 var obj = BindExpression(indexExpr.Object);
                 var index = BindExpression(indexExpr.Index);
-                if (ContainsStringNumberRecord(obj.Type) ||
-                    !indexExpr.IsNullConditional && IsRecordValuedDeleteIndex(obj, index))
-                    return RejectRecordWrite(deleteExpr.Range.Start);
                 return new BoundDeleteIndexExpression(obj, index, indexExpr.IsNullConditional)
                 {
                     IsMapStorage = EffectiveIndexReceiver(obj.Type, indexExpr.IsNullConditional) is TsMapType,
@@ -7865,61 +7824,11 @@ public sealed partial class Binder
                 // Evaluate operand for side effects, result discarded.
                 // `delete <non-target>` is a no-op returning false.
                 var operand = BindExpression(deleteExpr.Operand);
-                if (operand.Type is TsStringNumberRecordType || IsRecordSlot(operand))
-                    return RejectRecordWrite(deleteExpr.Range.Start);
                 MarkIndexReferenceRoot(operand);
                 return new BoundDeleteNonReferenceExpression(operand);
             }
         }
     }
-
-    // Delete historically binds the receiver/key without requiring a declared
-    // member. Inspect only the actual static types here, preserving that behavior.
-    private static bool IsRecordValuedDeleteMember(BoundNode obj, string name)
-    {
-        var receiver = obj.Type is TsNullableType nullable ? nullable.ElementType : obj.Type;
-        IReadOnlyDictionary<string, TsType> map = new Dictionary<string, TsType>();
-        if (receiver is TsGenericType generic)
-        {
-            var parameters = generic.Definition switch
-            {
-                TsClassType cls => cls.TypeParameters,
-                TsInterfaceType iface => iface.TypeParameters,
-                _ => null
-            };
-            if (parameters != null)
-                map = TsType.CreateGenericMap(parameters, generic.TypeArguments);
-            receiver = generic.Definition;
-        }
-        if (receiver is TsInterfaceType ifaceType)
-            return ifaceType.TryFindProperty(name, out var ifaceProperty) &&
-                TsType.Substitute(ifaceProperty.Type, map) is TsStringNumberRecordType;
-        if (receiver is not TsClassType classType)
-            return false;
-        bool staticAccess = obj is BoundVariableExpression { Symbol: ClassSymbol or LocalSymbol { ClassValue: not null } };
-        for (var current = classType; current != null; current = current.BaseType)
-        {
-            if (current.Fields.TryGetValue(name, out var field) && field.IsStatic == staticAccess)
-                return TsType.Substitute(field.Type, map) is TsStringNumberRecordType;
-            if (current.Methods.TryGetValue(name, out var method) && method.IsStatic == staticAccess)
-                return false;
-            if (current.Properties.TryGetValue(name, out var property) && property.IsStatic == staticAccess)
-                return TsType.Substitute(property.Type, map) is TsStringNumberRecordType;
-        }
-        return false;
-    }
-
-    private static bool IsRecordValuedDeleteIndex(BoundNode obj, BoundNode index) =>
-        EffectiveIndexReceiver(obj.Type, isNullConditional: false) switch
-        {
-            TsArrayType array => array.ElementType is TsStringNumberRecordType,
-            TsClassType cls => cls.IndexSignatures.FirstOrDefault(sig =>
-                IsIndexKeyCompatible(WidenLiteralType(index.Type), sig.KeyType))?.ValueType is TsStringNumberRecordType,
-            TsTupleType tuple when index is BoundLiteralExpression { Value: int i } &&
-                i >= 0 && i < tuple.ElementTypes.Count => tuple.ElementTypes[i] is TsStringNumberRecordType,
-            TsTupleType tuple => tuple.UnifiedElementType() is TsStringNumberRecordType,
-            _ => false
-        };
 
     private BoundNode BindNonNullAssertion(NonNullAssertionSyntax nonNull)
     {
@@ -8225,19 +8134,6 @@ public sealed partial class Binder
         if (ReferenceEquals(obj.Type, _nativeTextEncoder))
             _diagnostics.Error("Native TextEncoder does not support computed member access", indexExpr.Range.Start);
         var index = BindExpression(indexExpr.Index);
-        if (ContainsStringNumberRecord(obj.Type))
-        {
-            bool ordinary = obj.Type is TsStringNumberRecordType && !indexExpr.IsNullConditional &&
-                indexExpr.Index is LiteralExpressionSyntax
-                    { Token: { Kind: TokenKind.StringLiteral, Value: string recordKey, IsTemplateText: false } } &&
-                IsOrdinaryRecordKey(recordKey);
-            if (!ordinary)
-                ReportUnsupportedRecordRead(indexExpr.Range.Start);
-            return new BoundIndexExpression(obj, index, ordinary ? TsType.Number : TsType.Void, indexExpr.IsNullConditional)
-            {
-                IsSourceIndexRead = true
-            };
-        }
         var indexType = WidenLiteralType(index.Type);
         var objType = EffectiveIndexReceiver(obj.Type, indexExpr.IsNullConditional);
 
@@ -9162,7 +9058,7 @@ public sealed partial class Binder
             return enumType;
 
         if (exactRecord)
-            return TsStringNumberRecordType.Instance;
+            return new TsRecordType(TsType.String, TsType.Number);
 
         if (named.Name == "Record")
             return ResolveRecordType(named);
@@ -9179,8 +9075,8 @@ public sealed partial class Binder
         return new TsClassType(named.Name);
     }
 
-    // RT-37: `Record<K, V>` (not the exact `Record<string, number>`, which stays TsStringNumberRecordType, and only
-    // when no user declaration named Record shadows it: those return earlier in ResolveNamedType).
+    // RT-37: `Record<K, V>` (including the exact `Record<string, number>`, RT-42), only when no user declaration
+    // named Record shadows it: those return earlier in ResolveNamedType).
     private TsType ResolveRecordType(NamedTypeSyntax named)
     {
         if (named.TypeArguments.Count != 2)

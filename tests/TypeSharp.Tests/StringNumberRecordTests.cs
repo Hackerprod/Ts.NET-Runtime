@@ -6,11 +6,13 @@ using Xunit;
 
 namespace TypeSharp.Tests;
 
+// GC-13 introduced a restricted `Record<string, number>` (reads and whole-value assignment only).
+// RT-42 folded it into the general `TsRecordType` (RT-37): the same literal/copy/shadowing contracts
+// hold, but dynamic keys, `?.`, computed keys, spreads and entry writes are now ordinary operations.
 public sealed class StringNumberRecordTests
 {
     private const string Declaration = "const counts: Record<string, number> = { apples: 2, bananas: 5 };";
-    private const string WriteError = "supports reads and plain whole-value assignment only";
-    private const string ReadError = "reads require an exact, non-optional receiver and an ordinary static text key";
+    private const string EntryError = "Property 'apples'";
 
     [Fact]
     public async Task ReadsOrdinaryNumericEntriesThroughDotAndBracket()
@@ -39,11 +41,12 @@ public sealed class StringNumberRecordTests
     [Fact]
     public async Task RejectsIncompatibleValuesAndKeepsReadsNumeric()
     {
+        // Same rejection; only the wording changed (`Record entry 'apples'` -> the general literal message).
         Rejects(Script("""const counts: Record<string, number> = { apples: "two", bananas: 5 }; return 11;"""),
-            "Record entry 'apples'", "string", "'number'");
+            EntryError, "''two''", "'number'");
         foreach (var source in new[] { "true", "{ label: 3 }", "label", "null" })
             Rejects(Script($$"""const label: string = "two"; const counts: Record<string, number> = { apples: {{source}} }; return 11;"""),
-                "Record entry 'apples'", "'number'");
+                EntryError, "'number'");
         foreach (var read in new[] { """counts["apples"]""", "counts.apples" })
             Rejects(Script(Declaration + $$"""const a: string = {{read}}; return 13;"""), "number", "string");
 
@@ -75,72 +78,78 @@ public sealed class StringNumberRecordTests
         Rejects("""
             function read(source: Record<string, number>): number { return source.apples; }
             export function main(): number { return read({ apples: "two" }); }
-            """, "Record entry 'apples'");
+            """, EntryError);
         Rejects("""
             function make(): Record<string, number> { return { apples: "two" }; }
             export function main(): number { return 0; }
-            """, "Record entry 'apples'");
+            """, EntryError);
         Rejects(Script("""let target: Record<string, number> = { apples: 2 }; target = { apples: "two" }; return 0;"""),
-            "Record entry 'apples'");
+            EntryError);
         Rejects(Script("""let target: Record<string, number> = {}; const source = { apples: "two" }; target = source; return 0;"""),
             "Cannot assign 'Object' to variable of type 'Record<string, number>'", recordInitializer: false);
-        foreach (var access in new[] { "counts[key]", "counts?.apples", """counts?.["apples"]""" })
-            Rejects(Script(Declaration + "let key: string = 'apples'; return " + access + ";"), ReadError);
-        foreach (var cast in new[] { "Record<string, number> | null", "Record<string, number> | string" })
-        {
-            foreach (var access in new[] { "counts.apples", """counts["apples"]""", "counts?.apples", """counts?.["apples"]""" })
-                Rejects($$"""
-                    function read(counts: {{cast}}): number { return {{access}}; }
-                    export function main(): number { return 0; }
-                    """, ReadError);
-            Rejects(Script($"const value: {cast} = {{ apples: 2 }}; return 0;"),
-                "literal requires an exact, unwrapped Record context");
-            Rejects($$"""
-                function read(counts: {{cast}}): number { return 25; }
-                export function main(): number { return read({ apples: 2 }); }
-                """, "literal requires an exact, unwrapped Record context");
-        }
-        Rejects(Script("""const counts: Record<string, number> = { ["apples"]: 2 }; return 0;"""),
-            "require ordinary static text keys");
-        Rejects(Script("const source = { apples: 2 }; const counts: Record<string, number> = { ...source }; return 0;"),
-            "require ordinary static text keys");
+
+        // GC-13 rejected these reads; as a general Record they are ordinary. An absent key still reads
+        // as undefined at runtime (RT-25), so the static `number` is optimistic (see the arithmetic test).
+        await Runs(2, Script(Declaration + "let key: string = 'apples'; return counts[key];"));
+        await Runs(2, Script(Declaration + "return counts?.apples ?? 0;"));
+        await Runs(5, Script(Declaration + """return counts?.["bananas"] ?? 0;"""));
+        await Runs(7, Script(Declaration + "const k1: string = 'apples'; const k2: string = 'bananas'; return counts[k1] + counts[k2];"));
+        // A nullable receiver still has no direct member access.
+        Rejects("""
+            function read(counts: Record<string, number> | null): number { return counts.apples; }
+            export function main(): number { return 0; }
+            """, "No member 'apples'");
+        Rejects("""
+            function read(counts: Record<string, number> | string): number { return counts.apples; }
+            export function main(): number { return 0; }
+            """, "No member 'apples'");
+        await Runs(25, """
+            function read(counts: Record<string, number> | null): number { return counts?.["apples"] ?? 25; }
+            export function main(): number { return read(null); }
+            """);
+        await Runs(2, Script("const value: Record<string, number> | null = { apples: 2 }; return value?.apples ?? 0;"));
+        await Runs(25, """
+            function read(counts: Record<string, number> | null): number { return counts === null ? 25 : 0; }
+            export function main(): number { return read({ apples: 2 }) + 25; }
+            """);
+        // Computed keys and spreads in literals are ordinary now.
+        await Runs(2, Script("""const counts: Record<string, number> = { ["apples"]: 2 }; return counts.apples;"""));
+        await Runs(2, Script("const source = { apples: 2 }; const counts: Record<string, number> = { ...source }; return counts.apples;"));
     }
 
     [Fact]
     public async Task WritesOrdinaryNumericEntriesWithoutWidening()
     {
         const string start = "let counts: Record<string, number> = { apples: 2 };";
+        // Entry writes were rejected under GC-13; they are plain stores now.
         foreach (var target in new[] { "counts.apples", """counts["apples"]""" })
         {
-            foreach (var suffix in new[] { " = 5", """ = "words" """, " **= 3", """ **= "words" """, "++", "--" })
-                Rejects(Script(start + target + suffix + "; return 0;"), WriteError);
-            Rejects(Script(start + "++" + target + "; return 0;"), WriteError);
-            Rejects(Script(start + "delete " + target + "; return 0;"), WriteError);
-            Rejects(Script(start + "[" + target + "] = [5]; return 0;"), WriteError);
+            await Runs(5, Script(start + target + " = 5; return counts.apples;"));
+            await Runs(8, Script(start + target + " **= 3; return counts.apples;"));
+            await Runs(3, Script(start + target + "++; return counts.apples;"));
+            await Runs(1, Script(start + target + "--; return counts.apples;"));
+            await Runs(3, Script(start + "++" + target + "; return counts.apples;"));
+            await Runs(1, Script(start + "delete " + target + "; return counts.apples === undefined ? 1 : 0;"));
+            await Runs(5, Script(start + "[" + target + "] = [5]; return counts.apples;"));
+            // Widening is still refused: the entry is a number.
+            Rejects(Script(start + target + """ = "words"; return 0;"""),
+                "Cannot assign ''words'' to variable of type 'number'");
         }
-        foreach (var operation in new[] { "counts **= 3", """counts **= "words" """, "++counts", "counts--",
-                     "delete counts", "[counts] = [{ apples: 5 }]" })
-            Rejects(Script(start + operation + "; return 0;"), WriteError);
+        // The variable itself is still a Record, not a number.
+        Rejects(Script(start + "counts **= 3; return 0;"), "Cannot assign 'number' to variable of type 'Record<string, number>'");
         Rejects("""
             function change(counts: Record<string, number>): number { counts **= 5; return 0; }
             export function main(): number { return 0; }
-            """, WriteError);
+            """, "Cannot assign 'number' to variable of type 'Record<string, number>'");
         Rejects("""
             class Holder { entry: Record<string, number>; }
             function change(holder: Holder): number { holder.entry **= 5; return 0; }
             export function main(): number { return 0; }
-            """, WriteError);
+            """, "Cannot assign 'number' to variable of type 'Record<string, number>'");
         Rejects("""
             function change(items: Record<string, number>[]): number { items[0] **= 5; return 0; }
             export function main(): number { return 0; }
-            """, WriteError);
-        Rejects("""
-            class Holder { entry: Record<string, number>; }
-            function clear(holder: Holder, items: Record<string, number>[]): number {
-                delete holder.entry; delete items[0]; return 0;
-            }
-            export function main(): number { return 0; }
-            """, WriteError);
+            """, "Cannot assign 'number' to variable of type 'Record<string, number>'");
         Rejects(Script(Declaration + "counts = { apples: 4 }; return 0;"), "Cannot assign to const variable 'counts'");
         await Runs(25, Script("""const plain = { apples: 1 }; plain.apples++; plain["apples"] **= 2; return plain.apples * 5 + 5;"""));
     }
@@ -151,7 +160,7 @@ public sealed class StringNumberRecordTests
         await Runs(25, "type Counts = Record<string, number>;" +
             Script("""const counts: Counts = { apples: 2, bananas: 5 }; return counts.apples * 10 + counts["bananas"];"""));
         Rejects("type Counts = Record<string, number>;" +
-            Script("""const counts: Counts = { apples: "two" }; return 0;"""), "Record entry 'apples'");
+            Script("""const counts: Counts = { apples: "two" }; return 0;"""), EntryError);
         foreach (var definition in new[]
         {
             "type Record<K, V> = { apples: K; bananas: V; };",

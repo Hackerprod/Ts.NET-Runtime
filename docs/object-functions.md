@@ -85,7 +85,9 @@ and prepends `const|let <pattern> = <synthetic>` to the body, so closures
 capture a fresh binding per iteration and defaults (`[k, v = 0]`) and rest
 work as in declarations. Constructors and accessors reject pattern
 parameters; `for ([a, b] of x)` (no declaration) and `for...in` patterns are
-not supported.
+not supported. Object patterns accept shorthand defaults (`{ a = 5 }`, RT-39) and
+a default applies to `undefined` only, never to `null`; see
+[`lexer-patterns-records.md`](lexer-patterns-records.md).
 
 ## Host exception
 

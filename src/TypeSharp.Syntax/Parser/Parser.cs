@@ -2321,12 +2321,16 @@ public sealed class Parser
         {
             var token = Advance();
             var opaque = (TemplateRegex)token.Value!;
+            // The token spans the whole literal on one line: the range ends on its last character.
+            var last = new SourceLocation(token.Location.Source, token.Location.Line,
+                token.Location.Column + token.Text.Length - 1, token.Location.Offset + token.Text.Length - 1);
             return new RegexLiteralExpressionSyntax(opaque.Pattern, opaque.Flags,
-                new SourceRange(token.Location, token.Location));
+                new SourceRange(token.Location, last));
         }
 
-        if (Check(TokenKind.Slash))
+        if (Check(TokenKind.Slash) || Check(TokenKind.SlashEquals))
         {
+            // Fallback only: the lexer already scans regex literals where one can start.
             var regex = TryParseRegexLiteral();
             if (regex != null)
                 return regex;
@@ -2543,6 +2547,7 @@ public sealed class Parser
     {
         var slash = Advance();
         var pattern = new System.Text.StringBuilder();
+        if (slash.Kind == TokenKind.SlashEquals) pattern.Append('='); // `/=` opens a pattern starting with `=`
         int classDepth = 0;
         bool oddBackslashes = false;
         Token? previousBackslash = null;
@@ -2859,6 +2864,24 @@ public sealed class Parser
             else
             {
                 value = new IdentifierExpressionSyntax(key, new SourceRange(keyStart, Peek(-1).Location));
+                if (consumedName && Check(TokenKind.Equals) && IsObjectShorthandIdentifier(keyToken.Kind))
+                {
+                    // RT-39: `{ a = 5 }` is only valid as a destructuring pattern. It is parsed as the
+                    // same `a = 5` assignment shape that `{ a: x = 5 }` has. When the literal is not
+                    // later reinterpreted as a pattern, the diagnostic below stays (it shares the
+                    // owner map of the separator diagnostics, which pattern parsing discards).
+                    var equals = Advance();
+                    var initializer = ParseAssignment();
+                    value = new AssignmentExpressionSyntax(value, equals, initializer,
+                        new SourceRange(keyStart, initializer.Range.End));
+                    textualDataProperty = false;
+                    var shorthandDiagnostic = new Diagnostic(DiagnosticSeverity.Error,
+                        "Invalid shorthand property initializer: `{ a = value }` is only valid in a destructuring pattern",
+                        equals.Location);
+                    Diagnostics.Add(shorthandDiagnostic);
+                    (_objectSeparatorOwners ??= new Dictionary<Diagnostic, int>(ReferenceEqualityComparer.Instance))
+                        .Add(shorthandDiagnostic, openBrace.Location.Offset);
+                }
             }
             var propRange = new SourceRange(Peek(-1).Location, Peek().Location);
             properties.Add(new ObjectPropertySyntax(key, value, propRange)

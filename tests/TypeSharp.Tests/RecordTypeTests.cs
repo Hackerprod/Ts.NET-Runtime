@@ -2,7 +2,7 @@ using Xunit;
 
 namespace TypeSharp.Tests;
 
-// RT-37 phase 1: Record<K, V> beyond the exact Record<string, number> (TsStringNumberRecordType stays as is).
+// RT-37 phase 1: Record<K, V>; RT-42 folded the exact Record<string, number> into the same type.
 public sealed class RecordTypeTests
 {
     private const string Http = """

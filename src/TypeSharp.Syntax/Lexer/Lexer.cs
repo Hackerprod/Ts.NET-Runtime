@@ -98,9 +98,24 @@ public sealed class Lexer
         int previousTokenEndOffset = 0;
         while (_position < _source.Length)
         {
-            var token = ReadNextToken();
+            // RT-41: a `/` that cannot be a division (decided from the previous significant
+            // token) starts a regular expression literal, scanned here as raw source so that
+            // quotes, backticks, `//` and `/=` inside it never reach the ordinary scanner.
+            var token = Peek() == '/' && Peek(1) is not ('/' or '*') && RegexAllowedAfter(tokens) &&
+                TryReadRegexLiteral(CurrentLocation(), out var regex)
+                ? regex
+                : ReadNextToken();
             if (token.Kind != TokenKind.Whitespace && token.Kind != TokenKind.Comment && token.Kind != TokenKind.NewLine)
             {
+                if (token.Kind == TokenKind.OpenParen)
+                    _parens.Push(tokens.Count == 0 ? ParenKind.Plain : tokens[^1].Kind switch
+                    {
+                        TokenKind.IfKeyword or TokenKind.WhileKeyword => ParenKind.Control,
+                        TokenKind.ForKeyword => ParenKind.For,
+                        _ => ParenKind.Plain
+                    });
+                else if (token.Kind == TokenKind.CloseParen && _parens.Count > 0 && _parens.Pop() != ParenKind.Plain)
+                    _controlCloseParens.Add(token.Location.Offset);
                 if (token.Kind == TokenKind.Bang && previousTokenEndLine is int endLine)
                     token.HasPrecedingLineTerminator = token.Location.Line != endLine;
                 int gap = token.Location.Offset - previousTokenEndOffset;
@@ -114,6 +129,60 @@ public sealed class Lexer
         }
         tokens.Add(new Token(TokenKind.EOF, "", CurrentLocation()));
         return tokens;
+    }
+
+    private enum ParenKind { Plain, Control, For }
+
+    // Open parentheses, innermost last, and the offsets of the `)` that closed an
+    // `if (`, `while (` or `for (` head (a regex, not a division, may follow those).
+    private readonly Stack<ParenKind> _parens = new();
+    private readonly HashSet<int> _controlCloseParens = new();
+
+    private bool IsControlClose(Token token) =>
+        token.Kind == TokenKind.CloseParen && _controlCloseParens.Contains(token.Location.Offset);
+
+    // Regex-vs-division from the previous significant token. Contextual words: `of` is a
+    // keyword token everywhere, so it only introduces an operand inside a `for (` head
+    // (`const of = 1; of / 2` stays a division); `yield`/`await` are always operators here.
+    private bool RegexAllowedAfter(List<Token> tokens)
+    {
+        if (tokens.Count == 0) return true;
+        var prev = tokens[^1];
+        if (tokens.Count > 1 && tokens[^2].Kind is TokenKind.Dot or TokenKind.QuestionDot)
+            return false; // o.return / 2
+        switch (prev.Kind)
+        {
+            case TokenKind.Identifier:
+                return prev.Text is "typeof" or "instanceof"; // word operators are identifier tokens here
+            case TokenKind.TypeIdentifier or TokenKind.StringLiteral or TokenKind.IntegerLiteral
+                or TokenKind.FloatLiteral or TokenKind.BytesLiteral or TokenKind.TrueLiteral
+                or TokenKind.FalseLiteral or TokenKind.NullLiteral or TokenKind.TemplateLiteral
+                or TokenKind.TemplateRegex or TokenKind.CloseBracket or TokenKind.ThisKeyword
+                or TokenKind.SuperKeyword or TokenKind.PlusPlus or TokenKind.MinusMinus:
+                return false;
+            case TokenKind.CloseParen:
+                return IsControlClose(prev);
+            case TokenKind.Bang:
+                // `x! / 2` (non-null assertion) is a division; `if (x) !/z/.test(s)` and
+                // `typeof !/z/` are not. A line break makes the `!` a prefix operator.
+                if (tokens.Count < 2 || prev.HasPrecedingLineTerminator) return true;
+                var before = tokens[^2];
+                return !(before.Kind is TokenKind.CloseBracket ||
+                         before.Kind == TokenKind.Identifier && before.Text is not ("typeof" or "instanceof") ||
+                         before.Kind == TokenKind.CloseParen && !IsControlClose(before));
+            case TokenKind.OfKeyword:
+                return _parens.Count > 0 && _parens.Peek() == ParenKind.For;
+            case TokenKind.ReturnKeyword or TokenKind.VoidKeyword or TokenKind.DeleteKeyword
+                or TokenKind.InKeyword or TokenKind.InstanceofKeyword or TokenKind.ThrowKeyword
+                or TokenKind.CaseKeyword or TokenKind.DoKeyword or TokenKind.ElseKeyword
+                or TokenKind.YieldKeyword or TokenKind.AwaitKeyword or TokenKind.DefaultKeyword
+                or TokenKind.NewKeyword:
+                return true;
+            default:
+                // Punctuation and operators (OpenParen..QuestionQuestionEquals, which includes `}`);
+                // any other keyword-like token (get, set, type, number, ...) reads as a name.
+                return prev.Kind is >= TokenKind.OpenParen and <= TokenKind.QuestionQuestionEquals;
+        }
     }
 
     private Token ReadNextToken()
@@ -726,7 +795,7 @@ public sealed class Lexer
             }
 
             var token = operand && Peek() == '/' && Peek(1) is not ('/' or '*') &&
-                TryReadTemplateRegex(start, out var regex) ? regex : ReadNextToken();
+                TryReadRegexLiteral(start, out var regex) ? regex : ReadNextToken();
             if (token.Kind is TokenKind.Whitespace or TokenKind.Comment or TokenKind.NewLine)
                 continue;
             if (token.Kind == TokenKind.OpenBrace) braces++;
@@ -756,9 +825,10 @@ public sealed class Lexer
         return false;
     }
 
-    // Only used inside a substitution at an operand boundary. Keep regex text opaque
-    // to the brace scanner, including brackets and escaped delimiters.
-    private bool TryReadTemplateRegex(SourceLocation start, out Token token)
+    // Scans `/body/flags` at an operand boundary (main token loop and template substitutions).
+    // The regex text stays opaque, including brackets, quotes and escaped delimiters. Fails
+    // (the caller then lexes a division) when no closing `/` precedes the end of the line.
+    private bool TryReadRegexLiteral(SourceLocation start, out Token token)
     {
         token = null!;
         bool inClass = false, escaped = false;
@@ -856,7 +926,9 @@ public sealed class Lexer
             '?' => Peek() switch
             {
                 '.' when Peek(1) is not (>= '0' and <= '9') => AdvanceAnd(TokenKind.QuestionDot, "?."),
-                '?' => AdvanceAnd(TokenKind.QuestionQuestion, "??"),
+                '?' => Peek(1) == '='
+                    ? AdvanceAnd(TokenKind.QuestionQuestionEquals, "??=")
+                    : AdvanceAnd(TokenKind.QuestionQuestion, "??"),
                 _ => new Token(TokenKind.Question, "?", start)
             },
             '+' => Peek() switch
@@ -894,13 +966,17 @@ public sealed class Lexer
             },
             '&' => Peek() switch
             {
-                '&' => AdvanceAnd(TokenKind.AmpersandAmpersand, "&&"),
+                '&' => Peek(1) == '='
+                    ? AdvanceAnd(TokenKind.AmpersandAmpersandEquals, "&&=")
+                    : AdvanceAnd(TokenKind.AmpersandAmpersand, "&&"),
                 '=' => AdvanceAnd(TokenKind.AmpersandEquals, "&="),
                 _ => new Token(TokenKind.Ampersand, "&", start)
             },
             '|' => Peek() switch
             {
-                '|' => AdvanceAnd(TokenKind.PipePipe, "||"),
+                '|' => Peek(1) == '='
+                    ? AdvanceAnd(TokenKind.PipePipeEquals, "||=")
+                    : AdvanceAnd(TokenKind.PipePipe, "||"),
                 '=' => AdvanceAnd(TokenKind.PipeEquals, "|="),
                 _ => new Token(TokenKind.Pipe, "|", start)
             },
