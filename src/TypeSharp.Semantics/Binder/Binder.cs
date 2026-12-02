@@ -5182,10 +5182,11 @@ public sealed partial class Binder
             return BindBranch(binary.Right, expected);
         }
 
-        return BindExpressionWithTemporaryNarrowings(
-            binary.Right,
+        // RT-46: the expected type also reaches a fresh literal on the narrowed right side (`x || [1, 2]`, x: number[] | null).
+        return BindWithTemporaryNarrowings(
             new List<NullCheckNarrowing> { narrowing },
-            binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand);
+            binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand,
+            () => BindBranch(binary.Right, expected));
     }
 
     private BoundNode BindExpressionWithTemporaryType(ExpressionSyntax expression, Symbol symbol, TsType type)
@@ -5903,6 +5904,10 @@ public sealed partial class Binder
                      expectedType != null &&
                      !ContainsUnresolvedTypeParameter(expectedType))
                 result.Add(BindArrayLiteral(arrLit, expectedType));
+            else if (expectedType != null &&
+                     !ContainsUnresolvedTypeParameter(expectedType) &&
+                     IsFreshLiteralContext(arguments[i]))
+                result.Add(BindExpressionWithExpectedType(arguments[i], expectedType));
             else
                 result.Add(BindExpression(arguments[i]));
 
@@ -6816,7 +6821,8 @@ public sealed partial class Binder
         MarkIndexReferenceRoot(target);
         var value = target is BoundIndexExpression or BoundMemberAccessExpression && IsRecordSlotOf(target)
             ? BindExpressionWithExpectedType(assign.Value, target.Type)
-            : assign.OperatorToken.Kind == TokenKind.Equals && target.Type is not TsAnyType &&
+            : assign.OperatorToken.Kind is TokenKind.Equals or TokenKind.PipePipeEquals or TokenKind.AmpersandAmpersandEquals
+                  or TokenKind.QuestionQuestionEquals && target.Type is not TsAnyType &&
               IsFreshLiteralContext(assign.Value)
                 ? BindExpressionWithExpectedType(assign.Value, DeclaredTypeOfWriteTarget(target))
                 : BindExpression(assign.Value);
@@ -7643,12 +7649,12 @@ public sealed partial class Binder
     }
 
     // RT-46: the expected type reaches only fresh array/object literals (directly or through
-    // `?:`, `??`, `||`), never an existing variable, so arrays stay invariant (no int32[] -> number[]).
+    // `?:`, `??`, `||`, `&&`), never an existing variable, so arrays stay invariant (no int32[] -> number[]).
     private static bool IsFreshLiteralContext(ExpressionSyntax expression) => expression switch
     {
         ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax => true,
         ConditionalExpressionSyntax c => IsFreshLiteralContext(c.WhenTrue) || IsFreshLiteralContext(c.WhenFalse),
-        BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe } b =>
+        BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe or TokenKind.AmpersandAmpersand } b =>
             IsFreshLiteralContext(b.Right),
         _ => false
     };
@@ -7703,7 +7709,7 @@ public sealed partial class Binder
         {
             ConditionalExpressionSyntax conditional when IsFreshLiteralContext(conditional) =>
                 BindConditional(conditional, expectedType),
-            BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe } binary
+            BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe or TokenKind.AmpersandAmpersand } binary
                 when IsFreshLiteralContext(binary.Right) => BindBinary(binary, expectedType),
             ObjectLiteralExpressionSyntax nested => BindObjectLiteral(nested, unwrappedExpectedType),
             LambdaExpressionSyntax lambda when unwrappedExpectedType is TsFunctionType fnType =>

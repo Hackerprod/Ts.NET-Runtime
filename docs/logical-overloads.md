@@ -27,3 +27,7 @@ En ejecución `||` y `&&` siempre devolvieron un operando (`0 || 5` es `5`, `"" 
 - Ni `x = x || d` ni `x ||= d` estrechan el tipo de `x` después (`let x: number | null = null; x ||= 3; x + 1` sigue fallando); es RT-10. Con arreglos usar `(a ||= [4]).length`.
 - La aritmética sobre una unión de literales (`1 | 2`) no existe en el motor (ya fallaba en la base); por eso los literales frescos se ensanchan.
 - Un literal fresco solo se mantiene como literal si el tipo esperado tiene miembros literales.
+
+## RT-46: tipo esperado a través de `||`, `&&`, `??` y en argumentos
+
+El tipo esperado llega a un literal fresco (arreglo u objeto) en el lado derecho de `||`, `&&` y `??`, también cuando el lado izquierdo estrecha (`x || [1, 2]` con `x: number[] | null`), y a `||=`, `&&=` y `??=` (`a ||= [4]` con `a: number[] | null`). En posición de argumento el tipo del parámetro llega a `a || [1, 2, 3]`, `a && [1, 2]`, `a ?? [..]` y `c ? [1] : [2, 3]` (antes `Argument 1: cannot assign 'number[] | int32[]'`). Los arreglos siguen siendo invariantes: una variable `int32[]` no se acepta como `number[]`, y `string[] = [1]` sigue fallando. `g(a && [1, 2])` con `g(x: number[])` sigue siendo error porque `null` no es `number[]` (como en tsc).
