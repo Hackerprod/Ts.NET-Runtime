@@ -444,6 +444,9 @@ public sealed class Binder
     private TsClassType? _currentClassType;
     private BoundReceiver? _currentReceiver;
     private int _receiverCounter;
+    // Receivers of object-literal shorthand methods: `this` there is not bound to the literal yet.
+    private readonly HashSet<BoundReceiver> _shorthandMethodReceivers = new();
+    private readonly HashSet<InterfaceDeclarationSyntax> _resolvedInterfaceExtends = new();
     private static readonly BoundReceiver AbsentReceiver = new(BoundReceiverKind.Absent);
     private static readonly BoundReceiver ForbiddenStaticReceiver = new(BoundReceiverKind.ForbiddenStaticField);
 
@@ -1617,6 +1620,7 @@ public sealed class Binder
             {
                 var ifaceType = _interfaceTypes[iface.Name];
                 PushTypeParameters(iface.GenericParameters);
+                ResolveExtendedInterfaces(iface, ifaceType);
                 foreach (var m in iface.Members)
                 {
                     if (m is FieldDeclarationSyntax field)
@@ -1631,7 +1635,10 @@ public sealed class Binder
                             ResolveType(method.ReturnType) ?? TsType.Void,
                             method.Parameters.Select(CreateTypeParameter).ToList());
                         interfaceMethod.TypeParameters.AddRange(method.GenericParameters.Select(CreateTypeParameterType));
-                        ifaceType.Methods[method.Name] = interfaceMethod;
+                        if (method.IsOptional)
+                            ifaceType.Properties[method.Name] = OptionalMethodProperty(interfaceMethod);
+                        else
+                            ifaceType.Methods[method.Name] = interfaceMethod;
                         PopTypeParameters();
                     }
                 }
@@ -1806,6 +1813,8 @@ public sealed class Binder
 
         var ownedReceiver = !lambda.IsOrdinaryFunction ? null : NewReceiver(
             BoundReceiverKind.OrdinaryInvocation, TsType.Any, lambda.Range, _functionDepth);
+        if (ownedReceiver != null && lambda.IsMethodShorthand)
+            _shorthandMethodReceivers.Add(ownedReceiver);
         var previousReceiver = ownedReceiver != null ? EnterReceiver(ownedReceiver) : default;
 
         using var promiseMask = new PromiseValueMask(this,
@@ -2735,6 +2744,45 @@ public sealed class Binder
         }
     }
 
+    // `interface B extends A, C<T>`: records the bases on the type (member lookup, keys and
+    // assignability already walk ExtendedInterfaces). Cycles and non-interface bases are diagnosed
+    // and the offending edge is dropped so every walk stays finite.
+    // `open?(c): R` is an optional function-typed property: absent in a literal is fine, calls need `?.()`.
+    private static TsProperty OptionalMethodProperty(TsMethod method) =>
+        new(method.Name, new TsNullableType(new TsFunctionType(method.Parameters, method.ReturnType)));
+
+    private void ResolveExtendedInterfaces(InterfaceDeclarationSyntax iface, TsInterfaceType ifaceType)
+    {
+        if (iface.ExtendedInterfaces.Count == 0 || !_resolvedInterfaceExtends.Add(iface))
+            return;
+        foreach (var baseSyntax in iface.ExtendedInterfaces)
+        {
+            var resolved = ResolveType(baseSyntax);
+            var baseInterface = (resolved is TsGenericType generic ? generic.Definition : resolved) as TsInterfaceType;
+            if (baseInterface == null)
+            {
+                _diagnostics.Error($"An interface can only extend an interface; '{resolved.Name}' is not one",
+                    baseSyntax.Range.Start);
+                continue;
+            }
+            if (ReferenceEquals(baseInterface, ifaceType) || InterfaceExtends(baseInterface, ifaceType))
+            {
+                _diagnostics.Error($"Interface '{iface.Name}' circularly extends itself", baseSyntax.Range.Start);
+                continue;
+            }
+            if (!ifaceType.ExtendedInterfaces.Contains(baseInterface))
+                ifaceType.ExtendedInterfaces.Add(baseInterface);
+        }
+    }
+
+    private static bool InterfaceExtends(TsInterfaceType candidate, TsInterfaceType target)
+    {
+        foreach (var extended in candidate.ExtendedInterfaces.OfType<TsInterfaceType>())
+            if (ReferenceEquals(extended, target) || InterfaceExtends(extended, target))
+                return true;
+        return false;
+    }
+
     private BoundInterfaceDeclaration BindInterface(InterfaceDeclarationSyntax iface)
     {
         if (!_interfaceTypes.TryGetValue(iface.Name, out var ifaceType))
@@ -2750,6 +2798,7 @@ public sealed class Binder
 
         _symbolTable.Define(sym);
         PushTypeParameters(iface.GenericParameters);
+        ResolveExtendedInterfaces(iface, ifaceType);
 
         foreach (var member in iface.Members)
         {
@@ -2768,7 +2817,10 @@ public sealed class Binder
                 var tsMethod = new TsMethod(method.Name, returnType,
                     method.Parameters.Select(CreateTypeParameter).ToList());
                 tsMethod.TypeParameters.AddRange(method.GenericParameters.Select(CreateTypeParameterType));
-                ifaceType.Methods[method.Name] = tsMethod;
+                if (method.IsOptional)
+                    ifaceType.Properties[method.Name] = OptionalMethodProperty(tsMethod);
+                else
+                    ifaceType.Methods[method.Name] = tsMethod;
                 PopTypeParameters();
             }
         }
@@ -3405,9 +3457,11 @@ public sealed class Binder
     {
         if (!isAsync)
             return declaredReturnType;
-        return declaredReturnType is TsPromiseType
+        // Promise<Awaited<C>>: an async function declared `R | Promise<R>` yields Promise<R>.
+        var awaited = TsType.AwaitedType(declaredReturnType);
+        return declaredReturnType is TsPromiseType declaredPromise && ReferenceEquals(awaited, declaredPromise.ElementType)
             ? declaredReturnType
-            : new TsPromiseType(declaredReturnType);
+            : new TsPromiseType(awaited);
     }
 
     private static TsType BodyReturnType(TsType functionReturnType, bool isAsync)
@@ -5768,14 +5822,14 @@ public sealed class Binder
         }
         else if (objType is TsInterfaceType ifaceType)
         {
-            if (ifaceType.Properties.TryGetValue(member.MemberName, out var prop))
+            if (ifaceType.TryFindProperty(member.MemberName, out var prop))
             {
                 memberSym = new PropertySymbol(member.MemberName, TsType.Substitute(prop.Type, genericMap), member.Range)
                 {
                     IsReadonly = prop.IsReadonly
                 };
             }
-            else if (ifaceType.Methods.TryGetValue(member.MemberName, out var method))
+            else if (ifaceType.TryFindMethod(member.MemberName, out var method))
             {
                 memberSym = CreateMethodSymbol(method, null, member.Range, genericMap);
             }
@@ -6545,6 +6599,10 @@ public sealed class Binder
     private BoundThisExpression BindThis(ThisExpressionSyntax thisExpr)
     {
         var receiver = _currentReceiver ?? AbsentReceiver;
+        if (_shorthandMethodReceivers.Contains(receiver))
+            _diagnostics.Error(
+                "'this' inside an object literal method is not supported yet; capture the object in a variable or use a function-typed property",
+                thisExpr.Range.Start);
         var type = receiver.Symbol?.Type ?? new TsClassType("Unknown");
         if (_inStaticInitializer)
         {
@@ -6576,10 +6634,8 @@ public sealed class Binder
     {
         var expr = TryBindImmediateNativePromiseResolve(awaitExpr.Expression) ?? BindExpression(awaitExpr.Expression);
 
-        if (expr.Type is TsPromiseType promiseType)
-        {
-            return new BoundAwaitExpression(expr, promiseType.ElementType);
-        }
+        if (TsType.ContainsPromise(expr.Type))
+            return new BoundAwaitExpression(expr, TsType.AwaitedType(expr.Type));
 
         _diagnostics.Warning("Awaiting non-promise type", awaitExpr.Range.Start);
         return new BoundAwaitExpression(expr, expr.Type);
@@ -6664,11 +6720,11 @@ public sealed class Binder
                 }
 
                 TsType expectedPropertyType;
-                if (ifaceType.Properties.TryGetValue(prop.Key, out var ifaceProp))
+                if (ifaceType.TryFindProperty(prop.Key, out var ifaceProp))
                 {
                     expectedPropertyType = TsType.Substitute(ifaceProp.Type, genericMap);
                 }
-                else if (ifaceType.Methods.TryGetValue(prop.Key, out var ifaceMethod))
+                else if (ifaceType.TryFindMethod(prop.Key, out var ifaceMethod))
                 {
                     expectedPropertyType = new TsFunctionType(
                         ifaceMethod.Parameters
@@ -6697,7 +6753,7 @@ public sealed class Binder
                 properties.Add(new BoundObjectPropertyNode(prop.Key, CoerceForBigInt(value, expectedPropertyType), expectedPropertyType));
             }
 
-            foreach (var required in ifaceType.Properties.Values)
+            foreach (var required in ifaceType.AllProperties())
             {
                 if (required.Type is TsNullableType)
                     continue;
@@ -6709,7 +6765,7 @@ public sealed class Binder
                 }
             }
 
-            foreach (var required in ifaceType.Methods.Values)
+            foreach (var required in ifaceType.AllMethods())
             {
                 if (!objLit.Properties.Any(p => p.Key == required.Name))
                 {
@@ -6822,7 +6878,7 @@ public sealed class Binder
         }
         else if (spreadType is TsInterfaceType interfaceType)
         {
-            foreach (var property in interfaceType.Properties.Values)
+            foreach (var property in interfaceType.AllProperties())
                 target.Fields[property.Name] = new TsField(property.Name, property.Type)
                 {
                     IsReadonly = property.IsReadonly,
@@ -7007,7 +7063,7 @@ public sealed class Binder
             receiver = generic.Definition;
         }
         if (receiver is TsInterfaceType ifaceType)
-            return ifaceType.Properties.TryGetValue(name, out var ifaceProperty) &&
+            return ifaceType.TryFindProperty(name, out var ifaceProperty) &&
                 TsType.Substitute(ifaceProperty.Type, map) is TsStringNumberRecordType;
         if (receiver is not TsClassType classType)
             return false;

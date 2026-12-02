@@ -119,6 +119,55 @@ public abstract class TsType : IEquatable<TsType>
     private static TsType UnwrapGenericDefinition(TsType type) =>
         type is TsGenericType generic ? generic.Definition : type;
 
+    /// <summary>
+    /// ECMAScript/TypeScript <c>Awaited&lt;T&gt;</c>: unwraps Promise recursively and maps over union and
+    /// nullable members. any/unknown, type parameters and non-promise types are returned unchanged
+    /// (same instance). Thenable objects are not unwrapped.
+    /// </summary>
+    public static TsType AwaitedType(TsType type)
+    {
+        switch (type)
+        {
+            case TsPromiseType promise:
+                return AwaitedType(promise.ElementType);
+            case TsNullableType nullable:
+            {
+                var inner = AwaitedType(nullable.ElementType);
+                return ReferenceEquals(inner, nullable.ElementType) ? type : new TsNullableType(inner);
+            }
+            case TsUnionType union:
+            {
+                var changed = false;
+                var members = new List<TsType>(union.Types.Count);
+                foreach (var member in union.Types)
+                {
+                    var mapped = AwaitedType(member);
+                    changed |= !ReferenceEquals(mapped, member);
+                    if (mapped is TsUnionType nested)
+                    {
+                        foreach (var n in nested.Types)
+                            if (!members.Contains(n)) members.Add(n);
+                    }
+                    else if (!members.Contains(mapped))
+                        members.Add(mapped);
+                }
+                if (!changed) return type;
+                return members.Count == 1 ? members[0] : new TsUnionType(members);
+            }
+            default:
+                return type;
+        }
+    }
+
+    /// <summary>True when the type is, or contains as a union/nullable member, a Promise.</summary>
+    public static bool ContainsPromise(TsType type) => type switch
+    {
+        TsPromiseType => true,
+        TsNullableType nullable => ContainsPromise(nullable.ElementType),
+        TsUnionType union => union.Types.Any(ContainsPromise),
+        _ => false
+    };
+
     public static IReadOnlyDictionary<string, TsType> CreateGenericMap(
         IReadOnlyList<TsTypeParameter> parameters,
         IReadOnlyList<TsType> arguments)
@@ -143,7 +192,7 @@ public abstract class TsType : IEquatable<TsType>
                 Substitute(map.KeyType, genericArguments),
                 Substitute(map.ValueType, genericArguments)),
             TsNullableType nullable => new TsNullableType(Substitute(nullable.ElementType, genericArguments)),
-            TsPromiseType promise => new TsPromiseType(Substitute(promise.ElementType, genericArguments)),
+            TsPromiseType promise => new TsPromiseType(AwaitedType(Substitute(promise.ElementType, genericArguments))),
             TsUnionType union => new TsUnionType(union.Types.Select(t => Substitute(t, genericArguments)).ToList()),
             TsIntersectionType intersection => new TsIntersectionType(intersection.Types.Select(t => Substitute(t, genericArguments)).ToList()),
             TsFunctionType function => new TsFunctionType(
@@ -532,18 +581,79 @@ public sealed class TsInterfaceType : TsType
         Name = name;
     }
 
+    /// <summary>Own property, else the first one found walking the extended interfaces.</summary>
+    public bool TryFindProperty(string name, out TsProperty property) =>
+        TryFindProperty(name, new HashSet<TsInterfaceType>(ReferenceEqualityComparer.Instance), out property);
+
+    /// <summary>Own method, else the first one found walking the extended interfaces.</summary>
+    public bool TryFindMethod(string name, out TsMethod method) =>
+        TryFindMethod(name, new HashSet<TsInterfaceType>(ReferenceEqualityComparer.Instance), out method);
+
+    private bool TryFindProperty(string name, HashSet<TsInterfaceType> seen, out TsProperty property)
+    {
+        property = null!;
+        if (!seen.Add(this)) return false;
+        if (Properties.TryGetValue(name, out property!)) return true;
+        foreach (var extended in ExtendedInterfaces.OfType<TsInterfaceType>())
+            if (extended.TryFindProperty(name, seen, out property)) return true;
+        return false;
+    }
+
+    private bool TryFindMethod(string name, HashSet<TsInterfaceType> seen, out TsMethod method)
+    {
+        method = null!;
+        if (!seen.Add(this)) return false;
+        if (Methods.TryGetValue(name, out method!)) return true;
+        foreach (var extended in ExtendedInterfaces.OfType<TsInterfaceType>())
+            if (extended.TryFindMethod(name, seen, out method)) return true;
+        return false;
+    }
+
+    /// <summary>Own plus inherited properties; a member declared nearer wins.</summary>
+    public IEnumerable<TsProperty> AllProperties()
+    {
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var iface in SelfAndBases())
+            foreach (var property in iface.Properties.Values)
+                if (seenNames.Add(property.Name)) yield return property;
+    }
+
+    /// <summary>Own plus inherited methods; a member declared nearer wins.</summary>
+    public IEnumerable<TsMethod> AllMethods()
+    {
+        var seenNames = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var iface in SelfAndBases())
+            foreach (var method in iface.Methods.Values)
+                if (seenNames.Add(method.Name)) yield return method;
+    }
+
+    private IEnumerable<TsInterfaceType> SelfAndBases()
+    {
+        var seen = new HashSet<TsInterfaceType>(ReferenceEqualityComparer.Instance);
+        var order = new List<TsInterfaceType>();
+        void Visit(TsInterfaceType iface)
+        {
+            if (!seen.Add(iface)) return;
+            order.Add(iface);
+            foreach (var extended in iface.ExtendedInterfaces.OfType<TsInterfaceType>())
+                Visit(extended);
+        }
+        Visit(this);
+        return order;
+    }
+
     public override bool IsAssignableTo(TsType other)
     {
         if (Equals(other)) return true;
         if (other is TsInterfaceType iface)
         {
-            return iface.Properties.All(p =>
-                Properties.ContainsKey(p.Key) &&
-                IsCompatibleWith(Properties[p.Key].Type, p.Value.Type)) &&
-                iface.Methods.All(m =>
-                    Methods.TryGetValue(m.Key, out var method) &&
+            return iface.AllProperties().All(p =>
+                TryFindProperty(p.Name, out var own) &&
+                IsCompatibleWith(own.Type, p.Type)) &&
+                iface.AllMethods().All(m =>
+                    TryFindMethod(m.Name, out var method) &&
                     new TsFunctionType(method.Parameters, method.ReturnType).IsAssignableTo(
-                        new TsFunctionType(m.Value.Parameters, m.Value.ReturnType)));
+                        new TsFunctionType(m.Parameters, m.ReturnType)));
         }
         return false;
     }

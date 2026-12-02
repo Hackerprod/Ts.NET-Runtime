@@ -394,6 +394,8 @@ public sealed class LambdaExpressionSyntax : ExpressionSyntax
     public SyntaxNode Body { get; }
     public bool IsAsync { get; }
     public bool IsOrdinaryFunction { get; init; }
+    /// <summary>Object-literal shorthand method `name(...) {}` desugared to a function expression.</summary>
+    public bool IsMethodShorthand { get; init; }
     internal string? OrdinarySelfName { get; init; }
     public bool IsGenerator { get; }
     public List<GenericParameterSyntax> GenericParameters { get; } = new();
@@ -1008,6 +1010,8 @@ public sealed class PropertyDeclarationSyntax : SyntaxNode
 
 public sealed class MethodDeclarationSyntax : SyntaxNode
 {
+    /// <summary>Interface member declared `name?(...)`; modelled as an optional function-typed property.</summary>
+    public bool IsOptional { get; set; }
     internal bool HasNonPublicAccess { get; init; }
     public string Name { get; }
     public List<ParameterSyntax> Parameters { get; }

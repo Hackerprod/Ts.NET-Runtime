@@ -298,17 +298,25 @@ public sealed class Parser
         var name = ExpectIdentifier();
         var genericParams = ParseGenericParameters();
 
+        var extended = new List<TypeSyntax>();
         if (Check(TokenKind.ExtendsKeyword))
         {
             Advance();
+            do
+            {
+                if (extended.Count > 0) Advance();
+                extended.Add(ParseType());
+            } while (Check(TokenKind.Comma));
         }
 
         var members = ParseClassBody();
-        return new InterfaceDeclarationSyntax(name, members,
+        var declaration = new InterfaceDeclarationSyntax(name, members,
             new SourceRange(ifaceKw.Location, Peek(-1).Location))
         {
             GenericParameters = genericParams,
         };
+        declaration.ExtendedInterfaces.AddRange(extended);
+        return declaration;
     }
 
     private EnumDeclarationSyntax ParseEnumDeclaration(bool hasNonOrdinarySourcePrefix)
@@ -634,6 +642,8 @@ public sealed class Parser
     {
         bool plainName = IsPlainIdentifier(Peek());
         var (name, isPrivateName) = ParseClassMemberName();
+        bool optionalMethod = Check(TokenKind.Question) && Peek(1).Kind is TokenKind.OpenParen or TokenKind.LessThan;
+        if (optionalMethod) Advance();
         bool hasGenericList = Check(TokenKind.LessThan);
         var genericParams = ParseGenericParameters();
 
@@ -653,6 +663,7 @@ public sealed class Parser
             {
                 HasNonPublicAccess = mods.Any(m => m.Token.Kind is TokenKind.PrivateKeyword or TokenKind.ProtectedKeyword)
             };
+            method.IsOptional = optionalMethod;
             method.GenericParameters.AddRange(genericParams);
             if (decorators != null)
                 method.Decorators.AddRange(decorators);
@@ -1973,7 +1984,7 @@ public sealed class Parser
                 Advance();
                 var member = Check(TokenKind.Hash)
                     ? ParseClassMemberName().Name
-                    : ExpectMemberName();
+                    : Check(TokenKind.AsyncKeyword) ? Advance().Text : ExpectMemberName();
                 expr = new MemberAccessExpressionSyntax(expr, member, false,
                     new SourceRange(expr.Range.Start, Peek(-1).Location));
             }
@@ -2597,6 +2608,15 @@ public sealed class Parser
                 continue;
             }
 
+            if (IsObjectMethodShorthandStart())
+            {
+                ParseObjectMethodShorthand(properties);
+                previousNeedsSeparator = false;
+                if (Check(TokenKind.Comma)) Advance();
+                if (_position == loopStart) Advance();
+                continue;
+            }
+
             if (Check(TokenKind.OpenBracket))
             {
                 var computedKeyStart = Advance().Location;
@@ -2661,6 +2681,112 @@ public sealed class Parser
         var closeBrace = Expect(TokenKind.CloseBrace);
         return new ObjectLiteralExpressionSyntax(properties,
             new SourceRange(openBrace.Location, closeBrace.Location));
+    }
+
+    private static bool IsObjectMethodNameToken(TokenKind kind) =>
+        IsMemberNameToken(kind) || kind is TokenKind.AsyncKeyword or TokenKind.StringLiteral or
+            TokenKind.IntegerLiteral or TokenKind.FloatLiteral;
+
+    // Lookahead for `name(`, `name<`, `async name(`, `*name(`, `get|set name(`, `[expr](`.
+    // `get`/`set`/`async` are modifiers only when a property name follows them; otherwise
+    // they are ordinary names (`{ get: 1 }`, `{ get() {} }`, `{ async }`).
+    private bool IsObjectMethodShorthandStart()
+    {
+        int p = 0;
+        var first = Peek(0).Kind;
+        if (first is TokenKind.GetKeyword or TokenKind.SetKeyword or TokenKind.AsyncKeyword)
+        {
+            var next = Peek(1).Kind;
+            if (IsObjectMethodNameToken(next) || next == TokenKind.OpenBracket ||
+                (first == TokenKind.AsyncKeyword && next == TokenKind.Star))
+                p = 1;
+        }
+        if (Peek(p).Kind == TokenKind.Star)
+            p++;
+        if (Peek(p).Kind == TokenKind.OpenBracket)
+        {
+            int depth = 0;
+            while (true)
+            {
+                var kind = Peek(p).Kind;
+                if (kind == TokenKind.EOF) return false;
+                if (kind == TokenKind.OpenBracket) depth++;
+                else if (kind == TokenKind.CloseBracket && --depth == 0) { p++; break; }
+                p++;
+            }
+        }
+        else if (IsObjectMethodNameToken(Peek(p).Kind))
+            p++;
+        else
+            return false;
+        return Peek(p).Kind is TokenKind.OpenParen or TokenKind.LessThan;
+    }
+
+    // `name(params): T { body }` is the function expression `name: function(params): T { body }`
+    // (own `this`, no self-name binding). Accessors and generator methods are diagnosed once.
+    private void ParseObjectMethodShorthand(List<ObjectPropertySyntax> properties)
+    {
+        var start = Peek().Location;
+        bool isAsync = false, isGenerator = false, isAccessor = false;
+        var first = Peek().Kind;
+        if (first is TokenKind.GetKeyword or TokenKind.SetKeyword or TokenKind.AsyncKeyword)
+        {
+            var next = Peek(1).Kind;
+            if (IsObjectMethodNameToken(next) || next == TokenKind.OpenBracket ||
+                (first == TokenKind.AsyncKeyword && next == TokenKind.Star))
+            {
+                Advance();
+                isAsync = first == TokenKind.AsyncKeyword;
+                isAccessor = !isAsync;
+            }
+        }
+        if (Check(TokenKind.Star))
+        {
+            Advance();
+            isGenerator = true;
+        }
+
+        ExpressionSyntax? computedKey = null;
+        string key = string.Empty;
+        if (Check(TokenKind.OpenBracket))
+        {
+            Advance();
+            computedKey = ParseExpression();
+            Expect(TokenKind.CloseBracket);
+        }
+        else if (Check(TokenKind.AsyncKeyword))
+            key = Advance().Text;
+        else
+            key = ExpectObjectPropertyName();
+
+        var genericParams = ParseGenericParameters();
+        var parameters = ParseParameterList();
+        TypeSyntax? returnType = Check(TokenKind.Colon) ? ParseTypeAnnotation() : null;
+        var body = ParseBlock();
+        var range = new SourceRange(start, body.Range.End);
+
+        if (isAccessor)
+        {
+            Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                "Accessors ('get'/'set') in object literals are not supported", start));
+            return;
+        }
+        if (isGenerator)
+        {
+            Diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                "Generator methods in object literals are not supported", start));
+            return;
+        }
+
+        var lambda = new LambdaExpressionSyntax(parameters, returnType, body, isAsync, range)
+        {
+            IsOrdinaryFunction = true,
+            IsMethodShorthand = true,
+        };
+        lambda.GenericParameters.AddRange(genericParams);
+        properties.Add(computedKey != null
+            ? new ComputedObjectPropertySyntax(computedKey, lambda, range)
+            : new ObjectPropertySyntax(key, lambda, range));
     }
 
     private List<ExpressionSyntax> ParseArguments()
@@ -2864,6 +2990,8 @@ public sealed class Parser
                 var other => other?.ToString() ?? token.Text,
             };
         }
+        if (Check(TokenKind.AsyncKeyword))
+            return Advance().Text;
         return ExpectMemberName();
     }
 
