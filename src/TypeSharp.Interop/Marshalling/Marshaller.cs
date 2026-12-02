@@ -173,14 +173,14 @@ public static class Marshaller
             return value is TsInt64Value lv ? lv.Value :
                    value is TsBigIntValue biv ? (long)biv.Value :
                    value is TsInt32Value iv ? iv.Value :
-                   value is TsFloat64Value dv ? (long)dv.Value : 0L;
+                   value is TsFloat64Value dv ? TypeSharp.Syntax.NumericConversion.SaturatingToInt64(dv.Value) : 0L;
 
         if (targetType == typeof(ulong) || targetType == typeof(ulong?))
             return value is TsUInt64Value uv ? uv.Value :
                    value is TsBigIntValue biv ? (ulong)biv.Value :
                    value is TsInt64Value lv ? (ulong)lv.Value :
                    value is TsInt32Value iv ? (ulong)iv.Value :
-                   value is TsFloat64Value dv ? (ulong)dv.Value : 0UL;
+                   value is TsFloat64Value dv ? TypeSharp.Syntax.NumericConversion.SaturatingToUInt64(dv.Value) : 0UL;
 
         if (targetType == typeof(uint) || targetType == typeof(uint?))
             return value is TsInt32Value iv ? (uint)iv.Value :

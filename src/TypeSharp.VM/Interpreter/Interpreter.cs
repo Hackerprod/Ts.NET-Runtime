@@ -2,6 +2,7 @@ using TextEncoderOperand = TypeSharp.IR.TextEncoderOperand;
 using OrdinaryPlusFallback = TypeSharp.IR.OrdinaryPlusFallback;
 using DateMemberOperand = TypeSharp.IR.DateMemberOperand;
 using System.Collections.Concurrent;
+using TypeSharp.Syntax;
 using System.Globalization;
 using System.Numerics;
 using System.Runtime.CompilerServices;
@@ -2820,7 +2821,7 @@ public sealed partial class Interpreter
                 case Opcodes.ConvF64I32: // CONV_F64_I32
                 {
                     var val = frame.Pop();
-                    frame.Push(TsValue.FromInt32((int)AsFloat64(val)));
+                    frame.Push(TsValue.FromInt32(NumericConversion.SaturatingToInt32(AsFloat64(val))));
                     break;
                 }
                 case Opcodes.ConvI32F32: // CONV_I32_F32
@@ -2832,7 +2833,7 @@ public sealed partial class Interpreter
                 case Opcodes.ConvF32I32: // CONV_F32_I32
                 {
                     var val = frame.Pop();
-                    frame.Push(TsValue.FromInt32((int)AsFloat32(val)));
+                    frame.Push(TsValue.FromInt32(NumericConversion.SaturatingToInt32(AsFloat32(val))));
                     break;
                 }
                 case Opcodes.ConvU64I64: // CONV_U64_I64
@@ -2903,8 +2904,8 @@ public sealed partial class Interpreter
         TsInt64Value v => (int)v.Value,
         TsUInt64Value v => unchecked((int)v.Value),
         TsBigIntValue v => (int)v.Value,
-        TsFloat32Value v => (int)v.Value,
-        TsFloat64Value v => (int)v.Value,
+        TsFloat32Value v => NumericConversion.SaturatingToInt32(v.Value),
+        TsFloat64Value v => NumericConversion.SaturatingToInt32(v.Value),
         TsDecimalValue v => (int)v.Value,
         TsBoolValue v => v.Value ? 1 : 0,
         _ => 0
@@ -2925,8 +2926,8 @@ public sealed partial class Interpreter
         TsInt64Value v => v.Value,
         TsUInt64Value v => unchecked((long)v.Value),
         TsBigIntValue v => (long)v.Value,
-        TsFloat32Value v => (long)v.Value,
-        TsFloat64Value v => (long)v.Value,
+        TsFloat32Value v => NumericConversion.SaturatingToInt64(v.Value),
+        TsFloat64Value v => NumericConversion.SaturatingToInt64(v.Value),
         TsDecimalValue v => (long)v.Value,
         _ => 0
     };

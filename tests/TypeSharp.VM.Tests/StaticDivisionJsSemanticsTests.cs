@@ -175,6 +175,18 @@ public sealed class StaticDivisionJsSemanticsTests
     }
 
     [Fact]
+    public void OutOfRangeAndNonFiniteIndexesSaturateIdenticallyOnEveryRuntime()
+    {
+        foreach (var literal in new[] { "1e300", "-1e300", "2147483648", "-2147483649", "4294967296.5" })
+        {
+            Both($"const a = [10, 20, 30]; const i: any = {literal}; return a[i] === undefined;", v => Assert.True(Assert.IsType<TsBoolValue>(v).Value));
+            Both($"const a = [10, 20, 30]; const i: number = {literal}; return a[i] === undefined;", v => Assert.True(Assert.IsType<TsBoolValue>(v).Value));
+            if (literal is "4294967296.5")
+                Assert.ThrowsAny<Exception>(() => Exec($"const a = [10, 20, 30]; const i: number = {literal}; a[i] = 99; return a[0];", false));
+        }
+    }
+
+    [Fact]
     public void Float32DivisionAndModuloAreIeee()
     {
         var module = Compile("function main(a: float32, b: float32): any { return [a / b, a % b]; }");

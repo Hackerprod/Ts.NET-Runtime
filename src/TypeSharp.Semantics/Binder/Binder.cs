@@ -4727,7 +4727,7 @@ public sealed partial class Binder
                 }
                 else if (lit.Token.Value is double d)
                 {
-                    var l2 = (long)d;
+                    var l2 = TypeSharp.Syntax.NumericConversion.SaturatingToInt64(d);
                     if (l2 >= int.MinValue && l2 <= int.MaxValue)
                     {
                         value = (int)l2;

@@ -833,7 +833,7 @@ public static class Builtins
         return ToArrayInteger(depth);
     }
 
-    private static int I(TsValue v) => (int)D(v);
+    private static int I(TsValue v) => TypeSharp.Syntax.NumericConversion.SaturatingToInt32(D(v));
 
     internal static TsValue ToBigInt(TsValue value) => value switch
     {
