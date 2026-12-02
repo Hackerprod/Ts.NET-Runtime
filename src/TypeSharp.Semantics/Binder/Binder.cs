@@ -1317,6 +1317,7 @@ public sealed partial class Binder
         CheckOverloadImplementations(sourceFile.Members.OfType<FunctionDeclarationSyntax>());
         foreach (var function in sourceFile.Members.OfType<FunctionDeclarationSyntax>())
             DeclareFunctionSignature(function);
+        RegisterLambdaPositions(sourceFile.Members);
         foreach (var varDecl in sourceFile.Members.OfType<VariableDeclarationSyntax>())
         {
             if (varDecl.IsConst && varDecl.Initializer is LambdaExpressionSyntax lambda)
@@ -1845,7 +1846,7 @@ public sealed partial class Binder
         PushTypeParameters(func.GenericParameters);
         _symbolTable.PushScope();
 
-        _functionDepth++;
+        _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
         var collector = new List<Symbol>();
         _captureCollectors.Add((_functionDepth, collector));
 
@@ -1871,7 +1872,7 @@ public sealed partial class Binder
 
         RestoreReceiver(previousReceiver);
         _captureCollectors.RemoveAt(_captureCollectors.Count - 1);
-        _functionDepth--;
+        _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
         _symbolTable.PopScope();
         PopTypeParameters();
 
@@ -1941,7 +1942,8 @@ public sealed partial class Binder
         string name,
         LambdaExpressionSyntax lambda,
         bool exported,
-        TsFunctionType? contextualType = null)
+        TsFunctionType? contextualType = null,
+        bool hoistedDeclaration = false)
     {
         // Reuse only the signature hoisted for THIS declaration (matched by
         // source range); otherwise a shadowed outer name would be clobbered.
@@ -1951,7 +1953,7 @@ public sealed partial class Binder
         PushTypeParameters(lambda.GenericParameters);
         _symbolTable.PushScope();
 
-        _functionDepth++;
+        _functionDepth++; if (hoistedDeclaration) _hoistedBodyDepths.Add(_functionDepth);
         var collector = new List<Symbol>();
         _captureCollectors.Add((_functionDepth, collector));
 
@@ -1981,7 +1983,7 @@ public sealed partial class Binder
         if (ownedReceiver != null)
             RestoreReceiver(previousReceiver);
         _captureCollectors.RemoveAt(_captureCollectors.Count - 1);
-        _functionDepth--;
+        if (hoistedDeclaration) _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
         _symbolTable.PopScope();
         PopTypeParameters();
 
@@ -2547,7 +2549,7 @@ public sealed partial class Binder
                 classType.Constructor = ctorMethod;
 
                 _symbolTable.PushScope();
-                _functionDepth++;
+                _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
                 var previousReceiver = EnterReceiver(constructorReceiver);
                 using var promiseMask = new PromiseValueMask(this, ctorSym.Parameters.Any(p => p.Name == PromiseValueName));
                 foreach (var p in ctorSym.Parameters)
@@ -2587,7 +2589,7 @@ public sealed partial class Binder
                 }
                 _currentFunctionReturnType = prevReturnType;
                 RestoreReceiver(previousReceiver);
-                _functionDepth--;
+                _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
                 _symbolTable.PopScope();
 
                 // Property parameters assign themselves before the user body.
@@ -2720,7 +2722,7 @@ public sealed partial class Binder
                 if (method.Body != null)
                 {
                     _symbolTable.PushScope();
-                    _functionDepth++;
+                    _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
                     var receiver = NewReceiver(method.IsStatic ? BoundReceiverKind.ClassPhantom : BoundReceiverKind.InstanceMethod,
                         classType, method.Range, _functionDepth);
                     var previousReceiver = EnterReceiver(receiver);
@@ -2739,7 +2741,7 @@ public sealed partial class Binder
                         _currentFunctionIsAsync = prevIsAsync;
                     }
                     RestoreReceiver(previousReceiver);
-                    _functionDepth--;
+                    _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
                     _symbolTable.PopScope();
                     PopTypeParameters();
                     var boundMethod = new BoundMethodDeclaration(classType.Name, methodSym, body!)
@@ -2811,7 +2813,7 @@ public sealed partial class Binder
                     return null;
 
                 _symbolTable.PushScope();
-                _functionDepth++;
+                _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
                 var receiver = NewReceiver(BoundReceiverKind.ClassPhantom, classType, accessor.Range, _functionDepth);
                 var previousReceiver = EnterReceiver(receiver);
                 ParameterSymbol? paramSym = null;
@@ -2831,7 +2833,7 @@ public sealed partial class Binder
                     _currentFunctionReturnType = prevReturnType;
                 }
                 RestoreReceiver(previousReceiver);
-                _functionDepth--;
+                _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
                 _symbolTable.PopScope();
                 var boundAccessor = new BoundAccessorDeclaration(classType.Name, propSym, accessor.IsGetter, paramSym, body!)
                 {
@@ -2845,14 +2847,14 @@ public sealed partial class Binder
             case StaticBlockSyntax staticBlock:
             {
                 _symbolTable.PushScope();
-                _functionDepth++;
+                _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
                 var prevReturnType = _currentFunctionReturnType;
                 _currentFunctionReturnType = TsType.Void;
                 var previousReceiver = EnterReceiver(AbsentReceiver);
                 var body = BindBodyWithInt64ReturnProvenance(staticBlock.Body, null, TsType.Void);
                 RestoreReceiver(previousReceiver);
                 _currentFunctionReturnType = prevReturnType;
-                _functionDepth--;
+                _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
                 _symbolTable.PopScope();
                 return new BoundStaticBlock(classType.Name, staticOrdinal, body!);
             }
@@ -3363,6 +3365,7 @@ public sealed partial class Binder
             foreach (var nested in block.Statements.OfType<FunctionDeclarationSyntax>())
                 DeclareFunctionSignature(nested);
 
+            RegisterLambdaPositions(block.Statements);
             // `let f = () => ...` names are in scope for the whole block, so the
             // arrows can call themselves and each other (checked at call time).
             foreach (var statement in block.Statements)
@@ -3522,6 +3525,15 @@ public sealed partial class Binder
     private readonly Dictionary<VariableDeclarationSyntax, LocalSymbol> _predeclaredLambdaVariables =
         new(ReferenceEqualityComparer.Instance);
 
+    // RT-58: hoisted `let` arrows whose declaration has not been bound yet (the temporal dead zone), and the
+    // function depths of enclosing function declarations / methods / const arrows (bodies that can run early).
+    private readonly Dictionary<LocalSymbol, (List<SyntaxNode> List, int Index)?> _pendingLambdaSymbols = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<VariableDeclarationSyntax, (List<SyntaxNode> List, int Index)> _lambdaDeclPos = new(ReferenceEqualityComparer.Instance);
+    // Initialisers of hoisted `let` arrows being bound (their bodies are deferred until the arrow is called).
+    private readonly List<(List<SyntaxNode> List, int Index)> _lambdaInitStack = new();
+    private readonly Dictionary<LocalSymbol, (List<SyntaxNode> List, int Index)> _lambdaSymbolPos = new(ReferenceEqualityComparer.Instance);
+    private readonly List<int> _hoistedBodyDepths = new();
+
     // `let f = () => ...`, or an object/array literal that holds functions
     // (`const o = { f: n => o.f(n - 1) }`). A `const` arrow is a static function.
     private static bool NeedsPredeclaration(VariableDeclarationSyntax varDecl) =>
@@ -3570,6 +3582,13 @@ public sealed partial class Binder
         };
         DefineWithDepth(symbol);
         _predeclaredLambdaVariables[varDecl] = symbol;
+        if (hoisting)
+        {
+            symbol.IsHoistedLambda = true;
+            _pendingLambdaSymbols[symbol] = _lambdaDeclPos.TryGetValue(varDecl, out var declPos) ? declPos : null;
+            if (declPos != default)
+                _lambdaSymbolPos[symbol] = declPos;
+        }
     }
 
     private BoundNode BindVariableDeclaration(VariableDeclarationSyntax varDecl)
@@ -3577,17 +3596,23 @@ public sealed partial class Binder
         if (!_predeclaredLambdaVariables.ContainsKey(varDecl))
             PredeclareLambdaVariable(varDecl, hoisting: false);
         _predeclaredLambdaVariables.Remove(varDecl, out var predeclared);
+        if (predeclared != null)
+            _pendingLambdaSymbols.Remove(predeclared);
 
         // `const f = (a) => ...` declares a function, not a data slot. A `let`
         // can be reassigned, so it stays a data variable holding a closure.
         if (varDecl.IsConst && varDecl.Initializer is LambdaExpressionSyntax lambdaInit)
-            return BindLambdaAsFunction(varDecl.Name, lambdaInit, varDecl.IsExported);
+            return BindLambdaAsFunction(varDecl.Name, lambdaInit, varDecl.IsExported, hoistedDeclaration: true);
 
         TsType type;
         BoundNode? initializer = null;
 
         if (varDecl.Initializer != null)
         {
+            bool deferredInit = predeclared != null && varDecl.Initializer is LambdaExpressionSyntax &&
+                _lambdaDeclPos.TryGetValue(varDecl, out var initPos) && PushLambdaInit(initPos);
+            try
+            {
             if (varDecl.TypeAnnotation != null)
             {
                 var expectedType = ResolveType(varDecl.TypeAnnotation);
@@ -3596,6 +3621,12 @@ public sealed partial class Binder
             else
             {
                 initializer = BindExpression(varDecl.Initializer);
+            }
+            }
+            finally
+            {
+                if (deferredInit)
+                    _lambdaInitStack.RemoveAt(_lambdaInitStack.Count - 1);
             }
             type = varDecl.TypeAnnotation == null && !varDecl.IsConst
                 ? WidenLiteralType(initializer.Type)
@@ -5114,6 +5145,7 @@ public sealed partial class Binder
             return new BoundVariableExpression(symbol);
         }
 
+        var tdzRead = !_bindingAssignmentTarget && MarkEarlyLambdaRead(symbol);
         RegisterPossibleCapture(symbol);
         if (!_bindingAssignmentTarget &&
             symbol is LocalSymbol { DeclaredWithoutInitializer: true, HasKnownAssignment: false } local)
@@ -5129,7 +5161,89 @@ public sealed partial class Binder
                 IsNativeStringRoot = ReferenceEquals(symbol, _builtinStringConversion),
                 NativeNumberOrigin = ReferenceEquals(symbol, _builtinNumberConversion) ? NumberOrigin.LoadNumber : NumberOrigin.None
             };
-        return new BoundVariableExpression(symbol);
+        return new BoundVariableExpression(symbol) { TdzRead = tdzRead };
+    }
+
+    private bool PushLambdaInit((List<SyntaxNode> List, int Index) pos)
+    {
+        _lambdaInitStack.Add(pos);
+        return true;
+    }
+
+    private void RegisterLambdaPositions(List<SyntaxNode> statements)
+    {
+        for (int i = 0; i < statements.Count; i++)
+        {
+            if (statements[i] is VariableDeclarationSyntax { Initializer: LambdaExpressionSyntax } single)
+                _lambdaDeclPos[single] = (statements, i);
+            else if (statements[i] is VariableDeclarationListSyntax list)
+                foreach (var declaration in list.Declarations)
+                    if (declaration.Initializer is LambdaExpressionSyntax)
+                        _lambdaDeclPos[declaration] = (statements, i);
+        }
+    }
+
+    // `let a = () => b(); let b = ...`: the read sits in the deferred body of arrow `a`, and between `a` and `b`
+    // only function values are created, so nothing can call `a` before `b` is initialised.
+    private bool IsDeferredForwardRead((List<SyntaxNode> List, int Index)? pending)
+    {
+        if (pending is not { } target)
+            return false;
+        for (int s = _lambdaInitStack.Count - 1; s >= 0; s--)
+        {
+            var (list, from) = _lambdaInitStack[s];
+            if (!ReferenceEquals(list, target.List))
+                continue;
+            if (from >= target.Index)
+                return false;
+            for (int k = from + 1; k < target.Index; k++)
+                if (list[k] is not (FunctionDeclarationSyntax or VariableDeclarationSyntax { Initializer: LambdaExpressionSyntax }))
+                    return false;
+            return true;
+        }
+        return false;
+    }
+
+    // Statements that cannot call a function: declarations, function-valued lets, literal initialisers.
+    // Assumes decorators have no runtime effect in this compiler;
+    // revisit this whitelist if decorators ever gain runtime IR.
+    private static bool IsInertStatement(SyntaxNode node) => node switch
+    {
+        FunctionDeclarationSyntax or InterfaceDeclarationSyntax or TypeAliasDeclarationSyntax or EnumDeclarationSyntax
+            or ImportDeclarationSyntax or ExportDeclarationSyntax => true,
+        VariableDeclarationSyntax v => v.Initializer is null or LambdaExpressionSyntax or LiteralExpressionSyntax,
+        ClassDeclarationSyntax c => c.Decorators.Count == 0 &&
+            !c.Members.Any(m => m is StaticBlockSyntax or FieldDeclarationSyntax { IsStatic: true }),
+        _ => false
+    };
+
+    private static bool IsInertPrefix((List<SyntaxNode> List, int Index) pos)
+    {
+        for (int k = 0; k < pos.Index; k++)
+            if (!IsInertStatement(pos.List[k]))
+                return false;
+        return true;
+    }
+
+    // RT-58: a read of a hoisted `let` arrow that can execute before its initialiser: textually before the
+    // declaration (still pending), or inside a function declaration / method / const arrow body (those are
+    // hoisted and can be called early). Arrows and other expressions after the declaration cannot run early.
+    // Returns true when the read needs an explicit check; callee reads clear it again in BindCall.
+    private bool MarkEarlyLambdaRead(Symbol symbol)
+    {
+        if (symbol is not LocalSymbol { IsHoistedLambda: true } local)
+            return false;
+        _lambdaSymbolPos.TryGetValue(local, out var pos);
+        bool inHoistedBody = _hoistedBodyDepths.Count > 0 && _symbolFunctionDepth.TryGetValue(local, out int declaredDepth) &&
+            _hoistedBodyDepths[^1] > declaredDepth;
+        // Nothing executes before the declaration, so no hoisted body can run early.
+        bool cannotRunEarly = pos is { } p && IsInertPrefix(p);
+        bool early = _pendingLambdaSymbols.TryGetValue(local, out var pendingPos)
+            ? !IsDeferredForwardRead(pendingPos) && !(inHoistedBody && cannotRunEarly)
+            : inHoistedBody && !cannotRunEarly;
+        if (early)
+            local.NeedsTdzInit = true;
+        return early;
     }
 
     private BoundBinaryExpression BindBinary(BinaryExpressionSyntax bin, TsType? expected = null)
@@ -5377,6 +5491,10 @@ public sealed partial class Binder
         if (IsConstructorPrototypeIdiom(call))
             return new BoundLiteralExpression(null, TsType.Void);
         var bound = BindCallCore(call);
+        // A plain call of an uninitialised let arrow fails in the call-failure branch (zero cost); the
+        // explicit check is only for value reads and optional calls.
+        if (bound is BoundCallExpression { Callee: BoundVariableExpression { TdzRead: true } tdzCallee } && !call.IsNullConditional)
+            tdzCallee.TdzRead = false;
         if (bound is BoundCallExpression boundCall)
         {
             boundCall.ContinuesChain = call.ContinuesChain;

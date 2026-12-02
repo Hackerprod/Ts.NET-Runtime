@@ -158,6 +158,8 @@ public sealed class BoundVariableExpression : BoundNode
     internal bool IsNativeBigIntRoot { get; init; }
     internal bool IsNativeStringRoot { get; init; }
     internal NumberOrigin NativeNumberOrigin { get; init; }
+    // RT-58: non-callee read of a possibly uninitialised `let` arrow; the IR emits Tdz::<check> after the load.
+    internal bool TdzRead { get; set; }
     public Symbol Symbol { get; }
     // Ciclo 10 (W, W-1): una expresión-variable puede llevar un tipo distinto
     // del de su símbolo (una referencia a función se tipa como TsFunctionType

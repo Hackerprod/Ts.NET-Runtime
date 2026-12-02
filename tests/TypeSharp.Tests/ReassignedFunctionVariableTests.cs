@@ -188,8 +188,10 @@ public sealed class ReassignedFunctionVariableTests
     [Fact]
     public async Task CallingALetArrowBeforeItsInitialiserFailsWithoutHanging()
     {
-        var error = await Record.ExceptionAsync(() => Run("export function main(): string { const r = first(); let first = (): number => 1; return J([r]); }"));
-        Assert.NotNull(error);
+        var error = await Assert.ThrowsAnyAsync<Exception>(() => Run("export function main(): string { const r = first(); let first = (): number => 1; return J([r]); }"));
+        var script = Assert.IsType<TypeSharp.VM.Memory.TypeSharpScriptException>(error is TypeSharp.VM.Memory.TypeSharpScriptException ? error : error.InnerException ?? error);
+        Assert.Equal("ReferenceError", script.ScriptClassName);
+        Assert.Contains("Cannot access 'first' before initialization", script.Message, StringComparison.Ordinal);
     }
 
     [Fact]

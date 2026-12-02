@@ -62,6 +62,11 @@ public sealed class LocalSymbol : Symbol
     // closure and the declaring frame share one mutable cell.
     public bool IsCaptured { get; set; }
 
+    // RT-58: a hoisted `let f = <arrow>` that can be reached before its initialiser ran (bound while
+    // pending, or read from a function declaration / method body). Only these get the sentinel.
+    internal bool IsHoistedLambda { get; set; }
+    internal bool NeedsTdzInit { get; set; }
+
     public LocalSymbol(string name, TypeSystem.TsType type, SourceRange location, bool isConst = false)
         : base(name, type, location)
     {

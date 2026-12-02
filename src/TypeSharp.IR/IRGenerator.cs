@@ -413,6 +413,18 @@ public sealed partial class IRGenerator
         _boxSlots = new Dictionary<object, int>();
         _currentBlock = function.CreateBlock();
 
+        // RT-58: module-level `let f = <arrow>` reachable before its initialiser (a function declaration
+        // or an earlier statement reads it): store the sentinel once per load, so LoadGlobal does not see null.
+        foreach (var member in executableMembers)
+        {
+            if (member is BoundVariableDeclaration { Initializer: BoundLambdaExpression, Symbol: { IsConst: false, NeedsTdzInit: true } tdzSymbol } &&
+                IsModuleGlobalSymbol(tdzSymbol))
+            {
+                EmitTdzSentinel(tdzSymbol);
+                _currentBlock.Instructions.Add(new Instruction(Opcode.StoreGlobal, 0, 0, GetModuleGlobalKey(tdzSymbol)));
+            }
+        }
+
         foreach (var member in executableMembers)
             GenerateStatement(member);
 
@@ -1374,15 +1386,38 @@ public sealed partial class IRGenerator
     {
         foreach (var statement in block.Statements)
         {
-            if (statement is not BoundVariableDeclaration { Initializer: BoundLambdaExpression, Symbol: { IsCaptured: true, IsConst: false } symbol } ||
+            if (statement is not BoundVariableDeclaration { Initializer: BoundLambdaExpression, Symbol: { IsConst: false } symbol } ||
                 IsModuleGlobalSymbol(symbol))
                 continue;
+            if (!symbol.IsCaptured)
+            {
+                // RT-58: a plain slot keeps the previous iteration's closure on block re-entry; reset it
+                // to the sentinel, but only when an early read is statically possible.
+                if (symbol.NeedsTdzInit)
+                {
+                    EmitTdzSentinel(symbol);
+                    EmitStoreLocal(symbol);
+                }
+                continue;
+            }
             int slot = GetLocalIndex(symbol);
             _boxSlots[SlotKey(symbol)] = slot;
             _currentBlock!.Instructions.Add(new Instruction(Opcode.NewObject, 0, 0, "$Box"));
+            if (symbol.NeedsTdzInit)
+            {
+                _currentBlock.Instructions.Add(new Instruction(Opcode.Dup));
+                EmitTdzSentinel(symbol);
+                _currentBlock.Instructions.Add(new Instruction(Opcode.StoreField, 0, 0, "v"));
+            }
             EmitStoreLocal(slot);
             _preallocatedBoxes.Add(symbol);
         }
+    }
+
+    private void EmitTdzSentinel(LocalSymbol symbol)
+    {
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, symbol.Name));
+        _currentBlock.Instructions.Add(new Instruction(Opcode.Call, 0, 1, TdzOperand.Uninit));
     }
 
     private void GenerateVariableDeclaration(BoundVariableDeclaration varDecl)
@@ -2203,6 +2238,17 @@ public sealed partial class IRGenerator
     }
 
     private void GenerateVariableLoad(BoundVariableExpression varExpr, bool allowNumberLoad = true)
+    {
+        GenerateVariableLoadUnchecked(varExpr, allowNumberLoad);
+        if (varExpr.TdzRead)
+        {
+            // RT-58: possibly uninitialised `let` arrow read as a value: ReferenceError at the read.
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, varExpr.Symbol.Name));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Call, 0, 2, TdzOperand.Check));
+        }
+    }
+
+    private void GenerateVariableLoadUnchecked(BoundVariableExpression varExpr, bool allowNumberLoad = true)
     {
         if (varExpr.Symbol is LocalSymbol { ConstantInitializer: BoundNode exportedConstant }
             && IsCompileTimeConstant(exportedConstant))
