@@ -976,11 +976,28 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         }
     }
 
+    // RT-47: injective. Letters, digits and '_' stay as they are; any other UTF-16 unit becomes `_X<HEX>_`, and a raw
+    // `_` followed by `X` becomes `_X5F_`, so every `_X` in the output starts an escape and decoding is left to right.
+    // Names made of [A-Za-z0-9_] without `_X` keep their old spelling; "" is `_X_` (it used to collide with "module").
+    // The output stays inside [letters/digits/_], which the Uint8 length/slot origin and tagged-template link prefixes require.
     internal static string ToLinkSafeName(string value)
     {
-        var safe = new string(value.Select(ch =>
-            char.IsLetterOrDigit(ch) || ch == '_' ? ch : '_').ToArray());
-        return string.IsNullOrWhiteSpace(safe) ? "module" : safe;
+        if (value.Length == 0) return "_X_";
+        System.Text.StringBuilder? sb = null;
+        for (int i = 0; i < value.Length; i++)
+        {
+            char ch = value[i];
+            bool escape = ch == '_' ? i + 1 < value.Length && value[i + 1] == 'X'
+                                    : !char.IsLetterOrDigit(ch);
+            if (!escape)
+            {
+                sb?.Append(ch);
+                continue;
+            }
+            sb ??= new System.Text.StringBuilder(value.Length + 8).Append(value, 0, i);
+            sb.Append("_X").Append(((int)ch).ToString("X", System.Globalization.CultureInfo.InvariantCulture)).Append('_');
+        }
+        return sb?.ToString() ?? value;
     }
 
     public async Task<TsModule> ImportAsync(string moduleName)
