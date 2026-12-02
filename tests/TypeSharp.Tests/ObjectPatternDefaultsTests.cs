@@ -115,11 +115,17 @@ public sealed class ObjectPatternDefaultsTests
             """));
     }
 
-    // Pins the current result so a later TypeError for a null/undefined source is a deliberate change.
-    // It used to yield the default (5) by accident, because the null read hit the old `|| null` test.
+    // RT-55 stage 3: destructuring a null/undefined source is a TypeError, like JavaScript (it used to yield the
+    // default or null). The lenient option keeps the old reads.
     [Fact]
-    public async Task DestructuringANullSourceNowYieldsNull() =>
-        Assert.Equal(99, await Body("const { a = 5 } = null as any; return a === null ? 99 : a;"));
+    public async Task DestructuringANullSourceThrowsTypeError() =>
+        Assert.Equal(99, await Body("try { const { a = 5 } = null as any; return a; } catch (e: any) { return e instanceof TypeError ? 99 : 1; }"));
+
+    [Fact]
+    public async Task DestructuringANullSourceLenientOptionYieldsNull() =>
+        Assert.Equal(99, await Rt08Harness.Run<double>(
+            "export function main(): number { const { a = 5 } = null as any; return a === null ? 99 : a; }",
+            throwOnNullishMemberRead: false));
 
     // ---- expression position --------------------------------------------------------------
 

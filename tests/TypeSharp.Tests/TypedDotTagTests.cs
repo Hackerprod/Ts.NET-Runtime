@@ -21,14 +21,37 @@ public sealed class TypedDotTagTests
     [InlineData("r13-getter-aliased-managed", """[["box","x",9,"GST"],"GST"]""")]
     [InlineData("r13-abrupt-identity", """[[true,false,"x",7],[false,true,"x",7],"TypeError","sub","getter","GSCGSCGSGXG"]""")]
     [InlineData("r13-collision", """[["managed","a",7,0,"M"],["managed","b",9,1,"MGM"],"TypeError","TypeError","MGM"]""")]
-    [InlineData("r13-access", """[[null,"x",7],["base","x",7],"GSTSM"]""")]
-    [InlineData("r13-helper", """[[null,"x",7],"GHSM"]""")]
-    [InlineData("r13-private-return", """[[null,"x",7],"GSM"]""")]
     [InlineData("r13-generator-stack", """[["gen","x",3],"end"]""")]
     public async Task PhysicalSource(string name, string expected)
     {
         await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(PathFor(name)).BuildAsync();
         Assert.Equal(expected, Show(runtime.Invoke("main")));
+    }
+
+    // These three fixtures call a detached `x.method` tag, which runs with `this` undefined and reads `this.label`.
+    // Their subject is the tag evaluation order (GSTSM / GHSM / GSM); the null `this.label` is incidental, so they
+    // run with the lenient read option (RT-55 stage 3) and the strict behaviour is pinned separately below.
+    [Theory]
+    [InlineData("r13-access", """[[null,"x",7],["base","x",7],"GSTSM"]""")]
+    [InlineData("r13-helper", """[[null,"x",7],"GHSM"]""")]
+    [InlineData("r13-private-return", """[[null,"x",7],"GSM"]""")]
+    public async Task PhysicalSourceDetachedThisLenient(string name, string expected)
+    {
+        await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(PathFor(name))
+            .ThrowOnNullishMemberRead(false).BuildAsync();
+        Assert.Equal(expected, Show(runtime.Invoke("main")));
+    }
+
+    [Theory]
+    [InlineData("r13-access")]
+    [InlineData("r13-helper")]
+    [InlineData("r13-private-return")]
+    public async Task DetachedTagReadsThisThrowsTypeError(string name)
+    {
+        await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceFile(PathFor(name)).BuildAsync();
+        var error = Assert.Throws<TypeSharpScriptException>(() => runtime.Invoke("main"));
+        Assert.Equal("TypeError", error.ScriptClassName);
+        Assert.Contains("Cannot read properties of undefined (reading 'label')", error.Message, StringComparison.Ordinal);
     }
 
     [Theory]

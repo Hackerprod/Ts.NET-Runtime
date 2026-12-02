@@ -676,6 +676,9 @@ public sealed partial class Interpreter
                         TsStringValue text => NativeString.Read(text, fieldName),
                         TsObjectValue { Value.NativeDateTimestamp: not null } date =>
                             ReadDateLocalProperty(date, fieldName, module),
+                        // RT-55 stage 3. ReadFieldValue stays lenient on purpose: `in`, object rest and the template
+                        // paths share it. Only this opcode (the `x.y` read itself) honours the option.
+                        TsNull or TsVoid when ctx.ThrowOnNullishRead => throw NullishReadError(receiver, fieldName),
                         _ => ReadFieldValue(receiver, fieldName),
                     });
                     break;
@@ -810,6 +813,8 @@ public sealed partial class Interpreter
                 {
                     int start = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var source = frame.Pop();
+                    if (source is TsNull or TsVoid)
+                        throw NotIterableError(source);
                     if (source is not TsArrayValue arrayValue)
                         throw new InvalidOperationException("Array rest binding requires an array value");
                     // Allocate only the observable suffix; do not retain a backing
@@ -833,7 +838,10 @@ public sealed partial class Interpreter
                 {
                     var normalized = frame.Pop();
                     var raw = frame.Pop();
-                    frame.Push(ReadObjectRestKey(frame.Pop(), raw, normalized));
+                    var restReceiver = frame.Pop();
+                    if (restReceiver is TsVoid && ctx.ThrowOnNullishRead)
+                        throw NullishReadError(restReceiver, raw);
+                    frame.Push(ReadObjectRestKey(restReceiver, raw, normalized));
                     break;
                 }
 
@@ -853,6 +861,8 @@ public sealed partial class Interpreter
                             throw new InvalidOperationException("Computed object rest requires normalized property keys");
                     }
                     var source = frame.Pop();
+                    if (source is TsNull or TsVoid)
+                        throw NullishDestructureError(source);
                     if (source is not (TsObjectValue or TsArrayValue or TsStringValue or TsUint8ArrayValue
                         or TsInt32Value or TsFloat64Value or TsBoolValue))
                         throw new InvalidOperationException("Object rest binding requires an object value");
@@ -2616,6 +2626,8 @@ public sealed partial class Interpreter
                         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index, Uint8ArrayConversion(module, ctx, frame)),
                         TsObjectValue { Value.NativeDateTimestamp: not null } date when index is TsStringValue keyText =>
                             ReadDateLocalProperty(date, keyText.Value, module),
+                        // `null[k]` throws in both modes since stage 1; `undefined[k]` follows the option.
+                        TsVoid when ctx.ThrowOnNullishRead => throw NullishReadError(target, index),
                         _ => ReadElementValue(target, index)
                     });
                     break;
@@ -3888,9 +3900,35 @@ public sealed partial class Interpreter
         Builtins.ArrayScriptError("TypeError",
             $"{DescribeCallee(callee)} is not a function");
 
-    private static TsThrownException NullishReadError(TsValue index) =>
+    // RT-55 stage 3: `x.y` / `x[k]` on null or undefined (V8 wording, same text as NullishCallError).
+    private static TsThrownException NullishReadError(TsValue receiver, TsValue index) =>
+        NullishReadError(receiver, NullishKeyText(index));
+
+    private static TsThrownException NullishReadError(TsValue receiver, string key) =>
         Builtins.ArrayScriptError("TypeError",
-            $"Cannot read properties of null (reading '{ToPropertyKey(index)}')");
+            $"Cannot read properties of {(receiver is TsNull ? "null" : "undefined")} (reading '{key}')");
+
+    // `const {...r} = null` and `const {[k]: v, ...r} = undefined`: a TypeError in both modes (was a host exception).
+    private static TsThrownException NullishDestructureError(TsValue source) =>
+        Builtins.ArrayScriptError("TypeError",
+            $"Cannot destructure '{(source is TsNull ? "null" : "undefined")}' as it is {(source is TsNull ? "null" : "undefined")}.");
+
+    // `const [...r] = null`: a TypeError in both modes (was a host exception).
+    private static TsThrownException NotIterableError(TsValue source) =>
+        Builtins.ArrayScriptError("TypeError", source is TsNull
+            ? "null is not iterable"
+            : "undefined is not iterable (cannot read property Symbol(Symbol.iterator))");
+
+    // Message-only key text: never leaks a CLR type name (`undefined[{}]` reads '[object Object]' like V8,
+    // an array key joins its elements with commas). Property keys themselves still go through ToPropertyKey.
+    private static string NullishKeyText(TsValue key) => key switch
+    {
+        TsArrayValue array => string.Join(",", Enumerable.Range(0, array.Value.Count)
+            .Select(i => array.Value.Get(i) is TsNull or TsVoid ? string.Empty : NullishKeyText(array.Value.Get(i)))),
+        TsObjectValue or TsMapValue or TsSetValue or TsRegexValue or TsGeneratorValue or TsUint8ArrayValue => "[object Object]",
+        TsFunctionValue => "function",
+        _ => ToPropertyKey(key),
+    };
 
     private static TsValue ReadElementValue(TsValue target, TsValue index) => target switch
     {
@@ -3909,7 +3947,7 @@ public sealed partial class Interpreter
         TsGeneratorValue generator when index is TsStringValue name => ReadFieldValue(generator, name.Value),
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, StringBoxPropertyKey(index)),
         TsObjectValue obj => ReadFieldValue(obj, ToPropertyKey(index)),
-        TsNull => throw NullishReadError(index),
+        TsNull => throw NullishReadError(target, index),
         TsVoid => TsValue.Null, // nullish receiver: unchanged legacy lenient read (TypeError is a separate ticket)
         _ => TsValue.Void,
     };

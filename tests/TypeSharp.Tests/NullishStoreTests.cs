@@ -5,7 +5,7 @@ namespace TypeSharp.Tests;
 
 // RT-55 stage 1: a store through null or undefined is a catchable script TypeError (V8 wording).
 // Before, `undefined.x = 1` was a silent no-op and `null.x = 1` an uncatchable host InvalidOperationException.
-// Reads of null/undefined members (stage 3) and delete/calls (stage 2) are unchanged.
+// Reads of null/undefined members are stage 3 (NullishReadTests); delete/calls are stage 2.
 public sealed class NullishStoreTests
 {
     private static Task<string> Text(string body) => Rt08Harness.Run<string>("export function main(): string { " + body + " }");
@@ -79,14 +79,25 @@ public sealed class NullishStoreTests
     }
 
     [Fact]
-    public async Task OptionalChainsAndNullishReadsStayQuiet() =>
+    public async Task OptionalChainsStayQuiet() =>
         Assert.Equal(5, await Rt08Harness.Run<double>("""
             export function main(): number {
                 const n: any = undefined;
                 const a = n?.a?.b;
-                return (a ?? 5) + (n.x === null || n.x === undefined ? 0 : 1);
+                return a ?? 5;
             }
             """));
+
+    // RT-55 stage 3 moved the read of `n.x` on undefined from "quiet null" to a TypeError (see NullishReadTests);
+    // the lenient option keeps the old behaviour.
+    [Fact]
+    public async Task NullishReadStaysQuietWithTheLenientOption() =>
+        Assert.Equal(0, await Rt08Harness.Run<double>("""
+            export function main(): number {
+                const n: any = undefined;
+                return n.x === null || n.x === undefined ? 0 : 1;
+            }
+            """, throwOnNullishMemberRead: false));
 
     [Fact]
     public async Task StoresOnRealObjectsAndJsonRoundTripAreUnaffected() =>

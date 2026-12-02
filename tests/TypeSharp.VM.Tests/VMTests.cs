@@ -408,7 +408,7 @@ public class InterpreterTests
         Assert.Equal(expected, actual);
     }
 
-    private static TsValue? Run(string code, string entryPoint = "main", TsValue[]? args = null)
+    private static TsValue? Run(string code, string entryPoint = "main", TsValue[]? args = null, TypeSharp.VM.Interpreter.VMRuntimeOptions? options = null)
     {
         var lexer = new TypeSharp.Syntax.Lexer(code);
         var tokens = lexer.Tokenize();
@@ -424,9 +424,11 @@ public class InterpreterTests
 
         var bytecodeModule = BytecodeCompiler.Compile(moduleIR);
 
-        var interpreter = new TypeSharp.VM.Interpreter.Interpreter();
+        var interpreter = new TypeSharp.VM.Interpreter.Interpreter(null, options);
         return interpreter.Execute(bytecodeModule, entryPoint, args);
     }
+
+    private static readonly TypeSharp.VM.Interpreter.VMRuntimeOptions LenientReads = new() { ThrowOnNullishMemberRead = false };
 
     private static void AssertStrictAnyEquality(string source, bool expected, params TsValue[] args)
     {
@@ -6089,8 +6091,18 @@ public class InterpreterTests
         Assert.Empty(BindSourceErrors(source));
     }
 
+    // RT-55 stage 3: a detached method runs with this = undefined, so `this.v` is a TypeError (JS strict mode).
     [Fact]
     public void InstanceMethod_AsValue_DetachedTouchesThis()
+    {
+        var ex = Assert.Throws<TypeSharpScriptException>(() => Run(
+            "class C { v: int32; m(n: int32): int32 { return this.v + n; } } function main(): int32 { let c = new C(); c.v = 10; let g = c.m; return g(42); }"));
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot read properties of undefined (reading 'v')", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void InstanceMethod_AsValue_DetachedTouchesThis_Lenient()
     {
         // El método desprendido se llama con this = Void; this.v -> null
         // y null + 42 -> 42.
@@ -6102,7 +6114,7 @@ public class InterpreterTests
         // opcode es Add_I32 y el valor es int32(42) (medido). El valor 42 es
         // el mismo; solo cambia el tipo de runtime. Se afirma int32(42) con
         // main(): int32 en vez de int64.
-        var result = Run("class C { v: int32; m(n: int32): int32 { return this.v + n; } } function main(): int32 { let c = new C(); c.v = 10; let g = c.m; return g(42); }");
+        var result = Run("class C { v: int32; m(n: int32): int32 { return this.v + n; } } function main(): int32 { let c = new C(); c.v = 10; let g = c.m; return g(42); }", options: LenientReads);
         Assert.Equal(42, Assert.IsType<TsInt32Value>(result).Value);
     }
 
@@ -7210,13 +7222,14 @@ public class InterpreterTests
         Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
     }
 
+    // RT-55 stage 3: the read half of a compound assignment / increment runs first and throws, as in V8.
     [Fact]
     public void NullDotCompoundWrite_Throws()
     {
         var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o.x += 1; return 1; }"));
         Assert.Equal("TypeError", ex.ScriptClassName);
-        Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("Cannot read properties of null (reading 'x')", ex.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -7225,7 +7238,19 @@ public class InterpreterTests
         var ex = Assert.Throws<TypeSharpScriptException>(() =>
             Run("function main(): int32 { let o: any = null; o.x++; return 1; }"));
         Assert.Equal("TypeError", ex.ScriptClassName);
-        Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("Cannot read properties of null (reading 'x')", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NullDotCompoundWriteAndIncrement_LenientOption_ReportTheStore()
+    {
+        foreach (var statement in new[] { "o.x += 1;", "o.x++;" })
+        {
+            var ex = Assert.Throws<TypeSharpScriptException>(() =>
+                Run("function main(): int32 { let o: any = null; " + statement + " return 1; }", options: LenientReads));
+            Assert.Equal("TypeError", ex.ScriptClassName);
+            Assert.Contains("Cannot set properties of null (setting 'x')", ex.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
@@ -7291,12 +7316,53 @@ public class InterpreterTests
     }
 
     [Fact]
-    public void NullDotRead_ReturnsNull()
+    public void NullDotRead_ThrowsCatchableTypeError()
     {
         const string source = "function main(): int32 { let o: any = null; return o.x; }";
         Assert.Empty(BindSourceErrors(source));
-        var result = Run(source);
-        Assert.IsType<TsNull>(result);
+        var ex = Assert.Throws<TypeSharpScriptException>(() => Run(source));
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains("Cannot read properties of null (reading 'x')", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NullDotRead_LenientOption_ReturnsNull()
+    {
+        const string source = "function main(): int32 { let o: any = null; return o.x; }";
+        Assert.Empty(BindSourceErrors(source));
+        Assert.IsType<TsNull>(Run(source, options: LenientReads));
+    }
+
+    [Theory]
+    [InlineData("let o: any = undefined; return o.x;", "Cannot read properties of undefined (reading 'x')")]
+    [InlineData("let o: any = undefined; let k: any = 'k'; return o[k];", "Cannot read properties of undefined (reading 'k')")]
+    [InlineData("let o: any = undefined; let k: any = {}; return o[k];", "Cannot read properties of undefined (reading '[object Object]')")]
+    [InlineData("let o: any = {}; return o.a.b;", "Cannot read properties of undefined (reading 'b')")]
+    [InlineData("let o: any = undefined; let { a } = o; return a;", "Cannot read properties of undefined (reading 'a')")]
+    public void UndefinedRead_ThrowsCatchableTypeError_AndLenientOptionReturnsNull(string body, string message)
+    {
+        var source = "function main(): int32 { " + body + " }";
+        var ex = Assert.Throws<TypeSharpScriptException>(() => Run(source));
+        Assert.Equal("TypeError", ex.ScriptClassName);
+        Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+        Assert.IsType<TsNull>(Run(source, options: LenientReads));
+    }
+
+    [Theory]
+    [InlineData("let o: any = null; let { ...r } = o; return 1;", "Cannot destructure 'null' as it is null.")]
+    [InlineData("let o: any = undefined; let { a, ...r } = o; return 1;", "")]
+    [InlineData("let o: any = undefined; let [...r] = o; return 1;", "undefined is not iterable (cannot read property Symbol(Symbol.iterator))")]
+    [InlineData("let o: any = null; let [...r] = o; return 1;", "null is not iterable")]
+    [InlineData("let o: any = undefined; let k: any = 'q'; let { [k]: v, ...r } = o; return 1;", "")]
+    public void RestOfANullishSource_IsATypeError_InBothModes(string body, string message)
+    {
+        var source = "function main(): int32 { " + body + " }";
+        foreach (var options in new TypeSharp.VM.Interpreter.VMRuntimeOptions?[] { null, LenientReads })
+        {
+            var ex = Assert.Throws<TypeSharpScriptException>(() => Run(source, options: options));
+            Assert.Equal("TypeError", ex.ScriptClassName);
+            Assert.Contains(message, ex.Message, StringComparison.Ordinal);
+        }
     }
 
     [Fact]
