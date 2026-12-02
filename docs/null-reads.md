@@ -18,7 +18,7 @@ var lenient = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir)
 
 - A nivel de VM: `new Interpreter(limits, new VMRuntimeOptions { ThrowOnNullishMemberRead = false })`.
 - CLI: `typesharp --lenient-reads <file.ts> [function]` y `typesharp --lenient-reads --watch <directory>`.
-- El valor se copia al construir (`BuildAsync()` / `new Interpreter(...)`): cambiar el constructor o el objeto de opciones después no altera un runtime ya construido, y dos runtimes del mismo proceso pueden usar valores distintos. No hay estado estático ni variable de entorno.
+- El valor se copia al construir (`BuildAsync()` / `new Interpreter(...)`): cambiar el constructor o el objeto de opciones después no altera un runtime ya construido, y dos runtimes del mismo proceso pueden usar valores distintos. No hay estado estático ni variable de entorno. Con la opción desactivada el compilador tampoco emite las guardias de receptor tipado (ver más abajo): el bytecode y su versión son idénticos a los de antes de la etapa 3.
 
 ## Comportamiento (opción activada)
 
@@ -39,11 +39,21 @@ Siguen en silencio, con la opción activada: `n?.a`, `n?.[0]`, `n?.a?.b ?? 5`, `
 
 ### Receptores tipados (llamadas y getters)
 
-Pendiente de la parte 3b de esta etapa: las llamadas de instancia compiladas como llamada directa (`c!.m()`, `a!.map(f)`, `s!.toUpperCase()`, `m!.get(k)`, `d!.getTime()`) y los getters tipados sobre un receptor nulo todavía no pasan por una lectura de campo y conservan su comportamiento anterior (el método se ejecuta con `this` nulo o lanza la excepción propia del tipo nativo). `a!.length`, `m!.size` y `this.x` sí lanzan.
+Las llamadas de instancia compiladas como llamada directa y los getters tipados no pasan por una lectura de campo, así que el compilador emite una guardia `CheckReceiver` antes de la llamada, con la misma opción:
+
+- `c!.m()`, `(o.c as C).m()`, `cs[2].m()`, `rec["x"].m()`, `f().m()`, `c!.p` (getter), con `c` nulo: `TypeError: Cannot read properties of null (reading 'm')`. El método ya no se ejecuta con `this` nulo.
+- Métodos de tipos nativos tipados sobre un receptor nulo: `a!.map(f)`, `a!.push(x)`, `s!.toUpperCase()`, `m!.get(k)`, `set!.has(k)`, `d!.getTime()` lanzan el mismo `TypeError` (antes: `InvalidOperationException` del anfitrión, `"String method requires a String receiver"`, `"Receiver is not a Map/Date"`).
+- Las guardias las emite la canalización de compilación (`TypeScriptCompilation`, carga de módulos, recarga en caliente) según la opción; el generador de IR de bajo nivel (`IRGenerator`) solo las emite si se pide con `EmitNullishReceiverGuards`, para que quien lo usa directamente conserve el IR de siempre.
+- La guardia se evalúa antes de los argumentos (`c!.m(efecto())` no ejecuta `efecto()` si `c` es nulo), como JS.
+- Se protegen todos los receptores salvo `this`, `super`, `new`, literales (de arreglo y de objeto) y lambdas; incluye variables locales y parámetros, porque los `as`, el JSON y los datos del anfitrión pueden meter `null` en código tipado sin que el tipo estático lo diga (`const n: string = k.name; n.toUpperCase()` con `k.name` nulo lanza el mismo `TypeError` que `k.name.toUpperCase()`). Las llamadas opcionales (`c?.m()`, `c?.p ?? 4`) siguen en silencio.
+- `this.m()` dentro de un método separado de su objeto no tiene guardia; el método se ejecuta y lanza en la primera lectura de `this` (`this.x`), con el `TypeError` de lectura.
+- Con `ThrowOnNullishMemberRead(false)` el compilador no emite las guardias: el bytecode y su versión son idénticos a los de antes de la etapa 3. Una imagen compilada con la opción activada y ejecutada con ella desactivada trata cada guardia como un no-op.
+- Las imágenes de bytecode compiladas antes de la etapa 3 (`BytecodeSerializer`, versión ≤ 20) no contienen guardias: obtienen las comprobaciones de lectura pero no las de receptor tipado hasta recompilarlas. La recarga en caliente recompila, así que sí las incorpora.
+- Una guardia es una instrucción más por llamada de instancia con receptor protegido. Medido (microbucles de 300 000 llamadas protegidas): entre 0 y ~4 % en bucles que solo hacen llamadas protegidas; las lecturas `x.y` / `x[k]` no tienen coste medible.
 
 ## Opción desactivada
 
-`ThrowOnNullishMemberRead(false)` devuelve las lecturas permisivas de la versión anterior: `undefined.x`, `null.x`, `o.a.b` dan `null`; la desestructuración de `null`/`undefined` da `null`/valores por defecto; los receptores tipados nulos conservan su comportamiento anterior.
+`ThrowOnNullishMemberRead(false)` devuelve las lecturas permisivas de la versión anterior: `undefined.x`, `null.x`, `o.a.b` dan `null`; la desestructuración de `null`/`undefined` da `null`/valores por defecto; `c!.m()` ejecuta el método con `this` nulo y `a!.map(f)` lanza la `InvalidOperationException` de antes (no se emiten guardias).
 
 No está "congelado" en un caso: las desestructuraciones con resto sobre una fuente nula (`const { ...r } = null`, `const { [k]: v, ...r } = undefined`, `const [...r] = undefined`, `const [a, ...r] = null`) lanzaban una `InvalidOperationException` del anfitrión que ningún `try/catch` atrapaba. Ahora lanzan `TypeError` de script **en ambos modos** (`Cannot destructure 'null' as it is null.`, `undefined is not iterable (cannot read property Symbol(Symbol.iterator))`, `null is not iterable`).
 
@@ -67,7 +77,7 @@ Las pruebas de desestructuración comprueban `instanceof TypeError` y el prefijo
 - `[...undefined]` y `for (x of undefined)` lanzan una `InvalidOperationException` del anfitrión (`Cannot spread null or undefined`), no un `TypeError`, en ambos modos.
 - `"x" in undefined` y `"x" in null` devuelven `true` (en JS lanzan `TypeError`).
 - `o.m(args)` sobre un receptor no tipado (despacho dinámico) evalúa los argumentos antes de lanzar el `TypeError`; en JS se lanza antes. Para receptores tipados con guardia, el orden es el de JS.
-- Las lecturas que el compilador resuelve a constantes o a operaciones tipadas sin pasar por el intérprete (por ejemplo un campo numérico tipado que se sabe presente) no cambian.
+- La aritmética tipada trata `undefined` como 0 (`a.x + 1` con `x` ausente sigue dando 1, ver [`absent-undefined.md`](absent-undefined.md)); eso no es una lectura de un receptor nulo y no cambia.
 
 ## Notas para anfitriones
 

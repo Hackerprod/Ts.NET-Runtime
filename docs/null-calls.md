@@ -31,14 +31,9 @@ Diferencia con V8: el tiempo de ejecución no conserva el texto fuente de la exp
 - Llamadas y `delete` sobre receptores válidos, métodos de objetos del anfitrión, etiquetas de método separadas (`TypedDotTag`), y los callbacks nativos con callee nulo (`Array.from(x, null)`, `sort(null)`, `reduce`): conservan sus mensajes y tipos de excepción actuales (`Value 'null' is not callable` desde dentro de un builtin).
 - Desestructurar una fuente nula: etapa 3, ver [`null-reads.md`](null-reads.md).
 
-## Límites conocidos (etapa 3)
+## Receptores tipados (etapa 3)
 
-Receptores tipados con valor nulo siguen fuera de esta etapa, porque no pasan por el despacho dinámico:
-
-- Métodos de clase: `const c: C | null = null; c!.m()` y `this.m()` dentro de un método separado de su objeto se compilan como llamada directa a `C::m` y ejecutan el método con `this` nulo.
-- Métodos de tipos nativos con receptor tipado nulo: `a!.map(f)` sobre un arreglo nulo sigue lanzando `InvalidOperationException` del anfitrión ("'Array::map' requires an array receiver, got null"); `s!.toUpperCase()`, `m!.get(k)` y `d!.getTime()` sobre `String`, `Map` o `Date` nulos lanzan errores capturables pero con texto propio ("String method requires a String receiver", "Receiver is not a Map/Date"), no `TypeError` de V8. `a!.length` sobre un arreglo nulo devuelve `null` (lectura).
-
-Cubrirlos exige una guardia de receptor en el IR (solo para receptores estáticamente anulables o con `!`) y va junto con la política de lecturas de la etapa 3, bajo su opción.
+Una llamada de instancia tipada se compila como llamada directa (`C::m`, `Array::map`, `String::...`) sin pasar por el despacho dinámico. Desde la etapa 3 esas llamadas, y los getters tipados, llevan una guardia de receptor bajo la opción `ThrowOnNullishMemberRead` (activada por defecto): `c!.m()`, `a!.map(f)`, `s!.toUpperCase()`, `m!.get(k)`, `d!.getTime()` y `c!.p` con el receptor nulo lanzan `TypeError: Cannot read properties of null (reading 'm')`, antes de evaluar los argumentos. Ver [`null-reads.md`](null-reads.md). Con la opción desactivada conservan el comportamiento anterior: el método de clase se ejecuta con `this` nulo y `a!.map(f)` lanza `InvalidOperationException` del anfitrión ("'Array::map' requires an array receiver, got null").
 
 El texto de "no es una función" nunca muestra nombres de tipos CLR: objeto `[object Object]`, arreglo `[object Array]`, cadena entre comillas.
 
