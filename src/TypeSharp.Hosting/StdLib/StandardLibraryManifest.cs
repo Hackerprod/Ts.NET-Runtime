@@ -40,7 +40,7 @@ public static class StandardLibraryManifest
             "encodeURIComponent, encodeURI, decodeURIComponent, decodeURI, URIError",
             StandardCapabilityStatus.Supported,
             "ECMA-262 semantics: UTF-8 percent encoding with uppercase hex, lone surrogates and malformed or invalid UTF-8 sequences throw URIError (name URIError, message URI malformed); decodeURI keeps escapes of reserved characters. Arguments are converted with ToString. A user function with the same name shadows the builtin.",
-            "escape and unescape are not provided; instanceof URIError is unsupported like other builtin errors.",
+            "escape and unescape are not provided; instanceof URIError works like for the other builtin errors (RT-12).",
             ["EncodeComponent", "DecodeMalformedIsUriError", "UserDeclarationsShadowBuiltins"]),
         new(
             "URLSearchParams",

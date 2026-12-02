@@ -322,7 +322,7 @@ public static partial class BytecodeVerifier
             Opcodes.NormalizeObjectRestKey => (2, -1),
             Opcodes.Call or Opcodes.CallTemplateMethod or Opcodes.CallHost or Opcodes.CallVirt or Opcodes.MakeClosure or
             Opcodes.NewObject or Opcodes.NewDeclaredClass => (ins.B, 1 - ins.B),
-            Opcodes.InstanceOfDeclaredClass => (1, 0),
+            Opcodes.InstanceOfDeclaredClass or Opcodes.InstanceOfClass => (1, 0),
             Opcodes.NewArray => (ins.A, 1 - ins.A),
             Opcodes.ResolveTemplateReference => (2, 0),
             Opcodes.ResolveTypedDotTag => (1, 2),

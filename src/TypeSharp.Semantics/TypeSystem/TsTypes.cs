@@ -596,6 +596,8 @@ public sealed class TsClassType : TsType
     public List<TsTypeParameter> TypeParameters { get; } = new();
     public int GenerationId { get; set; }
     public bool IsAbstract { get; set; }
+    /// <summary>RT-12: one of the compiler-provided Error family classes (Error, TypeError, ...), not a source declaration.</summary>
+    public bool IsBuiltinError { get; init; }
 
     public TsClassType(string name)
     {

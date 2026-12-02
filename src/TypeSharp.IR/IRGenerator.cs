@@ -64,9 +64,25 @@ public sealed partial class IRGenerator
 
     private readonly record struct LoopTargets(int BreakBlockId, int ContinueBlockId);
 
+    // RT-12c: class link name -> base link name of the classes this module declares (never the
+    // GC-15 key classes: the runtime knows those are Error subclasses), and whether a general
+    // `instanceof` was emitted. Either one makes the module carry a class lineage table.
+    private readonly Dictionary<string, string> _classBases = new(StringComparer.Ordinal);
+    private readonly Dictionary<ClassSymbol, string> _laneKeys = new(ReferenceEqualityComparer.Instance);
+    private bool _usesClassLineage;
+    // The compilation as a whole needs lineage tables: every module that declares classes carries one.
+    public bool ForceClassLineage { get; init; }
+    private const string ErrorInitOperand = "Error::<init>";
+
     public ModuleIR Generate(BoundSourceFile sourceFile)
     {
         var module = new ModuleIR(sourceFile.FileName);
+        _classBases.Clear();
+        _laneKeys.Clear();
+        _usesClassLineage = false;
+        foreach (var laneClass in sourceFile.Members.OfType<BoundClassDeclaration>())
+            if (laneClass.OrdinaryErrorConstruction is { } lanePair)
+                _laneKeys[laneClass.Symbol] = lanePair.Key;
         _moduleConstantInitializers.Clear();
         _errorConstructors.Clear();
         _errorInitializers.Clear();
@@ -144,6 +160,8 @@ public sealed partial class IRGenerator
         AttachTypedDotTags(module);
         AttachUint8LengthProofs(module);
         AttachUint8SlotProofs(module);
+        if (_usesClassLineage || ForceClassLineage && _classBases.Count != 0)
+            module.ClassBases = _classBases.Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
         if (_declaredClassRows.Count != 0)
             module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
                 new DeclaredClassIR(symbol.Name, _declaredClassConstructors.GetValueOrDefault(symbol))).ToArray();
@@ -922,6 +940,11 @@ public sealed partial class IRGenerator
 
     private void GenerateClass(ModuleIR module, BoundClassDeclaration cls)
     {
+        // Anonymous class expressions ($class_expr_N) are numbered per module, so their names are not
+        // a runtime identity: they stay out of the table (and cannot be instanceof targets).
+        if (cls.OrdinaryErrorConstruction == null &&
+            !cls.Symbol.ClassType.Name.StartsWith("$class_expr_", StringComparison.Ordinal))
+            _classBases.TryAdd(cls.Symbol.ClassType.Name, cls.LineageBase);
         FunctionIR? mathValueOf = null, mathToString = null, uint8LengthGetter = null;
         foreach (var member in cls.Members)
         {
@@ -2257,6 +2280,16 @@ public sealed partial class IRGenerator
             return;
         }
 
+        if (bin.Operator == TokenKind.InstanceofKeyword && (bin.InstanceofClass != null || bin.InstanceofBuiltin != null))
+        {
+            GenerateExpression(bin.Left);
+            string target = bin.InstanceofBuiltin ?? (_laneKeys.TryGetValue(bin.InstanceofClass!, out var laneKey)
+                ? laneKey : bin.InstanceofClass!.ClassType.Name);
+            _usesClassLineage = true;
+            _currentBlock!.Instructions.Add(new Instruction(ClassLineageIROpcodes.Test, 0, 0, target));
+            return;
+        }
+
         if (bin.Operator == TokenKind.QuestionQuestion)
         {
             GenerateNullishCoalescing(bin);
@@ -3228,7 +3261,8 @@ public sealed partial class IRGenerator
                 GenerateExpression(call.Arguments[i]);
 
             string baseClassName = superExpr.BaseClass.Name;
-            string funcName = $"{baseClassName}::.ctor";
+            // super(message, options) on the builtin Error family: no script constructor exists.
+            string funcName = superExpr.BaseClass.IsBuiltinError ? ErrorInitOperand : $"{baseClassName}::.ctor";
             int totalArgs = 1 + call.Arguments.Count;
             _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, totalArgs, funcName));
         }

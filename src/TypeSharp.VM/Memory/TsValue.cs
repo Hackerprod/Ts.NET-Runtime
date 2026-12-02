@@ -459,10 +459,16 @@ public sealed class TsObject
     // Native URLSearchParams brand and list; null means an ordinary object.
     internal TypeSharp.VM.Interpreter.NativeUrlSearchParams.State? NativeUrlSearchParams { get; set; }
 
-    // String conversion of a URLSearchParams is its query string.
+    // Nearest builtin Error ancestor of a script class ("Error", "TypeError", ...), set at
+    // allocation from the linked class lineage; null for objects outside the Error family.
+    internal string? ErrorBase { get; set; }
+
+    // String conversion of a URLSearchParams is its query string; of an Error, "Name: message".
     public override string ToString() => NativeUrlSearchParams is { } usp
         ? TypeSharp.VM.Interpreter.NativeUrlSearchParams.Serialize(usp)
-        : base.ToString() ?? nameof(TsObject);
+        : TypeSharp.VM.Interpreter.ErrorMembers.IsErrorObject(this)
+            ? TypeSharp.VM.Interpreter.ErrorMembers.Display(this)
+            : base.ToString() ?? nameof(TsObject);
 
     internal object? TaggedAllocation { get; set; }
     internal object? TaggedRealm { get; set; }

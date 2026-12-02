@@ -37,6 +37,7 @@ public static partial class BytecodeVerifier
             throw new BytecodeVerificationException("Typed dot instructions require exact site provenance");
         module.TypedDotTags?.Verify(module);
         VerifyDeclaredClasses(module);
+        module.ClassLineage?.Verify();
         VerifyMathHookSites(module);
         VerifyNumberSites(module);
         VerifyStringSites(module);
@@ -348,7 +349,7 @@ public static partial class BytecodeVerifier
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
-                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) ||
+                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) || opcode == Opcodes.InstanceOfClass ||
                 opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus or Opcodes.DynBinary or Opcodes.DynUnary;
             ValidateOperands(function, opcode, code, ip, branches);
             if (opcode is Opcodes.Call or Opcodes.NewObject)
@@ -445,6 +446,16 @@ public static partial class BytecodeVerifier
         foreach (var function in module.Functions)
             for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
                 if (function.Instructions[at] is Opcodes.DynBinary or Opcodes.DynUnary) return true;
+        return false;
+    }
+
+    // v20: a class lineage table, or any InstanceOfClass instruction (which needs one to be readable).
+    internal static bool HasClassLineageExtension(BytecodeModule module)
+    {
+        if (module.ClassLineage != null) return true;
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (function.Instructions[at] == Opcodes.InstanceOfClass) return true;
         return false;
     }
 
@@ -557,6 +568,7 @@ public static partial class BytecodeVerifier
             case Opcodes.LoadConstBigInt:
             case Opcodes.LoadField:
             case Opcodes.HasFieldLiteral:
+            case Opcodes.InstanceOfClass:
             case Opcodes.StoreField:
             case Opcodes.Call:
             case Opcodes.CallHost:

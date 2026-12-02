@@ -75,10 +75,11 @@ internal static partial class NativeObjectKeys
 
     // The single place that decides which own slots are invisible to every
     // enumeration (keys, values, entries, assign, spread, for-in). Runtime
-    // private slots today; a later change adds the non-enumerable `message`
-    // and `cause` of error objects here and nowhere else.
+    // private slots, and the non-enumerable `message` and `cause` of error
+    // objects (RT-12; a user field literally named `message` on an Error
+    // subclass is hidden too).
     internal static bool IsHiddenKey(TsObject owner, string key) =>
-        key.StartsWith("\uE000private:", StringComparison.Ordinal);
+        key.StartsWith("\uE000private:", StringComparison.Ordinal) || ErrorMembers.IsHiddenKey(owner, key);
 
     // Objects whose script-visible own keys are exactly their Fields entries.
     // Branded natives keep their own storage and are not enumerable here.

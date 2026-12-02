@@ -24,6 +24,7 @@ public static class BytecodeSerializer
     private const int OrdinaryPlusVersion = 17;
     private const int DeclaredClassVersion = 18;
     private const int DynNumericVersion = 19;
+    private const int ClassLineageVersion = 20;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -44,6 +45,9 @@ public static class BytecodeSerializer
         // or proof layout. Keep that layout version explicit inside the envelope.
         bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
         // Width-identical instructions only; this envelope adds no section.
+        // Outermost envelope: a class lineage section follows the declared-class rows.
+        bool lineage = BytecodeVerifier.HasClassLineageExtension(module);
+        if (lineage) writer.Write(ClassLineageVersion);
         if (BytecodeVerifier.HasDynNumericExtension(module)) writer.Write(DynNumericVersion);
         if (module.DeclaredClasses != null) writer.Write(DeclaredClassVersion);
         if (BytecodeVerifier.HasOrdinaryPlusExtension(module)) writer.Write(OrdinaryPlusVersion);
@@ -116,6 +120,16 @@ public static class BytecodeSerializer
                 writer.Write(row.DisplayName);
             }
         }
+        if (lineage)
+        {
+            var rows = module.ClassLineage?.Rows ?? [];
+            writer.Write(rows.Count);
+            foreach (var row in rows)
+            {
+                writer.Write(row.Name);
+                writer.Write(row.Base);
+            }
+        }
     }
 
     public static BytecodeModule Deserialize(Stream source)
@@ -125,6 +139,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool classLineage = version == ClassLineageVersion;
+        if (classLineage) version = reader.ReadInt32();
         bool dynNumeric = version == DynNumericVersion;
         if (dynNumeric) version = reader.ReadInt32();
         bool declaredClasses = version == DeclaredClassVersion;
@@ -174,7 +190,10 @@ public static class BytecodeSerializer
         if (taggedReference) module.TaggedReferences = ReadTaggedReferenceSection(reader);
         if (typedDot) module.TypedDotTags = ReadTypedDotSection(reader);
         if (declaredClasses) module.SetDeclaredClasses(ReadDeclaredClasses(reader));
+        if (classLineage) module.ClassLineage = ReadClassLineage(reader);
         BytecodeVerifier.Verify(module);
+        if (classLineage != BytecodeVerifier.HasClassLineageExtension(module))
+            throw new BytecodeVerificationException("Class lineage instructions require bytecode version 20");
         if (dynNumeric != BytecodeVerifier.HasDynNumericExtension(module))
             throw new BytecodeVerificationException("Dynamic numeric instructions require bytecode version 19");
         if (ordinaryPlus != BytecodeVerifier.HasOrdinaryPlusExtension(module))
@@ -197,6 +216,17 @@ public static class BytecodeSerializer
         if (version < GeneratorVersion && extensions.Generator)
             throw new BytecodeVerificationException("Generator extension requires bytecode version 3");
         return module;
+    }
+
+    private static ClassLineage ReadClassLineage(BinaryReader reader)
+    {
+        int count = reader.ReadInt32();
+        if (count is < 0 or > ClassLineage.MaxRows)
+            throw new BytecodeVerificationException("Invalid class lineage row count");
+        var rows = new ClassBaseRow[count];
+        for (int i = 0; i < count; i++)
+            rows[i] = new ClassBaseRow(reader.ReadString(), reader.ReadString());
+        return new ClassLineage(rows);
     }
 
     private static DeclaredClassRow[] ReadDeclaredClasses(BinaryReader reader)

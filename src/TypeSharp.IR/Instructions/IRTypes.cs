@@ -290,6 +290,14 @@ internal static class DeclaredClassIROpcodes
 
 internal sealed record DeclaredClassIR(string DisplayName, FunctionIR? Constructor);
 
+// RT-12c: general `instanceof` by class link name (OperandObject), lineage read at run time.
+internal static class ClassLineageIROpcodes
+{
+    internal const Opcode Test = (Opcode)((int)Opcode.CallTemplateMethod + 12);
+}
+
+internal readonly record struct ClassBaseIR(string Name, string Base);
+
 internal readonly record struct TaggedMemberIR(string Key, FunctionIR Function, bool Getter);
 internal sealed record TaggedReferenceIR(Instruction Allocation, IReadOnlyList<TaggedMemberIR> Members);
 
@@ -332,6 +340,7 @@ public sealed class Instruction
         if (Opcode == TaggedIROpcodes.ResolveTypedDotTag) return $"ResolveTypedDotTag {TypedDotTag?.Key}";
         if (Opcode == DeclaredClassIROpcodes.New) return $"NewDeclaredClass row={Operand0} args={Operand1}";
         if (Opcode == DeclaredClassIROpcodes.Test) return $"InstanceOfDeclaredClass row={Operand0}";
+        if (Opcode == ClassLineageIROpcodes.Test) return $"InstanceOfClass '{OperandObject}'";
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         if (IsOrdinaryIn) return "HasOrdinaryIn";
         if (Opcode == OrdinaryPlusIR.Add) return $"AddOrdinaryPlus fallback={(OrdinaryPlusFallback)Operand0}";
@@ -441,6 +450,8 @@ public sealed class ModuleIR
     public List<FunctionIR> Functions { get; } = new();
     public List<TsType> Types { get; } = new();
     internal IReadOnlyList<DeclaredClassIR> DeclaredClasses { get; set; } = [];
+    // Null unless the module extends a class or uses general instanceof.
+    internal IReadOnlyList<ClassBaseIR>? ClassBases { get; set; }
     public Dictionary<string, int> FunctionIndex { get; } = new();
 
     public ModuleIR(string name)

@@ -349,6 +349,74 @@ public sealed partial class Binder
         return TsType.Null;
     }
 
+    // ---- instanceof -----------------------------------------------------
+
+    // `x instanceof C`: the true branch sees `x` as the class C (or, for a union, the members that
+    // are C or derive from it); the false branch drops the union members that are C or derive from
+    // it. `any` and `unknown` keep their type on the false branch.
+    private NullCheckNarrowing? TryGetInstanceofNarrowing(ExpressionSyntax condition)
+    {
+        if (condition is not BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.InstanceofKeyword } binary)
+            return null;
+        Symbol? symbol = null;
+        NarrowKey? key = null;
+        TsType original;
+        if (binary.Left is IdentifierExpressionSyntax identifier)
+        {
+            symbol = _symbolTable.Lookup(identifier.Name);
+            if (symbol is not (LocalSymbol or ParameterSymbol))
+                return null;
+            original = symbol.Type;
+        }
+        else if (binary.Left is MemberAccessExpressionSyntax member && GetMemberAccessPath(member) is { } memberKey)
+        {
+            key = memberKey;
+            original = BindSilently(() => BindExpression(member).Type);
+        }
+        else
+        {
+            return null;
+        }
+
+        var target = BindSilently(() => InstanceofTargetType(binary.Right));
+        if (target == null || target.TypeParameters.Count != 0)
+            return null;
+
+        bool Matches(TsType candidate) => candidate is TsClassType candidateClass && candidateClass.IsAssignableTo(target);
+        if (original is TsAnyType or TsUnknownType)
+            return new NullCheckNarrowing(symbol, key, original, target, original);
+
+        var members = original is TsUnionType union ? union.Types.ToList() : new List<TsType> { original };
+        var matching = members.Where(Matches).ToList();
+        if (matching.Count == 0)
+        {
+            // A wider class (or interface) narrows to the tested subclass when that is a real subtype.
+            if (members.Any(m => m is TsClassType declared && target.IsAssignableTo(declared)))
+                return new NullCheckNarrowing(symbol, key, original, target, original);
+            return null;
+        }
+        var rest = members.Where(m => !Matches(m)).ToList();
+        if (rest.Count == 0)
+            return null;
+        return new NullCheckNarrowing(symbol, key, original, NormalizeUnion(matching), NormalizeUnion(rest));
+    }
+
+    private TsClassType? InstanceofTargetType(ExpressionSyntax right)
+    {
+        if (right is not IdentifierExpressionSyntax name)
+            return null;
+        var symbol = _symbolTable.Lookup(name.Name);
+        if (symbol is LocalSymbol { IsConst: true, ClassValue: { } classValue })
+            symbol = classValue;
+        if (symbol is ClassSymbol declared && IsUserClassSymbol(declared))
+            return declared.ClassType;
+        if (symbol == null && IsBuiltinErrorName(name.Name) && !_classTypes.ContainsKey(name.Name) &&
+            !_interfaceTypes.ContainsKey(name.Name) && !_enumTypes.ContainsKey(name.Name) &&
+            !_typeAliases.ContainsKey(name.Name) && LookupTypeParameter(name.Name) == null)
+            return BuiltinErrorType(name.Name);
+        return null;
+    }
+
     // ---- typeof ---------------------------------------------------------
 
     private NullCheckNarrowing? TryGetTypeofNarrowing(ExpressionSyntax condition)

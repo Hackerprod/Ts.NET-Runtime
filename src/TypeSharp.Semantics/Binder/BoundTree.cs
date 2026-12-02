@@ -178,6 +178,9 @@ public sealed class BoundBinaryExpression : BoundNode
     internal bool IsOrdinarySourcePlus { get; init; }
     internal bool HasOrdinaryInReceiver { get; init; }
     internal ClassSymbol? InstanceofDeclaration { get; set; }
+    // RT-12c: general (name lineage) instanceof; exactly one of the two is set by the binder.
+    internal ClassSymbol? InstanceofClass { get; set; }
+    internal string? InstanceofBuiltin { get; set; }
 
     public BoundBinaryExpression(BoundNode left, TokenKind op, BoundNode right, TsType resultType)
         : base(BoundNodeKind.BinaryExpression, resultType)
@@ -1008,6 +1011,8 @@ internal readonly record struct Uint8BoundSlot(bool Field, bool Barrier, BoundMe
 public sealed class BoundClassDeclaration : BoundNode
 {
     internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
+    // RT-12c: link name of the base class for the runtime lineage table ("" when none).
+    internal string LineageBase { get; init; } = "";
     internal bool IsUint8LengthOrdinaryClass { get; init; }
     internal bool Uint8LengthHasBaseSyntax { get; init; }
     internal TsClassType? Uint8LengthBaseType { get; init; }
@@ -1065,6 +1070,9 @@ public sealed class BoundSourceFile : BoundNode
 {
     internal IReadOnlyList<OrdinaryErrorConstruction> OrdinaryErrorConstructions { get; init; } = [];
     internal IReadOnlyList<ClassSymbol> InstanceofDeclarations { get; init; } = [];
+    // RT-12c: the module tests classes by name or derives from the builtin Error family, so the
+    // whole compilation needs runtime class lineage tables (see IRGenerator.ForceClassLineage).
+    internal bool UsesClassLineage { get; init; }
     internal IReadOnlySet<ClassSymbol> MathHookClasses { get; init; } = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     public string FileName { get; }
     public List<BoundNode> Members { get; }

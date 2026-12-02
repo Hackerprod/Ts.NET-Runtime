@@ -81,6 +81,8 @@ public sealed class BytecodeModule
     internal TypedDotTagProofs? TypedDotTags { get; set; }
     private IReadOnlyList<DeclaredClassRow>? _declaredClasses;
     internal IReadOnlyList<DeclaredClassRow>? DeclaredClasses => _declaredClasses;
+    // RT-12c: class name -> base class name (bytecode v20); null when the module needs none.
+    internal ClassLineage? ClassLineage { get; set; }
 
     internal void SetDeclaredClasses(IEnumerable<DeclaredClassRow> rows)
     {
@@ -436,6 +438,8 @@ public static class BytecodeCompiler
                     throw new BytecodeCompilationException("Lost ordinary declaration constructor identity or receiver");
                 return new DeclaredClassRow(0, functions.Length, row.DisplayName, ordinal);
             }));
+        if (module.ClassBases != null)
+            bytecode.ClassLineage = new ClassLineage(module.ClassBases.Select(row => new ClassBaseRow(row.Name, row.Base)));
         BytecodeVerifier.Verify(bytecode);
         return bytecode;
     }
@@ -547,7 +551,7 @@ public static class BytecodeCompiler
         Opcode.NewArray => 1 - instr.Operand0,
         // NewObject: pops args (operand1), pushes 1 result
         Opcode.NewObject or DeclaredClassIROpcodes.New => 1 - instr.Operand1,
-        DeclaredClassIROpcodes.Test => 0,
+        DeclaredClassIROpcodes.Test or ClassLineageIROpcodes.Test => 0,
         Opcode.Add_I32 or Opcode.Sub_I32 or Opcode.Mul_I32 or Opcode.Div_I32 or Opcode.Mod_I32 or
         Opcode.Add_I64 or Opcode.Sub_I64 or Opcode.Mul_I64 or Opcode.Div_I64 or Opcode.Mod_I64 or
         Opcode.Add_U64 or Opcode.Sub_U64 or Opcode.Mul_U64 or Opcode.Div_U64 or Opcode.Mod_U64 or
@@ -917,6 +921,10 @@ public static class BytecodeCompiler
                 writer.Write(Opcodes.InstanceOfDeclaredClass);
                 writer.WriteInt32(instr.Operand0);
                 break;
+            case ClassLineageIROpcodes.Test:
+                writer.Write(Opcodes.InstanceOfClass);
+                writer.WriteInt32(instr.Operand0);
+                break;
             case Opcode.NewObject:
                 writer.Write(Opcodes.NewObject);
                 writer.WriteInt32(instr.Operand0);
@@ -1082,6 +1090,7 @@ public static class BytecodeCompiler
                         Opcode.NewObject or
                         Opcode.LoadField or
                         Opcode.HasFieldLiteral or
+                        ClassLineageIROpcodes.Test or
                         Opcode.StoreField or
                         Opcode.DeleteField or
                         Opcode.LoadGlobal or

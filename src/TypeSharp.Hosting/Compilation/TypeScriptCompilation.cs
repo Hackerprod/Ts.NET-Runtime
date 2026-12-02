@@ -335,6 +335,12 @@ public sealed class TypeScriptCompilation
         return null;
     }
 
+    // Test hook (RT-12 differential tests): compile every Error subclass as an ordinary class.
+    internal bool DisableErrorLane { get; set; }
+
+    // Test hook: false keeps the GC-15 lane diagnostics instead of retrying the unit as ordinary classes.
+    internal bool RetryDeclinedErrorSubclasses { get; set; } = true;
+
     public Dictionary<string, BoundSourceFile> Bind()
     {
         var boundFiles = new Dictionary<string, BoundSourceFile>();
@@ -348,17 +354,34 @@ public sealed class TypeScriptCompilation
 
             try
             {
-                var binder = new Binder { OrdinaryErrorModuleId = unit.ModuleId };
-                if (_globalSymbols != null)
-                    binder.AddGlobalSymbols(_globalSymbols);
-
-                foreach (var (rawPath, modId) in unit.ImportMap)
+                Binder NewBinder(bool laneOff)
                 {
-                    if (moduleExports.TryGetValue(modId, out var exports))
-                        binder.AddImportedSymbols(rawPath, exports);
+                    var created = new Binder { OrdinaryErrorModuleId = unit.ModuleId, DisableErrorLane = laneOff || DisableErrorLane };
+                    if (_globalSymbols != null)
+                        created.AddGlobalSymbols(_globalSymbols);
+
+                    foreach (var (rawPath, modId) in unit.ImportMap)
+                    {
+                        if (moduleExports.TryGetValue(modId, out var exports))
+                            created.AddImportedSymbols(rawPath, exports);
+                    }
+                    return created;
                 }
 
+                var binder = NewBinder(laneOff: false);
                 var boundTree = binder.Bind(unit.SyntaxTree);
+                // RT-12b: the GC-15 lane accepts only a narrow Error subclass shape. A unit it
+                // declines is bound again as ordinary classes over the builtin Error family;
+                // a unit the lane accepts keeps its exact bytecode.
+                // A unit the lane bound but that still fails (for example `this.name = ...` in the
+                // constructor, which the lane shape has no member for) is retried the same way.
+                if (!DisableErrorLane && RetryDeclinedErrorSubclasses && binder.Diagnostics.HasErrors &&
+                    (binder.BoundThroughErrorLane || binder.Diagnostics.GetErrors().Any(d => d.Code == DiagnosticCode.TS2001 &&
+                        d.Message.StartsWith("Error subclass:", StringComparison.Ordinal))))
+                {
+                    binder = NewBinder(laneOff: true);
+                    boundTree = binder.Bind(unit.SyntaxTree);
+                }
                 foreach (var member in boundTree.Members)
                 {
                     if (member is BoundFunctionDeclaration { Symbol: var declared })
@@ -525,13 +548,14 @@ public sealed class TypeScriptCompilation
         if (_diagnostics.HasErrors)
             return _compiledModules;
 
+        bool lineage = boundFiles.Values.Any(file => file.UsesClassLineage);
         foreach (var moduleId in TopologicalSort())
         {
             if (!boundFiles.TryGetValue(moduleId, out var boundTree))
                 continue;
             try
             {
-                var irGen = new IRGenerator();
+                var irGen = new IRGenerator { ForceClassLineage = lineage };
                 var moduleIR = irGen.Generate(boundTree);
 
                 var pipeline = new TypeSharp.IR.Optimizations.IRPipeline();

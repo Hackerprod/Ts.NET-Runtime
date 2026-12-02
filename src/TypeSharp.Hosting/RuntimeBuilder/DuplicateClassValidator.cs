@@ -23,22 +23,33 @@ internal static class DuplicateClassValidator
     {
         public bool HasMembers;
         public bool Exempt;
+        // Listed in the module's class lineage table (a declaration, even without members).
+        public bool Declared;
     }
 
     internal static void Validate(IEnumerable<ModuleImage> modules)
     {
         var byClass = new Dictionary<string, List<(ModuleImage Module, ClassUse Use)>>(StringComparer.Ordinal);
+        // RT-12c: runtime `instanceof` compares class names, so a class used as an instanceof
+        // target must be unique even when it has no members (empty same-named classes pass
+        // otherwise, see EmptyClassesWithTheSameNameAreNotRejected).
+        var instanceofTargets = new HashSet<string>(StringComparer.Ordinal);
         foreach (var module in modules)
+        {
             foreach (var (name, use) in CollectClasses(module.Bytecode))
             {
                 if (!byClass.TryGetValue(name, out var list))
                     byClass[name] = list = new();
                 list.Add((module, use));
             }
+            foreach (var target in InstanceofTargets(module.Bytecode))
+                instanceofTargets.Add(target);
+        }
 
         foreach (var name in byClass.Keys.OrderBy(k => k, StringComparer.Ordinal))
         {
-            var declaring = byClass[name].Where(entry => entry.Use.HasMembers).ToList();
+            bool target = instanceofTargets.Contains(name);
+            var declaring = byClass[name].Where(entry => entry.Use.HasMembers || target && entry.Use.Declared).ToList();
             if (declaring.Count < 2 || declaring.All(entry => entry.Use.Exempt))
                 continue;
             var files = declaring.Select(entry => entry.Module.FilePath).OrderBy(p => p, StringComparer.Ordinal).ToList();
@@ -80,6 +91,11 @@ internal static class DuplicateClassValidator
                         Get(constant[8..end]).HasMembers = true;
                 }
         }
+
+        if (image.ClassLineage is { } lineage)
+            foreach (var row in lineage.Rows)
+                if (OwnerOfMember(row.Name + "::x") != null)
+                    Get(row.Name).Declared = true;
 
         void ExemptOrdinal(int ordinal)
         {
@@ -132,6 +148,17 @@ internal static class DuplicateClassValidator
                 ExemptOrdinal(row.CtorOrdinal);
             }
         return classes;
+    }
+
+    private static IEnumerable<string> InstanceofTargets(BytecodeModule image)
+    {
+        foreach (var function in image.Functions)
+        {
+            var code = function.Instructions;
+            for (int at = 0; at < code.Length; at += OpcodeFormats.InstructionSize(code[at]))
+                if (code[at] == Opcodes.InstanceOfClass)
+                    yield return function.StringConstants[System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(code.AsSpan(at + 1, 4))];
+        }
     }
 
     // `Class::member` functions of a class. Compiler-internal functions start

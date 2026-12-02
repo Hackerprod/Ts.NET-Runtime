@@ -214,6 +214,7 @@ public static class Builtins
                 ? TsValue.Void
                 : TsValue.FromString(JsonStringify(args[0])),
             [NativeJsonParse.Name] = NativeJsonParse.Standalone,
+            [ErrorMembers.InitName] = ErrorMembers.InitBuiltin,
             [NativeObjectKeys.Name] = NativeObjectKeys.Standalone,
             [NativeObjectKeys.ValuesName] = NativeObjectKeys.StandaloneFor("values"),
             [NativeObjectKeys.EntriesName] = NativeObjectKeys.StandaloneFor("entries"),
@@ -1486,7 +1487,8 @@ public static class Builtins
             double.IsNaN(timestamp) ? null : new NativeDateJson(NativeDate.FormatIso(timestamp)),
         TsObjectValue obj => ConvertComposite(obj.Value, ancestors, depth, () =>
         {
-            var members = obj.Value.Fields.Where(pair => pair.Value is not TsVoid).ToDictionary(
+            var members = obj.Value.Fields.Where(pair => pair.Value is not TsVoid &&
+                !ErrorMembers.IsHiddenKey(obj.Value, pair.Key)).ToDictionary(
                 pair => pair.Key,
                 pair => ToJsonCompatible(pair.Value, ancestors, depth + 1),
                 StringComparer.Ordinal);

@@ -17,7 +17,7 @@ public sealed class TypeSharpScriptException : InvalidOperationException
     /// <summary>Runtime class of a thrown object (for example "Error", "TypeError"); null for a thrown primitive.</summary>
     public string? ScriptClassName { get; }
 
-    /// <summary>The thrown object's own string <c>name</c> field, or null when absent or not a string.</summary>
+    /// <summary>The thrown object's <c>name</c> (own, else the nearest builtin Error ancestor), or null when it is not a string.</summary>
     public string? Name { get; }
 
     /// <summary>The thrown object's own string <c>message</c> field, or the thrown string itself; null otherwise.</summary>
@@ -49,8 +49,10 @@ public sealed class TypeSharpScriptException : InvalidOperationException
         {
             case TsObjectValue obj:
                 className = obj.Value.TypeName;
-                name = (obj.Value.GetField("name") as TsStringValue)?.Value;
-                scriptMessage = (obj.Value.GetField("message") as TsStringValue)?.Value;
+                // Through the Error-family fallback: a subclass reports its nearest builtin
+                // ancestor ("Error", "TypeError", ...) unless a script assigned its own name.
+                name = (TypeSharp.VM.Interpreter.ErrorMembers.ReadField(obj.Value, "name") as TsStringValue)?.Value;
+                scriptMessage = (TypeSharp.VM.Interpreter.ErrorMembers.ReadField(obj.Value, "message") as TsStringValue)?.Value;
                 int budget = MaxNodes;
                 fields = SnapshotFields(obj.Value, 0, ref budget);
                 break;

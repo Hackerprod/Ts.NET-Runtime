@@ -13,6 +13,62 @@ public sealed partial class Binder
 
     // Only Hosting's source compilation can supply its canonical unit identity.
     internal string? OrdinaryErrorModuleId { get; init; }
+    // RT-12b: compile `extends Error` classes as ordinary classes over the builtin Error family
+    // instead of through the GC-15 lane, and answer every instanceof with the general lineage test
+    // instead of the GC-14 declared-class lane. Hosting retries a unit this way when the lane declines it.
+    internal bool DisableErrorLane { get; init; }
+
+    // True when the GC-15 lane accepted the shape of at least one Error subclass in the bound unit.
+    internal bool BoundThroughErrorLane => _hasPreparedErrorOwner;
+
+    private readonly Dictionary<string, TsClassType> _builtinErrorTypes = new(StringComparer.Ordinal);
+    private bool _needsClassLineage;
+    // Every instanceof of the unit with a resolved class operand; the ones the declared-class lane
+    // does not take are answered by the lineage test, which needs the runtime tables.
+    private readonly List<BoundBinaryExpression> _instanceofOperations = new();
+
+    // The compiler-provided Error family: Error plus the subclasses that derive from it.
+    internal static bool IsBuiltinErrorName(string name) => name is "Error" or "TypeError" or "RangeError" or
+        "SyntaxError" or "URIError" or "EvalError" or "ReferenceError";
+
+    private TsClassType BuiltinErrorType(string name)
+    {
+        if (_builtinErrorTypes.TryGetValue(name, out var existing))
+            return existing;
+        var type = new TsClassType(name) { IsBuiltinError = true };
+        _builtinErrorTypes[name] = type;
+        if (name == "Error")
+        {
+            type.Fields["message"] = new TsField("message", TsType.String);
+            type.Fields["name"] = new TsField("name", TsType.String);
+            type.Fields["stack"] = new TsField("stack", TsType.String);
+            type.Fields["cause"] = new TsField("cause", TsType.Any);
+        }
+        else
+            type.BaseType = BuiltinErrorType("Error");
+        type.Constructor = new TsMethod("constructor", TsType.Void, new List<TsParameter>
+        {
+            new("message", TsType.Any) { HasDefault = true },
+            new("options", TsType.Any) { HasDefault = true }
+        });
+        return type;
+    }
+
+    private static TsMethod? InheritedConstructor(TsClassType? type)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = type; current != null && seen.Add(current); current = current.BaseType)
+            if (current.Constructor != null) return current.Constructor;
+        return null;
+    }
+
+    private static bool ReachesBuiltinError(TsClassType? type)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = type; current != null && seen.Add(current); current = current.BaseType)
+            if (current.IsBuiltinError) return true;
+        return false;
+    }
     private sealed class ErrorOwner(ClassDeclarationSyntax source, TsClassType type, int ordinal)
     {
         internal readonly ClassDeclarationSyntax Source = source;
@@ -155,6 +211,11 @@ public sealed partial class Binder
         _errorPendingLexical.Clear();
         _errorModuleBindings.Clear();
         _errorOwnerConflicts.Clear();
+        if (DisableErrorLane)
+        {
+            _errorHeritageRelevant = false;
+            return;
+        }
         var direct = source.Members.OfType<ClassDeclarationSyntax>().ToArray();
         _errorHeritageRelevant = direct.Any(cls => cls.BaseType is NamedTypeSyntax { Name: "Error" });
         if (!_errorHeritageRelevant)
@@ -212,6 +273,8 @@ public sealed partial class Binder
 
     private TsType PrepareErrorHeritage(TsClassType ownerType, TypeSyntax syntax, TsType resolved, bool builtinErrorFallback)
     {
+        if (DisableErrorLane)
+            return resolved;
         if (_errorHeritageRelevant)
         {
             var shell = ErrorClassShell(resolved);
@@ -1015,17 +1078,18 @@ public sealed partial class Binder
             left is BoundVariableExpression { Symbol: LocalSymbol local }
             ? _instanceofConstOrigins.GetValueOrDefault(local) : null;
         var allocation = site.Left is NewExpressionSyntax ? left as BoundNewExpression : origin?.Allocation;
+        // RT-12c: the general lineage test is always available; the GC-14 declared-class lane is
+        // only chosen when every one of its proofs holds (see FinalizeDeclaredInstanceof).
+        if (!TryResolveInstanceofTarget(site.Right, site.OperatorToken.Location, out var targetClass, out var targetBuiltin))
+            return operation;
+        operation.InstanceofClass = targetClass;
+        operation.InstanceofBuiltin = targetBuiltin;
+        _instanceofOperations.Add(operation);
         int ordinal = _instanceofOwner?.SiteOrdinal(site) ?? -1;
         if (_functionDepth != 1 || _instanceofOwner is not { } owner || ordinal < 0)
-        {
-            _diagnostics.Error("instanceof requires a use in an ordinary top-level function body", site.OperatorToken.Location);
             return operation;
-        }
         if (origin != null && (!ReferenceEquals(origin.Owner, owner) || !owner.InitializedBefore(origin.Declaration, ordinal)))
-        {
-            _diagnostics.Error("instanceof requires an inferred const initialized by an earlier direct statement", site.OperatorToken.Location);
             return operation;
-        }
         if (allocation?.MathDeclaredAllocation is not { } leftClass ||
             site.Right is not IdentifierExpressionSyntax name ||
             _symbolTable.Lookup(name.Name) is not ClassSymbol rightClass ||
@@ -1034,17 +1098,64 @@ public sealed partial class Binder
             _typeValueScopes.Any(scope => scope.TryGetValue(name.Name, out var shadow) &&
                 !ReferenceEquals(shadow, rightClass.ClassType)))
         {
-            _diagnostics.Error("instanceof requires a direct ordinary class allocation and a directly named ordinary class declaration", site.OperatorToken.Location);
             return operation;
         }
         _instanceofSites.Add((site, operation, leftClass, allocation, rightClass, origin));
         return operation;
     }
 
+    // A class declared in this module, or imported (also under an alias), never a builtin shell.
+    private bool IsUserClassSymbol(ClassSymbol symbol) =>
+        !symbol.Name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
+        !ReferenceEquals(symbol, _builtinObjectNamespace) && !ReferenceEquals(symbol, _builtinNumberNamespace) &&
+        !ReferenceEquals(symbol, _builtinArrayNamespace) && !ReferenceEquals(symbol, _builtinDateClass) &&
+        !ReferenceEquals(symbol, _builtinUrlSearchParamsClass) && !symbol.ClassType.IsBuiltinError &&
+        (_mathClasses.ContainsKey(symbol) ||
+            _classTypes.TryGetValue(symbol.Name, out var known) && ReferenceEquals(known, symbol.ClassType));
+
+    // RT-12c: the right operand of `instanceof`: a class declared in this module or imported by
+    // name (also through an alias or a const holding a class), or an unshadowed builtin Error type.
+    private bool TryResolveInstanceofTarget(ExpressionSyntax right, SourceLocation at, out ClassSymbol? target, out string? builtin)
+    {
+        target = null;
+        builtin = null;
+        const string unsupported = "instanceof requires a class on the right-hand side: a class declared or imported by name, or Error, TypeError, RangeError, SyntaxError, URIError";
+        if (right is not IdentifierExpressionSyntax name)
+        {
+            _diagnostics.Error(unsupported, at);
+            return false;
+        }
+        var symbol = _symbolTable.Lookup(name.Name);
+        if (symbol is LocalSymbol { IsConst: true, ClassValue: { } classValue })
+            symbol = classValue;
+        if (symbol is ClassSymbol declared && IsUserClassSymbol(declared))
+        {
+            target = declared;
+            return true;
+        }
+        if (symbol == null && IsBuiltinErrorName(name.Name) && !_classTypes.ContainsKey(name.Name) &&
+            !_interfaceTypes.ContainsKey(name.Name) && !_enumTypes.ContainsKey(name.Name) &&
+            !_typeAliases.ContainsKey(name.Name) && !_typeAliasDeclarations.ContainsKey(name.Name) &&
+            LookupTypeParameter(name.Name) == null &&
+            !_typeValueScopes.Any(scope => scope.ContainsKey(name.Name)))
+        {
+            builtin = name.Name;
+            return true;
+        }
+        if (name.Name is "Array" or "Map" or "Set" or "Date" or "Object" or "RegExp" or "Promise" or "Function" or "Number" or
+            "String" or "Boolean" or "Symbol" or "BigInt" or "Uint8Array")
+            _diagnostics.Error($"instanceof {name.Name} is not supported yet: only classes and the Error family can be tested", at);
+        else
+            _diagnostics.Error(unsupported, at);
+        return false;
+    }
+
     private ClassSymbol[] FinalizeDeclaredInstanceof(SourceFileSyntax source, HashSet<string>? namedExports,
         IReadOnlySet<ClassSymbol> mathHooks)
     {
-        if (_instanceofSites.Count == 0) return [];
+        // DisableErrorLane (RT-12 differential tests, and the ordinary retry) also keeps every
+        // instanceof on the general lineage test.
+        if (_instanceofSites.Count == 0 || DisableErrorLane) return [];
 
         // The operator does not evaluate a class-value expression. Conservatively
         // exclude a declaration with any other value use (including write targets,
@@ -1132,11 +1243,9 @@ public sealed partial class Binder
         var used = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
         foreach (var (syntax, operation, lhs, allocation, rhs, origin) in _instanceofSites)
         {
+            // A site the declared-class lane cannot prove keeps the general lineage test.
             if (origin != null && !origin.Owner.HasUniqueStorage(origin.Carrier))
-            {
-                _diagnostics.Error("instanceof requires an unambiguous inferred const local slot", syntax.OperatorToken.Location);
                 continue;
-            }
             if (!Eligible(lhs) || !Eligible(rhs) || mathHooks.Contains(lhs) ||
                 _writtenInstanceofOrigins.Contains(allocation) ||
                 allocation.Uint8LengthDeclaration is { } specialized &&
@@ -1144,7 +1253,6 @@ public sealed partial class Binder
                     specialized.Uint8ValueSlot.Method != null || specialized.Uint8TextSlot.Field ||
                     specialized.Uint8TextSlot.Method != null) || tagged.Contains(allocation))
             {
-                _diagnostics.Error("instanceof does not support this class declaration or allocation provenance", syntax.OperatorToken.Location);
                 continue;
             }
             allocation.DeclaredInstanceofAllocation = lhs;
@@ -1179,6 +1287,8 @@ public sealed partial class Binder
         foreach (var declaration in sourceFile.Members.OfType<EnumDeclarationSyntax>())
             enumNameCounts[declaration.Name] = enumNameCounts.GetValueOrDefault(declaration.Name) + 1;
         _currentSourceFileName = sourceFile.FileName;
+        _needsClassLineage = false;
+        _instanceofOperations.Clear();
         var members = new List<BoundNode>();
 
         // Imports must be visible before type/member/function signature passes:
@@ -1245,11 +1355,13 @@ public sealed partial class Binder
         FinalizeUint8LengthDeclarations();
         FinalizeTaggedReferences(members);
         var mathHooks = FinalizeMathHookClasses();
+        var instanceofDeclarations = FinalizeDeclaredInstanceof(sourceFile, namedValueExports, mathHooks);
         return new BoundSourceFile(sourceFile.FileName, members)
         {
             MathHookClasses = mathHooks,
             OrdinaryErrorConstructions = ordinaryErrorConstructions,
-            InstanceofDeclarations = FinalizeDeclaredInstanceof(sourceFile, namedValueExports, mathHooks)
+            UsesClassLineage = _needsClassLineage || _instanceofOperations.Any(op => op.InstanceofDeclaration == null),
+            InstanceofDeclarations = instanceofDeclarations
         };
     }
 
@@ -2272,6 +2384,43 @@ public sealed partial class Binder
         _symbolTable.PopScope();
         PopTypeParameters();
 
+        // RT-12b: a class deriving from the builtin Error family without its own constructor gets
+        // the implicit `constructor(...base params) { super(...); <initializers> }` of TypeScript,
+        // so `class NotFound extends Failure {}` forwards (code, message) up to Error.
+        if (!members.Any(m => m is BoundConstructorDeclaration) && classType.BaseType is { } errorBase &&
+            ReachesBuiltinError(errorBase))
+        {
+            var implicitCtor = new MethodSymbol("constructor", TsType.Void, range)
+            {
+                IsStatic = false,
+                AccessModifier = TsAccessModifier.Public
+            };
+            var implicitParameters = new List<TsParameter>();
+            var forwarded = new List<BoundNode>();
+            foreach (var (baseParameter, index) in (InheritedConstructor(errorBase)?.Parameters ?? new List<TsParameter>()).Select((p, i) => (p, i)))
+            {
+                var forwardedSymbol = new ParameterSymbol($"$arg{index}", baseParameter.Type, range)
+                {
+                    HasDefault = baseParameter.HasDefault,
+                    IsRest = baseParameter.IsRest
+                };
+                implicitCtor.Parameters.Add(forwardedSymbol);
+                implicitParameters.Add(new TsParameter(forwardedSymbol.Name, forwardedSymbol.Type)
+                    { HasDefault = baseParameter.HasDefault, IsRest = baseParameter.IsRest });
+                forwarded.Add(new BoundVariableExpression(forwardedSymbol));
+            }
+            classType.Constructor = new TsMethod("constructor", TsType.Void, implicitParameters);
+            var implicitBody = new List<BoundNode>
+            {
+                new BoundExpressionStatement(new BoundCallExpression(
+                    new BoundSuperExpression(errorBase) { Receiver = constructorReceiver, IsLexicalReceiver = false },
+                    forwarded, TsType.Void, false))
+            };
+            implicitBody.AddRange(instanceInitializerStatements);
+            members.Add(new BoundConstructorDeclaration(name, implicitCtor, new BoundBlockStatement(implicitBody))
+                { Receiver = constructorReceiver });
+        }
+
         // Z-D3: clase con inicializadores de instancia pero sin ctor explícito:
         // se sintetiza un `.ctor` que solo ejecuta los inicializadores. No llama
         // a super() ni reenvía argumentos (eso es AE, no Z). Se registra en
@@ -2314,8 +2463,15 @@ public sealed partial class Binder
                 !m.Symbol.IsStatic && !m.Symbol.IsPrivateName).ToArray();
             return exact.Length == 1 ? new(field, false, exact[0]) : new(field, true, null);
         }
+        if (ReachesBuiltinError(classType.BaseType) && _errorOwners.Count == 0)
+            _needsClassLineage = true;
+        string lineageBase = classType.BaseType?.Name ?? "";
+        if (lineageBase.Length == 0 && baseTypeSyntax is NamedTypeSyntax { TypeArguments.Count: > 0 } genericBase &&
+            ErrorClassShell(ResolveType(genericBase)) is { } genericBaseClass)
+            lineageBase = genericBaseClass.Name;
         var declaration = new BoundClassDeclaration(sym, members)
         {
+            LineageBase = lineageBase,
             Uint8ValueSlot = Slot("valueOf"),
             Uint8TextSlot = Slot("toString"),
             IsUint8LengthOrdinaryClass = defineSymbol && !decorated && genericParameters.Count == 0,
@@ -4227,6 +4383,7 @@ public sealed partial class Binder
     {
         return TryGetTypePredicateNarrowing(condition) ??
                TryGetTypeofNarrowing(condition) ??
+               TryGetInstanceofNarrowing(condition) ??
                TryGetInOperatorNarrowing(condition) ??
                TryGetDiscriminatedUnionNarrowing(condition) ??
                TryGetNullCheckNarrowing(condition);
@@ -4719,7 +4876,9 @@ public sealed partial class Binder
             using var promiseMask = new PromiseValueMask(this, tryStmt.CatchVariable == PromiseValueName);
             if (tryStmt.CatchVariable != null)
             {
-                var catchType = tryStmt.CatchType != null ? ResolveType(tryStmt.CatchType) : new TsClassType("Error");
+                // RT-12: an unannotated catch variable is `any` (member access of everything stays
+                // legal; `instanceof` narrows it); `catch (e: unknown)` still needs narrowing.
+                var catchType = tryStmt.CatchType != null ? ResolveType(tryStmt.CatchType) : TsType.Any;
                 catchSym = new LocalSymbol(tryStmt.CatchVariable, catchType, tryStmt.CatchBlock.Range);
                 DefineWithDepth(catchSym);
             }
@@ -5165,8 +5324,20 @@ public sealed partial class Binder
         _ => false
     };
 
+    // RT-12b: the ES5 idiom `Object.setPrototypeOf(this, X.prototype)` at the top of an Error
+    // subclass constructor. Class instances already carry their class, so it is accepted as a no-op.
+    private bool IsConstructorPrototypeIdiom(CallExpressionSyntax call) =>
+        _inConstructor && !call.IsNullConditional && call.TypeArguments.Count == 0 &&
+        call.Callee is MemberAccessExpressionSyntax { MemberName: "setPrototypeOf", IsNullConditional: false,
+            Object: IdentifierExpressionSyntax { Name: "Object" } } &&
+        _symbolTable.Lookup("Object") == null &&
+        call.Arguments is [ThisExpressionSyntax, MemberAccessExpressionSyntax { MemberName: "prototype", IsNullConditional: false,
+            Object: IdentifierExpressionSyntax }];
+
     private BoundNode BindCall(CallExpressionSyntax call)
     {
+        if (IsConstructorPrototypeIdiom(call))
+            return new BoundLiteralExpression(null, TsType.Void);
         var bound = BindCallCore(call);
         if (bound is BoundCallExpression boundCall)
         {
@@ -7042,6 +7213,13 @@ public sealed partial class Binder
             ValidateCallArguments(
                 args,
                 ctorClass.Constructor.Parameters.Select(ToCallParameter).ToList(),
+                newExpr.Range.Start);
+        }
+        else if (type is TsClassType errorDerived && ReachesBuiltinError(errorDerived) &&
+            InheritedConstructor(errorDerived) is { } inheritedConstructor)
+        {
+            // Not yet bound constructor-less Error subclass: it forwards its base parameters.
+            ValidateCallArguments(args, inheritedConstructor.Parameters.Select(ToCallParameter).ToList(),
                 newExpr.Range.Start);
         }
 
@@ -8992,10 +9170,10 @@ public sealed partial class Binder
         if (named is { Name: "String", TypeArguments.Count: 0 })
             return TsStringBoxType.Instance;
 
-        if (named.Name == "Error")
+        if (IsBuiltinErrorName(named.Name) && named.TypeArguments.Count == 0)
         {
-            builtinErrorFallback = true;
-            return new TsClassType("Error");
+            builtinErrorFallback = named.Name == "Error";
+            return BuiltinErrorType(named.Name);
         }
 
         return new TsClassType(named.Name);

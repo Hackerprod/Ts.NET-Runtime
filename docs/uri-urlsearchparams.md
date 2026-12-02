@@ -16,9 +16,8 @@ ECMA-262 semantics.
   `null` is `"null"`.
 - The result is checked against the memory limit and throws `RangeError` beyond it.
   Work is linear in the input length.
-- `new URIError("x")` has `name` and `message`. Read them through `any` (for
-  example `catch (e: any)`); `instanceof URIError` is unsupported, as for the other
-  builtin errors.
+- `new URIError("x")` has `name` and `message`, and `e instanceof URIError` works
+  (see [`error-classes.md`](error-classes.md)).
 
 ## URLSearchParams
 

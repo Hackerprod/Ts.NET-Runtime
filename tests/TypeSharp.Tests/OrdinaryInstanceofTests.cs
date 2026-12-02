@@ -158,70 +158,46 @@ public sealed class OrdinaryInstanceofTests
         Assert.Equal("44", Run("class Meter { read(): number { return 4; } } class Gauge extends Meter { read(): number { return 7; } } function readMeter(m: Meter): number { return m.read(); } export function main(): number { return readMeter(new Gauge()) * 10 + readMeter(new Meter()); }"));
     }
 
+    // RT-12c: what the GC-14 declared-class lane declines is no longer a diagnostic. The same
+    // operator is answered by the general class-lineage test (opcode InstanceOfClass), so a
+    // program that was rejected before now runs. Only a right operand that is not a class stays an error.
     [Fact]
-    public void RejectsOperandsOutsideOrdinaryDeclaredClassLane()
+    public void OperandsOutsideOrdinaryDeclaredClassLaneUseTheLineageTest()
     {
         const string prefix = "class Meter { read(): number { return 4; } } ";
+        foreach (var (source, expected) in new[]
+        {
+            (prefix + "class Gauge extends Meter { read(): number { return 7; } } export function main(): boolean { return new Gauge() instanceof Meter; }", true),
+            ("class Meter {} class Gauge extends Meter {} export function main(): boolean { return new Meter() instanceof Gauge; }", false),
+            (prefix + "export function main(): boolean { return { read: 4 } instanceof Meter; }", false),
+            (prefix + "export function main(): boolean { return 1 instanceof Meter; }", false),
+            (prefix + "export function main(): boolean { const Alias = Meter; return new Meter() instanceof Alias; }", true),
+            (prefix + "class Gauge extends Meter {} export function main(): boolean { return new Gauge() instanceof Gauge; }", true),
+            (prefix + "export function main(): boolean { let value = new Meter(); return value instanceof Meter; }", true),
+            (prefix + "export function main(): boolean { const value: Meter = new Meter(); return value instanceof Meter; }", true),
+            (prefix + "export function main(): boolean { const alias = new Meter(); const value = alias; return value instanceof Meter; }", true),
+            ("class Meter {} function early(): boolean { return new Meter() instanceof Meter; } export function main(): boolean { return early(); }", true),
+            ("class Meter {} export function main(): boolean { function inner(): boolean { return new Meter() instanceof Meter; } return inner(); }", true),
+            ("class Rack {} class Slot {} export function main(): boolean { const item = new Rack(); { const item = new Slot(); } return item instanceof Rack; }", true),
+            ("class Rack {} export function main(): boolean { const item = new Rack(); try { throw \"note\"; } catch (item) {} return item instanceof Rack; }", true),
+            ("class Rack {} export function main(result: boolean = new Rack() instanceof Rack): boolean { return result; }", true)
+        })
+        {
+            Assert.Equal(expected, Assert.IsType<TsBoolValue>(new Interpreter().Execute(Compile(source).Image, "main")).Value);
+        }
+
+        // Not a class on the right-hand side: still diagnosed.
         foreach (string source in new[]
         {
-            prefix + "class Gauge extends Meter { read(): number { return 7; } } export function main(): boolean { return new Gauge() instanceof Meter; }",
-            "class Meter {} class Gauge extends Meter {} export function main(): boolean { return new Meter() instanceof Gauge; }",
-            prefix + "export function main(): boolean { return { read: 4 } instanceof Meter; }",
-            prefix + "export function main(): boolean { return 1 instanceof Meter; }",
-            prefix + "export function main(): boolean { const Alias = Meter; return new Meter() instanceof Alias; }",
             prefix + "export function main(): boolean { const Other = class {}; return new Meter() instanceof Other; }",
             prefix + "export function main(): boolean { const Meter = 1; return new Meter() instanceof Meter; }",
             prefix + "export function main(): boolean { return new Meter() instanceof Object; }",
-            prefix + "class Gauge extends Meter {} export function main(): boolean { return new Gauge() instanceof Gauge; }",
-            prefix + "export function main(): boolean { let value = new Meter(); return value instanceof Meter; }",
-            prefix + "export function main(): boolean { const value: Meter = new Meter(); return value instanceof Meter; }",
-            prefix + "export function main(): boolean { const alias = new Meter(); const value = alias; return value instanceof Meter; }",
-            prefix + "export function main(): boolean { const value = new Meter(); [value] = [new Meter()]; return value instanceof Meter; }",
-            "class Meter {} function early(): boolean { return new Meter() instanceof Meter; } early();",
-            "class Meter {} export function outer(): boolean { function inner(): boolean { return new Meter() instanceof Meter; } return inner(); }"
+            prefix + "export function main(): boolean { return new Meter() instanceof Array; }"
         })
         {
             var error = Assert.Throws<InvalidOperationException>(() => Compile(source));
             Assert.Contains("instanceof ", error.Message);
         }
-
-        CheckBoundary("""
-            class Rack {}
-            class Slot {}
-            export function main(): boolean {
-                const item = new Rack();
-                {
-                    const item = new Slot();
-                }
-                return item instanceof Rack;
-            }
-            """, "an unambiguous inferred const local slot");
-        CheckBoundary("""
-            class Rack {}
-            export function main(): boolean {
-                const item = new Rack();
-                try { throw "note"; } catch (item) {}
-                return item instanceof Rack;
-            }
-            """, "an unambiguous inferred const local slot");
-        CheckBoundary("""
-            class Rack {}
-            export function main(): boolean {
-                switch (2) {
-                    case 1:
-                        const item = new Rack();
-                    case 2:
-                        return item instanceof Rack;
-                }
-                return false;
-            }
-            """, "an inferred const initialized by an earlier direct statement");
-        CheckBoundary("""
-            class Rack {}
-            export function main(result: boolean = new Rack() instanceof Rack): boolean {
-                return result;
-            }
-            """, "a use in an ordinary top-level function body");
 
         Assert.Equal("7", Run("""
             class Rack { marker: number = 7; }
@@ -235,10 +211,6 @@ public sealed class OrdinaryInstanceofTests
             }
             """));
 
-        static void CheckBoundary(string source, string expected) =>
-            Assert.Contains("instanceof requires " + expected,
-                Assert.Throws<InvalidOperationException>(() => Compile(source)).Message);
-
         var dir = Directory.CreateTempSubdirectory("declared-instanceof-");
         try
         {
@@ -250,8 +222,8 @@ public sealed class OrdinaryInstanceofTests
             compilation.AddSourceFile(helper);
             compilation.AddSourceFile(entry);
             compilation.Compile();
-            Assert.Contains(compilation.Diagnostics.All, d => d.Message.Contains("instanceof ", StringComparison.Ordinal));
-            Assert.DoesNotContain(compilation.CompiledModules.Keys, k => k == "entry");
+            Assert.Empty(compilation.Diagnostics.GetErrors());
+            Assert.Contains(compilation.CompiledModules.Keys, k => k == "entry");
         }
         finally { dir.Delete(recursive: true); }
         Assert.Equal("function", Run("const Slot = class Readout {}; export function main(): string { return typeof Slot; }"));

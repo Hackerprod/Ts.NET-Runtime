@@ -218,7 +218,8 @@ public sealed class OrdinaryErrorSubclassTests
             }
             """;
         Assert.Equal("string", Run(Single(native).Bytecode));
-        Declined("""export function main(): string { return new Error("standard message").message; }""", "message", feature: false);
+        // RT-12b: the builtin Error is a real class type now, so its members are readable.
+        Assert.Equal("standard message", Run(Single("""export function main(): string { return new Error("standard message").message; }""").Bytecode));
     }
 
     [Fact]
@@ -334,7 +335,8 @@ public sealed class OrdinaryErrorSubclassTests
         {
             string path = Path.Combine(dir.FullName, "entry.ts");
             File.WriteAllText(path, source);
-            var compiler = new TypeScriptCompilation(dir.FullName);
+            // These tests pin the GC-15 lane itself: its own diagnostics, not the RT-12b ordinary retry.
+            var compiler = new TypeScriptCompilation(dir.FullName) { RetryDeclinedErrorSubclasses = false };
             compiler.AddSourceFile(path);
             var output = compiler.Compile();
             return (output, compiler.Diagnostics.GetErrors().Select(d => d.ToString()).ToArray());

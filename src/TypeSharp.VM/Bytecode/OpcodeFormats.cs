@@ -191,6 +191,7 @@ public static class Opcodes
     internal const byte InstanceOfDeclaredClass = 0xDA;
     internal const byte DynBinary              = 0xDB;
     internal const byte DynUnary               = 0xDC;
+    internal const byte InstanceOfClass        = 0xDD;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -448,6 +449,7 @@ public static class OpcodeFormats
         Reg(Opcodes.DynUnary, OperandKind.Int8);
         Reg(Opcodes.NewDeclaredClass, OperandKind.Int32x2);
         Reg(Opcodes.InstanceOfDeclaredClass, OperandKind.Int32);
+        Reg(Opcodes.InstanceOfClass, OperandKind.Int32); // string index of the class link name
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD
         Reg(0xAF);                       // CALL_DYNAMIC_ARRAY

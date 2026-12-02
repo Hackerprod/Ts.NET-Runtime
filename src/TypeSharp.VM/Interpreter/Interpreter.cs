@@ -2366,6 +2366,17 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.InstanceOfClass:
+                {
+                    // Primitives, null and non-objects (arrays, maps, functions) are never instances.
+                    string target = strings[ReadInt32(bytecode, ref frame.InstructionPointer)];
+                    var value = frame.Pop();
+                    frame.Push(TsValue.FromBool(value is TsObjectValue obj &&
+                        (module.ClassLineage?.IsAssignable(obj.Value.TypeName, target) ??
+                            ClassLineage.IsAssignableWithoutTable(obj.Value.TypeName, target))));
+                    break;
+                }
+
                 case Opcodes.NewObject: // NEW_OBJECT
                 {
                     int typeIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
@@ -2448,19 +2459,20 @@ public sealed partial class Interpreter
 
                     // JS-style error objects: constructor argument becomes the
                     // message field so thrown errors surface readable text.
-                    if (typeName is "Error" or "RangeError" or "TypeError" or "URIError" &&
+                    if (ErrorMembers.IsBuiltinName(typeName) &&
                         !module.FunctionIndex.ContainsKey($"{typeName}::.ctor"))
                     {
-                        if (argCount > 0)
-                        {
-                            var message = frame.Pop();
-                            for (int i = 1; i < argCount; i++) frame.Pop();
-                            obj.SetField("message", message);
-                        }
-                        obj.SetField("name", TsValue.FromString(typeName));
+                        // (message, { cause }); `name` is never stored, it is read through the
+                        // Error-family fallback so Object.keys / JSON.stringify stay clean.
+                        var errorArgs = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--) errorArgs[i] = frame.Pop();
+                        ErrorMembers.Init(obj, argCount > 0 ? errorArgs[0] : TsValue.Void,
+                            argCount > 1 ? errorArgs[1] : TsValue.Void);
                         frame.Push(TsValue.FromObject(obj));
                         break;
                     }
+                    if (module.ClassLineage is { } lineage && lineage.ErrorBaseOf(typeName) is { } errorBase)
+                        obj.ErrorBase = errorBase;
 
                     if (!ctx.IsDisposed && module.TaggedReferences?.AtAllocation(frame.Function, instructionOffset) is { } allocation)
                     {
@@ -3864,7 +3876,7 @@ public sealed partial class Interpreter
         TsObjectValue { Value.NativeStringBacking: not null } box => NativeString.ReadBox(box.Value, fieldName),
         TsObjectValue { Value.NativeDateTimestamp: not null } date => NativeDate.ReadProperty(date, fieldName),
         TsObjectValue { Value.NativeUrlSearchParams: { } usp } uspObj => NativeUrlSearchParams.ReadProperty(uspObj, fieldName, usp),
-        TsObjectValue objVal => objVal.Value.GetField(fieldName),
+        TsObjectValue objVal => ErrorMembers.ReadField(objVal.Value, fieldName),
         TsArrayValue { Value.IsTemplateFrozen: true } template => ReadTemplateProperty(template.Value, fieldName),
         TsArrayValue matchArray when fieldName != "length" && matchArray.ReadMatchProperty(fieldName) is { } property => property,
         TsArrayValue arrVal when fieldName == "length" => TsValue.FromInt32(arrVal.Value.Count),

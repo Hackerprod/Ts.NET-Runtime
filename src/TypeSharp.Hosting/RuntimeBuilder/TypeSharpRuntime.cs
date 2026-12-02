@@ -465,6 +465,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var taggedSelections = new List<TaggedSelection>();
         var taggedLoads = new List<TaggedLoad>();
         var declaredRows = new List<DeclaredClassRow>();
+        var lineageTables = new List<ClassLineage>();
         var dotGroups = new List<TaggedGroup>();
         var dotSites = new List<TypedDotSite>();
         var dotLoads = new List<TaggedLoad>();
@@ -488,6 +489,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         {
             var renameMap = BuildPrivateFunctionRenameMap(module, duplicateFunctionNames);
             var original = module.Bytecode;
+            if (original.ClassLineage is { } ownLineage) lineageTables.Add(ownLineage);
             int declaredBase = declaredRows.Count;
             int[]? destination = null;
             if (original.MathHookSites.Count != 0 || original.NumberCallSites.Count != 0 ||
@@ -728,6 +730,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             linked.TaggedReferences = new(taggedGroups, taggedSelections, taggedLoads);
         if (dotSites.Count != 0) linked.TypedDotTags = new(dotGroups, dotSites, dotLoads);
         if (declaredRows.Count != 0) linked.SetDeclaredClasses(declaredRows);
+        // Rebuilt from the generation on every link, so a hot reload that changes a base
+        // class replaces (never unions with) the stale rows of the module it replaced.
+        if (lineageTables.Count != 0) linked.ClassLineage = ClassLineage.Merge(lineageTables);
         linked.ModuleInitOrder = BuildInitializerOrder(generation.ModuleInitOrder, initializersByModule);
         BytecodeVerifier.Verify(linked);
         linked.Uint8LengthOrigins?.AttachLinked(lengthIdentity!.Token, lengthRegistrations);
