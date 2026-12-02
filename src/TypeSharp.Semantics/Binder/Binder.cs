@@ -7957,9 +7957,14 @@ public sealed partial class Binder
 
     private BoundNode BindAsExpression(AsExpressionSyntax asExpr)
     {
-        var operand = BindExpression(asExpr.Expression);
         if (asExpr.TargetType is NamedTypeSyntax { Name: "const" })
-            return operand;
+        {
+            // RT-60: `as const` is the one place object-literal properties keep their literal types.
+            return asExpr.Expression is ObjectLiteralExpressionSyntax constObject
+                ? BindObjectLiteral(constObject, expectedType: null, constContext: true)
+                : BindExpression(asExpr.Expression);
+        }
+        var operand = BindExpression(asExpr.Expression);
         var targetType = ResolveType(asExpr.TargetType);
         if (operand.Type.Equals(targetType)) return operand;
         var src = operand.Type is TsLiteralType lit0 ? lit0.BaseType : operand.Type;
