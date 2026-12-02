@@ -44,3 +44,37 @@ function with the same name as an export does not shadow it.
   error; `new m.Class()` does not parse; exported enum members are unsupported
   as for named imports; assigning `m.x = ...` is a compile error.
 - `import "./x"` (side effects only) is not supported.
+
+## Top-level statements
+
+Every top-level statement runs in the module initialiser, in source order:
+expression statements, declarations (including `export let a = 1, b = 2;` and
+destructuring), and control flow (`if`, `for`, `for-of`, `for-in`, `while`,
+`do`, `try`, `switch`, blocks and labelled statements). Variables declared
+directly at module level are module globals, visible to functions and to
+importers (live binding). Names declared inside a nested top-level statement
+(block, loop header, `catch` variable, `case`) are locals of the initialiser:
+they may shadow a module global without changing it, and closures capture them.
+An importer reads the values its dependency assigned in loops or branches,
+because dependencies initialise first.
+
+- `return` at module level is an error (`'return' is not allowed at module top
+  level`); `break`/`continue` outside a loop is `TS2016`.
+- `var` is not supported at any level.
+- Known limits that predate this and are not specific to modules: a `let` loop
+  variable is one binding for all iterations (closures created in the loop see
+  the last value), and reassigning a captured closure variable is not seen by
+  the earlier closure.
+- Source that used to be dropped (a top-level `if` or loop in a sample) now runs.
+
+## Classes with the same name in several modules
+
+Per-module class identity is not implemented yet (ROADMAP RT-30, open as
+RT-30b): runtime class names are the plain source names. Building or linking
+modules that declare a class of the same name with runtime members (fields,
+methods, accessors, constructor or statics), at any nesting depth, fails with
+an error naming the class and both files, for example
+`Class 'Box' is declared in both 'a.ts' and 'b.ts'; ...`. Empty classes are
+accepted. Classes whose identity the linker already carries are exempt: ordinary
+`Error` subclasses and classes in the `Uint8Array`, `Math`, tagged-reference and
+typed-dot proof tables. Rename one of the classes (or share one module).

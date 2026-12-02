@@ -1195,7 +1195,7 @@ public sealed class Binder
             _instanceofOwner = member is FunctionDeclarationSyntax function ? new InstanceofOwner(function) : null;
             var bound = member is EnumDeclarationSyntax en
                 ? BindEnum(en, enumNameCounts[en.Name] == 1 && namedValueExports?.Contains(en.Name) != true)
-                : BindNode(member);
+                : BindTopLevelMember(member);
             _instanceofOwner = null;
             if (member is ClassDeclarationSyntax syntax && bound is BoundClassDeclaration declaration)
                 _instanceofClasses.Add(declaration.Symbol, syntax);
@@ -1638,6 +1638,35 @@ public sealed class Binder
                 PopTypeParameters();
                 break;
             }
+        }
+    }
+
+    // RT-29: top-level statements that own a lexical scope run inside the module
+    // initialiser. Declarations nested in them are locals of that initialiser, so
+    // they bind one function level deeper; direct top-level declarations stay
+    // module-scoped globals (depth 0).
+    private static bool IsNestedScopeStatement(SyntaxNode node) => node is
+        IfStatementSyntax or SwitchStatementSyntax or WhileStatementSyntax or DoWhileStatementSyntax or
+        ForStatementSyntax or TryStatementSyntax or ForOfStatementSyntax or ForInStatementSyntax or
+        LabelledStatementSyntax or BlockStatementSyntax;
+
+    private bool _inNestedTopLevelStatement;
+
+    private BoundNode? BindTopLevelMember(SyntaxNode member)
+    {
+        if (!IsNestedScopeStatement(member))
+            return BindNode(member);
+        bool previousNested = _inNestedTopLevelStatement;
+        _inNestedTopLevelStatement = true;
+        _functionDepth++;
+        try
+        {
+            return BindNode(member);
+        }
+        finally
+        {
+            _functionDepth--;
+            _inNestedTopLevelStatement = previousNested;
         }
     }
 
@@ -3323,6 +3352,8 @@ public sealed class Binder
 
     private BoundReturnStatement BindReturn(ReturnStatementSyntax ret)
     {
+        if (_functionDepth == 0 || _inNestedTopLevelStatement && _functionDepth == 1)
+            _diagnostics.Error("'return' is not allowed at module top level", ret.Range.Start);
         var expectedReturnType = _currentFunctionReturnType is { } functionReturnType && functionReturnType != TsType.Void
             ? functionReturnType
             : null;

@@ -319,10 +319,36 @@ public sealed partial class IRGenerator
         }
     }
 
+    // RT-29: bound kinds that never run in the module initialiser: they are emitted
+    // as their own functions/tables (or, for classes, by the dedicated condition
+    // below). Every other bound node is executed in source order, so a new
+    // statement kind can no longer be dropped silently; the guard test requires
+    // every Bound*Statement/Declaration to be listed in one of these two sets.
+    internal static readonly IReadOnlySet<Type> ModuleInitializerExcludedKinds = new HashSet<Type>
+    {
+        typeof(BoundFunctionDeclaration), typeof(BoundInterfaceDeclaration), typeof(BoundEnumDeclaration),
+        typeof(BoundImportDeclaration), typeof(BoundMethodDeclaration), typeof(BoundAccessorDeclaration),
+        typeof(BoundConstructorDeclaration), typeof(BoundSourceFile), typeof(BoundClassDeclaration)
+    };
+
+    internal static readonly IReadOnlySet<Type> ModuleInitializerExecutedKinds = new HashSet<Type>
+    {
+        typeof(BoundExpressionStatement), typeof(BoundVariableDeclaration), typeof(BoundIfStatement),
+        typeof(BoundSwitchStatement), typeof(BoundWhileStatement), typeof(BoundDoWhileStatement),
+        typeof(BoundForStatement), typeof(BoundLabelledStatement), typeof(BoundBlockStatement),
+        typeof(BoundTryStatement), typeof(BoundThrowStatement),
+        // Rejected by the binder at module level; listed so that an escape is still executed, not dropped.
+        typeof(BoundReturnStatement), typeof(BoundYieldStatement), typeof(BoundBreakStatement),
+        typeof(BoundContinueStatement)
+    };
+
+    private static bool IsModuleInitializerStatement(BoundNode member) =>
+        !ModuleInitializerExcludedKinds.Contains(member.GetType());
+
     private FunctionIR? GenerateModuleInitializer(BoundSourceFile sourceFile)
     {
         var executableMembers = sourceFile.Members
-            .Where(member => member is BoundVariableDeclaration or BoundExpressionStatement ||
+            .Where(member => member is not BoundClassDeclaration && IsModuleInitializerStatement(member) ||
                              member is BoundClassDeclaration cls &&
                              (cls.Decorators.Count > 0 || cls.Members.Any(m =>
                                  m is BoundStaticBlock ||

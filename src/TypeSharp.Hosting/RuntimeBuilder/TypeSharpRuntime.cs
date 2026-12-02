@@ -118,6 +118,8 @@ public sealed class TypeSharpRuntimeBuilder
                 throw new InvalidOperationException($"Compilation failed:{Environment.NewLine}{diagnostics}");
             }
 
+            DuplicateClassValidator.Validate(compiledModules.Values.Select(
+                compiled => new DuplicateClassValidator.ModuleImage(compiled.ModuleId, compiled.SourcePath, compiled.Bytecode)));
             moduleOrder = compilation.ModuleOrder.ToArray();
             int generationId = moduleManager.Registry.NextGenerationId();
             foreach (var compiled in compiledModules.Values)
@@ -451,6 +453,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var slotSites = new List<Uint8SlotSite>();
         var slotRegistrations = new List<object>();
         Uint8LengthGenerationIdentity? slotIdentity = null;
+        DuplicateClassValidator.Validate(generation.Modules.Values.Select(
+            module => new DuplicateClassValidator.ModuleImage(module.Name, module.FilePath, module.Bytecode)));
         var duplicateFunctionNames = FindDuplicateFunctionNames(generation.Modules.Values);
         if (duplicateFunctionNames.Any(OrdinaryErrorConstruction.IsPrivateConstructor))
             throw new InvalidOperationException("Duplicate private Error subclass constructor in linked source images");
@@ -1040,6 +1044,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     .Concat(previous?.ModuleInitOrder ?? Array.Empty<string>())
                     .Distinct(StringComparer.Ordinal)
                     .ToList();
+                DuplicateClassValidator.Validate(newModules.Values.Select(
+                    module => new DuplicateClassValidator.ModuleImage(module.Name, module.FilePath, module.Bytecode)));
                 var candidate = new RuntimeGeneration(genId, newModules, candidateOrder);
 
                 if (!candidate.Validate())
