@@ -6221,6 +6221,10 @@ public sealed partial class Binder
                 for (int i = 0; i < expectedTuple.ElementTypes.Count && i < actualTuple.ElementTypes.Count; i++)
                     InferGenericArguments(expectedTuple.ElementTypes[i], actualTuple.ElementTypes[i], genericArguments);
                 return;
+            case TsTupleType expectedLiteralTuple when actual is TsArrayType literalArray:
+                foreach (var element in expectedLiteralTuple.ElementTypes)
+                    InferGenericArguments(element, literalArray.ElementType, genericArguments);
+                return;
             case TsRecordType expectedRecord when actual is TsRecordType actualRecord:
                 InferGenericArguments(expectedRecord.KeyType, actualRecord.KeyType, genericArguments);
                 InferGenericArguments(expectedRecord.ValueType, actualRecord.ValueType, genericArguments);
@@ -8432,6 +8436,15 @@ public sealed partial class Binder
         return new BoundArrayLiteralExpression(elements, new TsArrayType(elementType, isReadonly: constContext));
     }
 
+    private static string OneElementTupleHint(TsTupleType tuple)
+    {
+        if (tuple.ElementTypes.Count != 1) return "";
+        var name = tuple.ElementTypes[0].Name;
+        if (name.Contains("$anon") || name.EndsWith("?")) return "";
+        if (name.IndexOfAny(new[] { '|', '&', '=', '?' }) >= 0) name = $"({name})";
+        return $"; '{tuple.Name}' is a one-element tuple, use '{name}[]' for a list";
+    }
+
     private BoundArrayLiteralExpression BindContextualTupleLiteral(ArrayLiteralExpressionSyntax arrLit, TsTupleType tuple)
     {
         var elements = new List<BoundNode>(arrLit.Elements.Count);
@@ -8439,7 +8452,7 @@ public sealed partial class Binder
         {
             _diagnostics.Error(
                 $"Tuple literal arity mismatch: expected {tuple.ElementTypes.Count}, got {arrLit.Elements.Count}" +
-                (tuple.ElementTypes.Count == 1 && !tuple.ElementTypes[0].Name.EndsWith("?") ? $"; '{tuple.Name}' is a one-element tuple, use '{tuple.ElementTypes[0].Name}[]' for a list" : ""),
+                OneElementTupleHint(tuple),
                 arrLit.Range.Start);
         }
 
@@ -8694,6 +8707,12 @@ public sealed partial class Binder
                 return true;
             case ArrayTypeSyntax arrayPattern when actualType is TsArrayType actualArray:
                 return TryInferConditionalTypes(actualArray.ElementType, arrayPattern.ElementType, inferredTypes);
+            case TupleTypeSyntax tuplePattern when actualType is TsTupleType actualTuple &&
+                                                   actualTuple.ElementTypes.Count == tuplePattern.ElementTypes.Count:
+                for (int i = 0; i < tuplePattern.ElementTypes.Count; i++)
+                    if (!TryInferConditionalTypes(actualTuple.ElementTypes[i], tuplePattern.ElementTypes[i], inferredTypes))
+                        return false;
+                return true;
             case PromiseTypeSyntax promisePattern when actualType is TsPromiseType actualPromise:
                 return TryInferConditionalTypes(actualPromise.ElementType, promisePattern.ElementType, inferredTypes);
             case NamedTypeSyntax { Name: "Array", TypeArguments.Count: > 0 } namedArray when actualType is TsArrayType actualNamedArray:

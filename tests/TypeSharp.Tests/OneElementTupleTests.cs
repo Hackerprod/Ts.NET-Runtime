@@ -26,6 +26,38 @@ public sealed class OneElementTupleTests
         Assert.Empty(Rt08Harness.Errors(source));
 
     [Theory]
+    [InlineData("function g<T>(x: [T]): T { return x[0]; } const n: number = g([1]);")]
+    [InlineData("function g<T>(x: [T]): T { return x[0]; } const s: string = g(['a']);")]
+    [InlineData("function g<T>(x: [T][]): T { return x[0][0]; } const n: number = g([[1]]);")]
+    [InlineData("function g<T, U>(x: [T, U]): T { return x[0]; } const n: number = g([1, 2]);")]
+    [InlineData("class K { g<T>(x: [T]): T { return x[0]; } } const n: number = new K().g([1]);")]
+    [InlineData("const g = <T,>(x: [T]): T => x[0]; const n: number = g([1]);")]
+    [InlineData("type E<X> = X extends [infer H] ? H : never; const n: E<[number]> = 3;")]
+    [InlineData("type E<X> = X extends [infer A, infer B] ? B : never; const s: E<[number, string]> = 'a';")]
+    public void GenericAndConditionalPatternsAcceptOneTuples(string source) =>
+        Assert.Empty(Rt08Harness.Errors(source));
+
+    [Theory]
+    [InlineData("function g<T>(x: [T]): T { return x[0]; } const s: string = g([1]);")]
+    [InlineData("function g<T, U>(x: [T, U]): T { return x[0]; } g([1, 'a']);")]
+    [InlineData("type E<X> = X extends [infer H] ? H : never; const n: E<[string]> = 3;")]
+    public void GenericAndConditionalPatternsStillTypeCheck(string source) =>
+        Assert.NotEmpty(Rt08Harness.Errors(source));
+
+    [Theory]
+    [InlineData("const t: [number | string] = [1, 2];", "use '(number | string)[]'")]
+    [InlineData("const t: [() => number] = [() => 1, () => 2];", "use '(() => number)[]'")]
+    public void ArityHintParenthesisesCompoundElements(string source, string hint) =>
+        Assert.Contains(Rt08Harness.Errors(source), e => e.Contains(hint));
+
+    [Fact]
+    public void ArityHintOmittedForAnonymousAndOptionalElements()
+    {
+        Assert.DoesNotContain(Rt08Harness.Errors("const t: [{ a: number }] = [{ a: 1 }, { a: 2 }];"), e => e.Contains("for a list") || e.Contains("$anon[]"));
+        Assert.DoesNotContain(Rt08Harness.Errors("const t: [number?] = [1, 2];"), e => e.Contains("for a list"));
+    }
+
+    [Theory]
     [InlineData("const t: [number] = [1, 2];")]
     [InlineData("const t: [number] = [];")]
     [InlineData("const items: [string] = ['a', 'b'];")]
