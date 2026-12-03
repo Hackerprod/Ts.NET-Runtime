@@ -33,13 +33,14 @@ var runtime = await new TypeSharpRuntimeBuilder()
 
 ## Límites
 
-- La profundidad de re-entrada nativa depende del tamaño de pila del hilo: en una compilación Release caben unos 5, 35 y 330 niveles de recursión por callbacks de `map`/`sort` en hilos de 256 KB, 1 MB y 8 MB (constructores 5, 43 y 404; generadores 10, 81 y 742), y una compilación Debug necesita varias veces más pila por nivel.
+- La recursión directa, de métodos, de funciones flecha y de métodos estáticos no depende del tamaño de pila del hilo: solo la limitan `MaximumRecursionDepth` y la memoria.
+- La recursión a través de constructores, generadores, getters (según la forma de la llamada), callbacks de `Array` y métodos de literales de objeto la limitan `MaximumNativeReentryDepth` y la pila del hilo, y no es independiente del tamaño de esa pila: un hilo pequeño alcanza menos niveles.
+- Una compilación Debug necesita varias veces más pila por nivel de re-entrada nativa que una Release.
 - Superada la pila real, la re-entrada nativa lanza `RangeError` aunque `MaximumNativeReentryDepth` no se haya alcanzado, por lo que ese contador solo recorta una profundidad que la pila ya permite.
-- Cada marco se carga contra `MaximumMemoryBytes` (2,5 KB) al apilarse, y la recursión termina con el mismo `RangeError` cuando la memoria disponible no alcanza para otro marco; un anfitrión que sube `MaximumRecursionDepth` debe dimensionar también `MaximumMemoryBytes`.
+- Cada marco se carga contra `MaximumMemoryBytes` (unos 2,5 KB) al apilarse, la comprobación se hace cada 32 marcos y la recursión termina con el mismo `RangeError` cuando la memoria disponible no alcanza para otro marco; un anfitrión que sube `MaximumRecursionDepth` debe dimensionar también `MaximumMemoryBytes`.
 - `JSON.stringify` admite 1000 niveles de anidamiento, menos en un hilo con poca pila, y el exceso es siempre un `RangeError` (`Maximum JSON serialization depth exceeded`).
 - `JSON.parse` admite 64 niveles, y el exceso es un `RangeError` (`JSON.parse exceeds supported limits`).
 - El `Marshaller` admite 128 niveles de objetos del anfitrión y rechaza un ciclo (`Converting circular host object graph`) o un exceso con un `RangeError`.
-- Un comparador de `sort` que lanza se propaga al script como el error original.
-- La recursión del pipeline de compilación (parser, binder y emisor) es un límite aparte, RT-56: unos 500 paréntesis anidados, una cadena de 1000 términos `+` o de 1000 `else if` desbordan un hilo de 1 MB al compilar, y esta guarda no lo cubre.
+- La recursión del pipeline de compilación (parser, binder y emisor) tiene su propio límite de anidamiento, que esta guarda no cubre.
 - Un ciclo en `JSON.stringify` y un `RegexMatchTimeoutException` siguen siendo excepciones del anfitrión que el `try/catch` del script no captura.
 - Agotar `MaximumInstructions` o el tiempo de ejecución sigue siendo `InvalidOperationException("Execution limit exceeded")` o una cancelación, no un `RangeError`.
