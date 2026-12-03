@@ -1,6 +1,6 @@
 # Tipo esperado en `yield`, miembros de arreglo, constructores y `satisfies`
 
-Es solo de compilación: no cambia el IR, el bytecode ni la imagen.
+Es solo de compilación: no cambia el IR, la imagen ni la API pública; el bytecode cambia únicamente cuando el literal contiene una flecha, cuyos parámetros toman el tipo esperado (con un parámetro `int32` la aritmética se acota a 32 bits como en una declaración con tipo).
 
 ## Qué hace
 
