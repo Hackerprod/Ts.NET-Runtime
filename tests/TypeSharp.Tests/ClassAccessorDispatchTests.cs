@@ -220,6 +220,40 @@ public sealed class ClassAccessorDispatchTests
             class C { get t(): any { return (s: any, v: any) => "t" + v; } }
             export function run(): string { const a: any = new C(); const k: string = "t"; const c = new C(); const d: C = c; return a.t`q${1}` + a[k]`q${2}` + d.t`q${3}` + d["t"]`q${4}`; }
             """, "t1t2t3t4" },
+        { "logical_any_short_circuit", """
+            class C { a: number = 1; z: number = 0; log: string = ""; get x(): number { this.log += "g;"; return this.a; } set x(v: number) { this.log += "s" + v + ";"; this.a = v; } get y(): number { this.log += "G;"; return this.z; } set y(v: number) { this.log += "S" + v + ";"; this.z = v; } get ro(): number { return 1; } }
+            export function run(): string { const a: any = new C(); const k: string = "y"; a.x ||= 5; a.y &&= 6; a[k] &&= 7; a.x ??= 8; a.ro ||= 9; a.y ||= 3; a[k] &&= 4; return a.a + " " + a.z + " " + a.log; }
+            """, "1 4 g;G;G;g;G;S3;G;S4;" },
+        { "logical_typed", """
+            class C { a: number = 1; z: number = 0; log: string = ""; get x(): number { this.log += "g;"; return this.a; } set x(v: number) { this.log += "s" + v + ";"; this.a = v; } get y(): number { this.log += "G;"; return this.z; } set y(v: number) { this.log += "S" + v + ";"; this.z = v; } get ro(): number { return 1; } }
+            export function run(): string { const c = new C(); const p = c.x ||= 5; const q = c.y ||= 6; const r = c.y &&= 7; c.x ??= 2; return p + " " + q + " " + r + " " + c.log; }
+            """, "1 6 7 g;G;S6;G;S7;g;" },
+        { "logical_receiver_once", """
+            class C { a: number = 1; z: number = 0; log: string = ""; get x(): number { this.log += "g;"; return this.a; } set x(v: number) { this.log += "s" + v + ";"; this.a = v; } get y(): number { this.log += "G;"; return this.z; } set y(v: number) { this.log += "S" + v + ";"; this.z = v; } get ro(): number { return 1; } }
+            class H { n: number = 0; c: C = new C(); get inner(): C { this.n++; return this.c; } }
+            export function run(): string { const h = new H(); h.inner.y ||= 2; h.inner.y ||= 3; return h.n + " " + h.c.log; }
+            """, "2 G;S2;G;" },
+        { "logical_plain_objects", """
+            export function run(): string { const o: any = { a: 0, b: 1 }; o.a ||= 5; o.b ||= 9; o["a"] &&= 3; o.c ??= 4; const arr: any[] = [0, 2]; arr[0] ||= 7; arr[1] ||= 8; return JSON.stringify(o) + JSON.stringify(arr); }
+            """, "{\"a\":3,\"b\":1,\"c\":4}[7,2]" },
+        { "update_typed_accessor", """
+            class C { a: number = 1; z: number = 0; log: string = ""; get x(): number { this.log += "g;"; return this.a; } set x(v: number) { this.log += "s" + v + ";"; this.a = v; } get y(): number { this.log += "G;"; return this.z; } set y(v: number) { this.log += "S" + v + ";"; this.z = v; } get ro(): number { return 1; } }
+            export function run(): string { const c = new C(); const p = c.x++; const q = ++c.x; c.x--; const r = --c.x; return p + " " + q + " " + r + " " + c.a + " " + c.log; }
+            """, "1 3 1 1 g;s2;g;s3;g;s2;g;s1;" },
+        { "update_typed_override", """
+            class B { n: number = 0; get x(): number { return this.n; } set x(v: number) { this.n = v; } bump(): void { this.x++; } }
+            class D extends B { get x(): number { return this.n; } set x(v: number) { this.n = v * 10; } }
+            export function run(): string { const b: B = new D(); b.x++; b.bump(); return "" + b.x; }
+            """, "110" },
+        { "update_static_and_private", """
+            class S { static n: number = 1; static get x(): number { return S.n; } static set x(v: number) { S.n = v; } p: number = 3; get #v(): number { return this.p; } set #v(k: number) { this.p = k; } up(): number { this.#v++; this.#v ||= 9; return this.p; } }
+            export function run(): string { S.x++; ++S.x; S.x ||= 50; S.x &&= S.x + 1; return S.n + " " + new S().up(); }
+            """, "4 4" },
+        { "update_abstract", """
+            abstract class B { abstract get x(): number; abstract set x(v: number); bump(): number { this.x++; this.x ||= 100; return this.x; } }
+            class C extends B { n: number = -1; get x(): number { return this.n; } set x(v: number) { this.n = v; } }
+            export function run(): string { return "" + new C().bump(); }
+            """, "100" },
     };
 
     [Theory, MemberData(nameof(Routes))]

@@ -2865,6 +2865,13 @@ public sealed partial class IRGenerator
             return;
         }
 
+        if (unary.Operand is BoundMemberAccessExpression { IsNullConditional: false, Member: PropertySymbol
+                { HasGetter: true, HasSetter: true } } accessorMember)
+        {
+            GenerateAccessorIncrement(unary, accessorMember);
+            return;
+        }
+
         if (unary.Operand is BoundMemberAccessExpression member &&
             !member.IsNullConditional &&
             IsWritableFieldMember(member.Member))
@@ -2885,8 +2892,8 @@ public sealed partial class IRGenerator
 
     // A member is writable through LoadField/StoreField when it is a field
     // (static or not) or a property without getter or setter that is not
-    // static. Properties with accessors are rejected by the binder with a
-    // diagnostic; a static property without accessors has no assigned path
+    // static. Properties with a getter and a setter take the accessor path,
+    // other accessor properties are rejected by the binder; a static property without accessors has no assigned path
     // (the static path applies only to FieldSymbol) and falls through to
     // the unsupported-target fallback below.
     private static bool IsWritableFieldMember(Symbol member) => member switch
@@ -4497,6 +4504,17 @@ public sealed partial class IRGenerator
 
     private void GenerateAssignment(BoundAssignmentExpression assign)
     {
+        // RT-87: `a.x ||= v` and `a[k] ??= v` store only when the operator takes the right side, and
+        // evaluate the receiver and key once; a setter must not run otherwise.
+        if (assign.Value is BoundBinaryExpression
+                { Operator: TokenKind.AmpersandAmpersand or TokenKind.PipePipe or TokenKind.QuestionQuestion } logical &&
+            ReferenceEquals(logical.Left, assign.Target) &&
+            assign.Target is BoundMemberAccessExpression { Member: FieldSymbol or PropertySymbol } or BoundIndexExpression)
+        {
+            GenerateLogicalAssignment(assign, logical);
+            return;
+        }
+
         // The Binder shares this node only when it desugars a compound
         // assignment. Textually identical operands in a plain assignment
         // are bound independently and must retain their own evaluation.

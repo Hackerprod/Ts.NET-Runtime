@@ -5566,6 +5566,8 @@ public sealed partial class Binder
 
             if (member.Member is FieldSymbol)
                 return;
+            if (member.Member is PropertySymbol { HasGetter: true, HasSetter: true })
+                return;
             if (member.Member is PropertySymbol prop && !prop.HasGetter && !prop.HasSetter && !prop.IsStatic)
                 return;
 
