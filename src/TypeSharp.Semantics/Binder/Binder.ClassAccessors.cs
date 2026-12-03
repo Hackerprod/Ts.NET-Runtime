@@ -1,0 +1,132 @@
+using TypeSharp.Semantics.Symbols;
+using TypeSharp.Semantics.TypeSystem;
+using TypeSharp.Syntax;
+using TypeSharp.Syntax.Diagnostics;
+using TypeSharp.Syntax.SyntaxTree;
+
+namespace TypeSharp.Semantics.Binder;
+
+// RT-87: one class declaration of a source unit, for the compilation-wide identity check of
+// classes with instance accessors (the runtime finds accessors by the plain class name).
+internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location);
+
+public sealed partial class Binder
+{
+    private readonly Dictionary<(string Name, int Line, int Column), ClassDeclarationRecord> _classDeclarations = new();
+
+    private void RecordClassDeclaration(string name, TsClassType type, SourceRange range) =>
+        _classDeclarations.TryAdd((name, range.Start.Line, range.Start.Column), new(name, type, range.Start));
+
+    // Own or inherited public/protected/`private` instance accessor ("#name" ones are static dispatch only).
+    internal static bool HasInstanceAccessors(TsClassType type)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = type; current != null && seen.Add(current); current = current.BaseType)
+            foreach (var property in current.Properties.Values)
+                if ((property.HasGetter || property.HasSetter) && !property.IsStatic && !property.IsPrivateName)
+                    return true;
+        return false;
+    }
+
+    // Anonymous class expressions are numbered per module. One with instance accessors needs a
+    // name that no other module repeats, because the runtime finds accessors by that name.
+    private string AnonymousClassName(ClassExpressionSyntax cls, string numbered)
+    {
+        bool accessors = cls.Members.Any(m => m is AccessorDeclarationSyntax { IsStatic: false, IsPrivateName: false });
+        if (!accessors && cls.BaseType is NamedTypeSyntax named)
+        {
+            var heritage = _symbolTable.Lookup(named.Name) is ClassSymbol symbol
+                ? symbol.ClassType
+                : _classTypes.GetValueOrDefault(named.Name);
+            accessors = heritage != null && HasInstanceAccessors(heritage);
+        }
+        return accessors && OrdinaryErrorConstruction.Digest(OrdinaryErrorModuleId) is { } digest
+            ? numbered + "_" + digest[..16]
+            : numbered;
+    }
+
+    private enum ClassMemberKind { Field, Accessor, Method }
+
+    // TS2300 / TS2423 / TS2610 / TS2611: an accessor cannot share its name with a field or method,
+    // neither in one class nor along the inheritance chain. A field initializer would otherwise call
+    // the inherited setter, and an inherited getter would hide the redeclared method.
+    private void ValidateAccessorRedeclarations(TsClassType classType, IReadOnlyList<SyntaxNode> classMembers)
+    {
+        var members = new List<(string Name, bool IsStatic, ClassMemberKind Kind, SyntaxNode Site)>();
+        foreach (var member in classMembers)
+            switch (member)
+            {
+                case FieldDeclarationSyntax f:
+                    members.Add((f.Name, f.IsStatic, ClassMemberKind.Field, f));
+                    break;
+                case AccessorDeclarationSyntax a:
+                    members.Add((a.Name, a.IsStatic, ClassMemberKind.Accessor, a));
+                    break;
+                case MethodDeclarationSyntax m:
+                    members.Add((m.Name, m.IsStatic, ClassMemberKind.Method, m));
+                    break;
+                case ConstructorDeclarationSyntax c:
+                    foreach (var p in c.Parameters)
+                        if (p.IsPropertyParameter)
+                            members.Add((p.Name, false, ClassMemberKind.Field, c));
+                    break;
+            }
+
+        var accessors = new HashSet<(string, bool)>(members
+            .Where(m => m.Kind == ClassMemberKind.Accessor).Select(m => (m.Name, m.IsStatic)));
+        var reported = new HashSet<(string, bool)>();
+        foreach (var member in members)
+            if (member.Kind != ClassMemberKind.Accessor && accessors.Contains((member.Name, member.IsStatic)) &&
+                reported.Add((member.Name, member.IsStatic)))
+                _diagnostics.Error(
+                    $"Class '{classType.Name}' declares '{member.Name}' both as an accessor and as a " +
+                    $"{(member.Kind == ClassMemberKind.Field ? "field" : "method")}", member.Site.Range.Start);
+
+        foreach (var member in members)
+        {
+            if (member.IsStatic || member.Name.StartsWith('#') || reported.Contains((member.Name, false)))
+                continue;
+            if (InheritedMemberKind(classType, member.Name) is not { } inherited)
+                continue;
+            bool accessorHere = member.Kind == ClassMemberKind.Accessor;
+            bool accessorThere = inherited.Kind == ClassMemberKind.Accessor;
+            if (accessorHere == accessorThere)
+                continue;
+            // An abstract field may be implemented by an accessor. An abstract accessor or method
+            // implemented by another kind is left to ValidateAbstractImplementation.
+            if (inherited.IsAbstract)
+                continue;
+            reported.Add((member.Name, false));
+            _diagnostics.Error(
+                $"Class '{classType.Name}' cannot redeclare the {Describe(inherited.Kind)} '{member.Name}' " +
+                $"inherited from '{inherited.Owner}' as {(accessorHere ? "an accessor" : "a " + Describe(member.Kind))}",
+                member.Site.Range.Start);
+        }
+
+        static string Describe(ClassMemberKind kind) => kind switch
+        {
+            ClassMemberKind.Field => "field",
+            ClassMemberKind.Accessor => "accessor",
+            _ => "method"
+        };
+    }
+
+    // The nearest script ancestor that declares the instance member. The builtin Error family is not
+    // walked: `get message()` over `Error` stays legal.
+    private static (ClassMemberKind Kind, bool IsAbstract, string Owner)? InheritedMemberKind(TsClassType type, string name)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance) { type };
+        for (var current = type.BaseType; current != null && !current.IsBuiltinError && seen.Add(current);
+             current = current.BaseType)
+        {
+            if (current.Properties.TryGetValue(name, out var property) && !property.IsStatic &&
+                (property.HasGetter || property.HasSetter))
+                return (ClassMemberKind.Accessor, property.IsAbstract, current.Name);
+            if (current.Fields.TryGetValue(name, out var field) && !field.IsStatic)
+                return (ClassMemberKind.Field, field.IsAbstract, current.Name);
+            if (current.Methods.TryGetValue(name, out var method) && !method.IsStatic)
+                return (ClassMemberKind.Method, method.IsAbstract, current.Name);
+        }
+        return null;
+    }
+}

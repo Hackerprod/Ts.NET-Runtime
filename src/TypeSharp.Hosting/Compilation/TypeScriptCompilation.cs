@@ -540,6 +540,46 @@ public sealed class TypeScriptCompilation
         return exports;
     }
 
+    // RT-87: the runtime finds the accessors of an object by its plain class name. A class with
+    // instance accessors (own or inherited) therefore cannot share its name with another declaration
+    // or take a name the runtime allocates itself. The one exception: separate modules that all give
+    // the name accessors of their own, which only the proof-table link schemes can link (the linker
+    // renames their functions, DuplicateClassValidator rejects every other such pair). Those names
+    // are returned so that their accessors stay out of dynamic dispatch.
+    private HashSet<string> ValidateAccessorClassIdentity(Dictionary<string, BoundSourceFile> boundFiles)
+    {
+        var shared = new HashSet<string>(StringComparer.Ordinal);
+        var declarations = boundFiles.OrderBy(pair => pair.Key, StringComparer.Ordinal)
+            .SelectMany(pair => pair.Value.ClassDeclarations
+                .OrderBy(d => d.Location.Line).ThenBy(d => d.Location.Column)
+                .Select(d => (Module: pair.Key, Declaration: d)))
+            .GroupBy(x => x.Declaration.Name, StringComparer.Ordinal);
+        foreach (var group in declarations)
+        {
+            var entries = group.ToArray();
+            if (!entries.Any(e => Binder.HasInstanceAccessors(e.Declaration.Type)))
+                continue;
+            if (group.Key == "Object" || Binder.IsBuiltinErrorName(group.Key))
+            {
+                _diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                    $"Class '{group.Key}' has instance accessors and takes the name of a built-in; rename it",
+                    entries[0].Declaration.Location, DiagnosticCode.TS2001) { ModuleId = entries[0].Module });
+                continue;
+            }
+            if (entries.Length == 1)
+                continue;
+            if (entries.Select(e => e.Module).Distinct(StringComparer.Ordinal).Count() == entries.Length &&
+                entries.All(e => Binder.HasInstanceAccessors(e.Declaration.Type)))
+                shared.Add(group.Key);
+            else
+                _diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                    $"Class '{group.Key}' is declared more than once (in '{entries[0].Module}' and '{entries[1].Module}') " +
+                    "and has instance accessors; class names with accessors must be unique. Rename one of them.",
+                    entries[1].Declaration.Location, DiagnosticCode.TS2001) { ModuleId = entries[1].Module });
+        }
+        return shared;
+    }
+
     public Dictionary<string, CompiledModule> Compile()
     {
         Parse();
@@ -550,6 +590,11 @@ public sealed class TypeScriptCompilation
         ResolveImports();
 
         var boundFiles = Bind();
+
+        if (_diagnostics.HasErrors)
+            return _compiledModules;
+
+        ValidateAccessorClassIdentity(boundFiles);
 
         if (_diagnostics.HasErrors)
             return _compiledModules;

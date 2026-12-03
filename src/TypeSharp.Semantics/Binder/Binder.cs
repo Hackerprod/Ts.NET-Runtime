@@ -1341,6 +1341,7 @@ public sealed partial class Binder
             enumNameCounts[declaration.Name] = enumNameCounts.GetValueOrDefault(declaration.Name) + 1;
         _currentSourceFileName = sourceFile.FileName;
         _needsClassLineage = false;
+        _classDeclarations.Clear();
         _instanceofOperations.Clear();
         var members = new List<BoundNode>();
 
@@ -1417,7 +1418,8 @@ public sealed partial class Binder
             MathHookClasses = mathHooks,
             OrdinaryErrorConstructions = ordinaryErrorConstructions,
             UsesClassLineage = _needsClassLineage || _instanceofOperations.Any(op => op.InstanceofDeclaration == null),
-            InstanceofDeclarations = instanceofDeclarations
+            InstanceofDeclarations = instanceofDeclarations,
+            ClassDeclarations = _classDeclarations.Values.ToArray()
         };
     }
 
@@ -2347,7 +2349,7 @@ public sealed partial class Binder
     private BoundClassExpression BindClassExpression(ClassExpressionSyntax cls)
     {
         using var promiseMask = new PromiseValueMask(this, cls.Name == PromiseValueName);
-        var name = cls.Name ?? $"$class_expr_{_lambdaCounter++}";
+        var name = cls.Name ?? AnonymousClassName(cls, $"$class_expr_{_lambdaCounter++}");
         var declaration = BindClassCore(name, cls.GenericParameters, cls.BaseType, cls.Members, cls.Range,
             defineSymbol: false, isExported: false, isAbstract: false, decorators: Array.Empty<DecoratorSyntax>());
         return new BoundClassExpression(declaration);
@@ -2582,6 +2584,8 @@ public sealed partial class Binder
         if (decorators != null)
             declaration.Decorators.AddRange(decorators.Select(decorator => BindExpression(decorator.Expression)));
         ValidateAbstractImplementation(classType, range.Start);
+        ValidateAccessorRedeclarations(classType, classMembers);
+        RecordClassDeclaration(name, classType, range);
         if (defineSymbol && sym.IsExported)
             _exports[exportName ?? name] = sym;
         return declaration;
