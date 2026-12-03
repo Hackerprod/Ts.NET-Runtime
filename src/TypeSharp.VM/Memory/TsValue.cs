@@ -1207,6 +1207,8 @@ internal sealed class GeneratorRegion(int enterOffset, int catchOffset, int fina
 public sealed class CallFrame
 {
     internal bool IsTaggedGetterLookup { get; set; }
+    // RT-76: run by its caller's ExecuteFrameCore activation instead of a nested C# call.
+    internal bool IsInline;
     internal object? TypedDotGetterImage { get; set; }
     private const int InitialStackSlots = 256;
     private const int MaxStackSlots = 1_048_576;

@@ -17,8 +17,53 @@ public sealed class VMRuntimeLimits
     public TimeSpan ExecutionTimeout { get; set; } = TimeSpan.FromSeconds(30);
     public long MaximumInstructions { get; set; } = 10_000_000;
     public long MaximumMemoryBytes { get; set; } = 64 * 1024 * 1024;
-    public int MaximumRecursionDepth { get; set; } = 256;
-    public int HostStackSafetyFrameLimit { get; set; } = 1024;
+
+    private int _maximumRecursionDepth = DefaultMaximumRecursionDepth;
+    private int _maximumNativeReentryDepth = DefaultMaximumNativeReentryDepth;
+
+    /// <summary>Default of <see cref="MaximumRecursionDepth"/>.</summary>
+    public const int DefaultMaximumRecursionDepth = 10_000;
+
+    /// <summary>Default of <see cref="MaximumNativeReentryDepth"/>.</summary>
+    public const int DefaultMaximumNativeReentryDepth = 1024;
+
+    /// <summary>
+    /// Maximum number of script call frames alive at once in one execution (the call-stack size). Exceeding it throws
+    /// a catchable script <c>RangeError: Maximum call stack size exceeded</c>. Plain script-to-script calls cost heap
+    /// only (about 2.5 KB per frame, charged against <see cref="MaximumMemoryBytes"/>), so the default is deep
+    /// enough for legitimate recursion on any host thread. Read on every call, so changing it on a live limits
+    /// object applies to the next call. Values below 1 throw <see cref="ArgumentOutOfRangeException"/>.
+    /// </summary>
+    public int MaximumRecursionDepth
+    {
+        get => _maximumRecursionDepth;
+        set => _maximumRecursionDepth = RequirePositive(value);
+    }
+
+    /// <summary>
+    /// Maximum number of script frames nested on the host (C#) stack at once: frames entered re-entrantly from
+    /// native code (Array callbacks, getters and setters, constructors, generator resumption, closures called
+    /// through natives) rather than by a plain script-to-script call. Exceeding it throws the same
+    /// <c>RangeError</c>. Each such level costs a large C# frame, so the depth that fits also depends on the
+    /// thread's stack size: whenever the real remaining stack is short the same <c>RangeError</c> is raised first,
+    /// so a small host thread never overflows. Values below 1 throw <see cref="ArgumentOutOfRangeException"/>.
+    /// </summary>
+    public int MaximumNativeReentryDepth
+    {
+        get => _maximumNativeReentryDepth;
+        set => _maximumNativeReentryDepth = RequirePositive(value);
+    }
+
+    /// <summary>Obsolete name of <see cref="MaximumNativeReentryDepth"/>. It no longer caps plain script-to-script calls; use <see cref="MaximumRecursionDepth"/> for the total.</summary>
+    [Obsolete("Use MaximumNativeReentryDepth (frames nested on the host stack) or MaximumRecursionDepth (total frames).")]
+    public int HostStackSafetyFrameLimit
+    {
+        get => MaximumNativeReentryDepth;
+        set => MaximumNativeReentryDepth = value;
+    }
+
+    private static int RequirePositive(int value) =>
+        value >= 1 ? value : throw new ArgumentOutOfRangeException(nameof(value), value, "The limit must be at least 1.");
 }
 
 /// <summary>
@@ -103,8 +148,10 @@ public sealed class ExecutionContext : IDisposable
             throw Builtins.ScriptRangeError(Interpreter.CallStackExceededMessage);
     }
 
-    public int EffectiveMaximumCallFrames() =>
-        Math.Max(1, Math.Min(Limits.MaximumRecursionDepth, Limits.HostStackSafetyFrameLimit));
+    // Frames currently entered through a C# call (not an inline script-to-script call).
+    internal int HostActivations;
+
+    public int EffectiveMaximumCallFrames() => Limits.MaximumRecursionDepth;
 
     public void CheckMemory()
     {
@@ -288,12 +335,42 @@ public sealed partial class Interpreter
 
     internal const string CallStackExceededMessage = "Maximum call stack size exceeded";
 
-    // Every managed frame is a nested C# activation here, so the real stack is probed as well: a host thread smaller
-    // than the limits assume gets the same catchable RangeError instead of a CLR stack overflow.
+    // Retained size of one frame (256-slot operand stack, locals, bookkeeping), rounded up. Frames are charged
+    // against the memory limit when they are pushed, in steps of FrameMemoryCheckInterval frames.
+    private const long FrameCostBytes = 2560;
+    private const int FrameMemoryCheckInterval = 32;
+
+    private static void CheckFrameMemory(ExecutionContext ctx)
+    {
+        var frames = ctx.CallStack.Count;
+        if ((frames & (FrameMemoryCheckInterval - 1)) == 0 &&
+            ctx.Heap.LogicalBytes + frames * FrameCostBytes > Math.Min(ctx.Heap.MaxBytes, ctx.Limits.MaximumMemoryBytes))
+            throw Builtins.ScriptRangeError(CallStackExceededMessage);
+    }
+
+    // A frame run by a nested C# activation: it counts against the total depth and against the native re-entry
+    // depth, and the real remaining stack is probed so a host thread smaller than the limits assume gets the same
+    // catchable RangeError instead of a CLR stack overflow.
     private static void PushManagedFrame(ExecutionContext ctx, CallFrame frame)
     {
-        if (ctx.CallStack.Count >= ctx.EffectiveMaximumCallFrames() || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+        var limits = ctx.Limits;
+        if (ctx.CallStack.Count >= limits.MaximumRecursionDepth ||
+            ctx.HostActivations >= limits.MaximumNativeReentryDepth ||
+            !RuntimeHelpers.TryEnsureSufficientExecutionStack())
             throw Builtins.ScriptRangeError(CallStackExceededMessage);
+        CheckFrameMemory(ctx);
+        ctx.CallStack.Push(frame);
+        ctx.HostActivations++;
+    }
+
+    // Script-to-script call run by the same ExecuteFrameCore activation: no C# recursion, so only the total depth
+    // (and its memory cost) is limited.
+    private static void PushInlineFrame(ExecutionContext ctx, CallFrame frame)
+    {
+        if (ctx.CallStack.Count >= ctx.Limits.MaximumRecursionDepth)
+            throw Builtins.ScriptRangeError(CallStackExceededMessage);
+        CheckFrameMemory(ctx);
+        frame.IsInline = true;
         ctx.CallStack.Push(frame);
     }
 
@@ -302,39 +379,68 @@ public sealed partial class Interpreter
         if (ctx.CallStack.Count == 0)
             return;
 
+        // An exception that escaped inline callees leaves their frames above the one being popped.
+        while (ctx.CallStack.Count > 0 && !ReferenceEquals(ctx.CallStack.Peek(), expectedFrame) && ctx.CallStack.Peek().IsInline)
+            ctx.CallStack.Pop();
         var popped = ctx.CallStack.Pop();
         if (!ReferenceEquals(popped, expectedFrame))
             throw new InvalidOperationException("VM call stack corruption detected");
+        if (!popped.IsInline && ctx.HostActivations > 0)
+            ctx.HostActivations--;
     }
 
     private TsValue? ExecuteFrame(CallFrame frame, BytecodeModule module, ExecutionContext ctx)
     {
+        var current = frame;
         while (true)
         {
             try
             {
-                return ExecuteFrameCore(frame, module, ctx);
+                return ExecuteFrameCore(current, module, ctx);
             }
-            catch (TsThrownException thrown) when (IsStructuredGenerator(frame) || frame.TryHandlers is { Count: > 0 })
+            catch (TsThrownException thrown) when (CanDispatchThrow(frame, ctx))
             {
-                // Dispatch to the innermost active handler of THIS frame. The filter keeps a frame with nothing to
+                // Inline callees run in this same activation: unwind them to the innermost one that has a handler,
+                // never past the frame this activation was entered with. The filter keeps a frame with nothing to
                 // run out of the catch/rethrow chain: each nested rethrow keeps its dispatch frames on the C# stack,
                 // which overflowed when unwinding a deep recursion.
-                if (IsStructuredGenerator(frame))
+                current = ctx.CallStack.Peek();
+                while (!ReferenceEquals(current, frame) && current.TryHandlers is not { Count: > 0 })
+                {
+                    PopManagedFrame(ctx, current);
+                    current = ctx.CallStack.Peek();
+                }
+                if (ReferenceEquals(current, frame) && IsStructuredGenerator(frame))
                 {
                     if (!ContinueGeneratorCompletion(frame, new(GeneratorCompletionKind.Throw, thrown.Value), out _))
                         throw;
                     continue;
                 }
-                if (frame.TryHandlers is not { Count: > 0 })
+                if (current.TryHandlers is not { Count: > 0 })
                     throw;
 
-                var handler = frame.TryHandlers.Pop();
-                frame.StackPointer = handler.StackDepth;
-                frame.Push(thrown.Value);
-                frame.InstructionPointer = handler.HandlerOffset;
+                var handler = current.TryHandlers.Pop();
+                current.StackPointer = handler.StackDepth;
+                current.Push(thrown.Value);
+                current.InstructionPointer = handler.HandlerOffset;
             }
         }
+    }
+
+    // True when a frame of this activation (the root frame it was entered with, or an inline callee above it)
+    // has a handler to run for the thrown value.
+    private static bool CanDispatchThrow(CallFrame root, ExecutionContext ctx)
+    {
+        if (IsStructuredGenerator(root))
+            return true;
+        foreach (var f in ctx.CallStack)
+        {
+            if (f.TryHandlers is { Count: > 0 })
+                return true;
+            if (ReferenceEquals(f, root))
+                return false;
+        }
+        return false;
     }
 
     // Exception-filter side effect: marks the generator finished without catching and rethrowing the error.
@@ -368,6 +474,7 @@ public sealed partial class Interpreter
         var bytecode = frame.Function.Instructions;
         var strings = frame.Function.StringConstants;
 
+        resume:
         while (frame.InstructionPointer < bytecode.Length)
         {
             ctx.IncrementInstruction();
@@ -2077,7 +2184,11 @@ public sealed partial class Interpreter
                             break;
                         }
 
-                        frame.Push(ExecuteManagedFrame(calleeFunc, newFrame, module, ctx));
+                        PushInlineFrame(ctx, newFrame);
+                        frame = newFrame;
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
                     }
                     else
                     {
@@ -2244,11 +2355,22 @@ public sealed partial class Interpreter
 
                 case Opcodes.Return: // RETURN
                 {
-                    return frame.Pop();
+                    var returned = frame.Pop();
+                    if (!frame.IsInline)
+                        return returned;
+                    frame = ReturnToInlineCaller(ctx, frame, returned);
+                    bytecode = frame.Function.Instructions;
+                    strings = frame.Function.StringConstants;
+                    continue;
                 }
                 case Opcodes.ReturnVoid: // RETURN_VOID
                 {
-                    return null;
+                    if (!frame.IsInline)
+                        return null;
+                    frame = ReturnToInlineCaller(ctx, frame, null);
+                    bytecode = frame.Function.Instructions;
+                    strings = frame.Function.StringConstants;
+                    continue;
                 }
 
                 case Opcodes.Yield:
@@ -2373,7 +2495,11 @@ public sealed partial class Interpreter
                             frame.Push(new TsGeneratorValue(module, newFrame));
                             break;
                         }
-                        frame.Push(ExecuteManagedFrame(calleeFunc, newFrame, module, ctx));
+                        PushInlineFrame(ctx, newFrame);
+                        frame = newFrame;
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
                     }
                     else if (!NativeSet.IsMethod(resolvedName) && (HigherOrderIntrinsics.Contains(resolvedName)
                         || (resolvedName == calleeName && HigherOrderIntrinsics.Contains(calleeName))))
@@ -3043,7 +3169,24 @@ public sealed partial class Interpreter
             }
         }
 
+        // Falling off the end of a body is an implicit return.
+        if (frame.IsInline)
+        {
+            frame = ReturnToInlineCaller(ctx, frame, null);
+            bytecode = frame.Function.Instructions;
+            strings = frame.Function.StringConstants;
+            goto resume;
+        }
         return null;
+    }
+
+    private static CallFrame ReturnToInlineCaller(ExecutionContext ctx, CallFrame callee, TsValue? result)
+    {
+        var finished = FinishFunctionResult(callee.Function, result);
+        PopManagedFrame(ctx, callee);
+        var caller = callee.Caller ?? throw new InvalidOperationException("VM call stack corruption detected");
+        caller.Push(finished);
+        return caller;
     }
 
     // ────────────────────────────────────────────────────────

@@ -179,6 +179,129 @@ public sealed class CallStackLimitTests
         RunOnStack(stack, "export function run(): string { let a = '1'; for (let i = 0; i < 100; i++) { a = '[' + a + ']'; } let r1 = 'none'; try { JSON.parse(a); } catch (e) { r1 = (e as Error).name; }\n" +
             "  let big = ''; for (let i = 0; i < 20000; i++) { big += '['; } let r2 = 'none'; try { JSON.parse(big); } catch (e) { r2 = (e as Error).name; } return r1 + '|' + r2; }"));
 
+    // --- limits, defaults and the inline call path ---
+
+    private const int ThirtyTwoMb = 32 * OneMb;
+
+    [Fact]
+    public void LimitsDefaults()
+    {
+        var limits = new VMRuntimeLimits();
+        Assert.Equal(10_000, limits.MaximumRecursionDepth);
+        Assert.Equal(1024, limits.MaximumNativeReentryDepth);
+    }
+
+    [Fact]
+    public void ObsoleteHostStackSafetyFrameLimitIsAnAliasOfTheNativeReentryDepth()
+    {
+        var limits = new VMRuntimeLimits();
+#pragma warning disable CS0618
+        Assert.Equal(1024, limits.HostStackSafetyFrameLimit);
+        limits.HostStackSafetyFrameLimit = 77;
+        Assert.Equal(77, limits.MaximumNativeReentryDepth);
+        limits.MaximumNativeReentryDepth = 5;
+        Assert.Equal(5, limits.HostStackSafetyFrameLimit);
+#pragma warning restore CS0618
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-1)]
+    public void NonPositiveLimitsAreRejected(int value)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VMRuntimeLimits().MaximumRecursionDepth = value);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new VMRuntimeLimits().MaximumNativeReentryDepth = value);
+        Assert.Throws<ArgumentOutOfRangeException>(() => new TypeSharpRuntimeBuilder().MaximumCallStackDepth(value));
+    }
+
+    [Fact]
+    public void TheBuilderSetsTheCallStackDepth()
+    {
+        const string source = "function f(n: number): number { if (n >= 40) { return n; } return f(n + 1); }" +
+            " export function run(): string { try { f(0); return 'ok'; } catch (e) { return (e as Error).name; } }";
+        string Run(int depth)
+        {
+            var dir = Directory.CreateTempSubdirectory("ts-rt76-");
+            try
+            {
+                File.WriteAllText(Path.Combine(dir.FullName, "app.ts"), source);
+                var runtime = new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName).MaximumCallStackDepth(depth).BuildAsync().GetAwaiter().GetResult();
+                try { return runtime.InvokeAsync<string>("app", "run").GetAwaiter().GetResult(); }
+                finally { runtime.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
+            }
+            finally { dir.Delete(true); }
+        }
+        Assert.Equal("RangeError", Run(20));
+        Assert.Equal("ok", Run(100));
+    }
+
+    [Theory]
+    [InlineData("function f(n: number): number { if (n >= 9000) { return 0; } return 1 + f(n + 1); }\nfunction g(n: number): number { return f(0); }", "9000")]
+    [InlineData("class C { m(n: number): number { if (n >= 5000) { return 0; } return 1 + this.m(n + 1); } }\nfunction g(n: number): number { return new C().m(0); }", "5000")]
+    [InlineData("class C { static s(n: number): number { if (n >= 5000) { return 0; } return 1 + C.s(n + 1); } }\nfunction g(n: number): number { return C.s(0); }", "5000")]
+    [InlineData("const h = (n: number): number => n >= 5000 ? 0 : 1 + h(n + 1);\nfunction g(n: number): number { return h(0); }", "5000")]
+    public void LegitimateRecursionToThousandsOfFramesWorksOnA1MbThread(string decl, string expected) =>
+        Assert.Equal(expected, RunOnStack(OneMb, decl + "\nexport function run(): string { return '' + g(0); }"));
+
+    [Fact]
+    public void RecursionRunsToTheDefaultDepthAndNoFurther() => Assert.Equal("RangeError:true", RunOnStack(OneMb,
+        "let d = 0; function f(n: number): number { d = n; return f(n + 1); }" +
+        " export function run(): string { try { f(0); return 'no'; } catch (e) { return (e as Error).name + ':' + (d >= 9990 && d <= 9999); } }"));
+
+    // Recursion that was fine under the old default (256) must keep working with the defaults: constructors,
+    // generators and object-literal methods are entered through native code and draw from the native re-entry budget.
+    [Theory]
+    [InlineData("class K { d: number; constructor(n: number) { this.d = n >= 200 ? 0 : new K(n + 1).d + 1; } }\nfunction g(n: number): number { return new K(0).d; }")]
+    [InlineData("function* gen(n: number): Generator<number> { if (n >= 200) { yield 0; } else { for (const x of gen(n + 1)) { yield x + 1; } } }\nfunction g(n: number): number { for (const x of gen(0)) { return x; } return -1; }")]
+    [InlineData("const o = { m(n: number): number { return n >= 200 ? 0 : 1 + o.m(n + 1); } };\nfunction g(n: number): number { return o.m(0); }")]
+    public void DepthTwoHundredRecursionStillWorksWithDefaultLimits(string decl) =>
+        Assert.Equal("200", RunOnStack(ThirtyTwoMb, decl + "\nexport function run(): string { return '' + g(0); }"));
+
+    [Fact]
+    public void FinallyBlocksRunForEveryUnwoundFrameAtTheDefaultDepth() => Assert.Equal("9999:RangeError",
+        RunOnStack(OneMb, "let c = 0; function f(n: number): number { try { return f(n + 1); } finally { c++; } }" +
+            " export function run(): string { try { f(0); } catch (e) { return c + ':' + (e as Error).name; } return 'no'; }"));
+
+    [Fact]
+    public void ThrowThroughInlineFramesRunsHandlersAndFinallyInOrder() => Assert.Equal("c>b-catch>b-finally>a-finally|a-catch:boom",
+        RunOnStack(OneMb, "let log = '';" +
+            " function c(): number { log += 'c>'; throw new Error('boom'); }" +
+            " function b(): number { try { return c(); } catch (e) { log += 'b-catch>'; throw e; } finally { log += 'b-finally>'; } }" +
+            " function a(): number { try { return b(); } finally { log += 'a-finally'; } }" +
+            " export function run(): string { try { a(); } catch (e) { return log + '|a-catch:' + (e as Error).message; } return 'no'; }"));
+
+    [Fact]
+    public void AHandlerInTheMiddleOfInlineFramesResumesTheCaller() => Assert.Equal("7:3:done",
+        RunOnStack(OneMb, "function thrower(n: number): number { if (n == 0) { throw new Error('x'); } return thrower(n - 1); }" +
+            " function middle(): number { try { return thrower(3); } catch (e) { return 7; } }" +
+            " function outer(): number { return middle() + 0; }" +
+            " export function run(): string { let r = outer(); let t = 0; for (let i = 0; i < 3; i++) { t += 1; } return r + ':' + t + ':done'; }"));
+
+    // 300k iterations of throws through native callbacks: a leaked native re-entry count would hit the limit of 3.
+    [Fact]
+    public void NativeReentryCountsReturnToZeroAfterManyThrows() => Assert.Equal("ok:3",
+        RunOnStack(SixteenMb,
+            "function bad(n: number): number { if (n == 0) { throw new Error('x'); } return bad(n - 1); }" +
+            " function viaMap(): number { return [1].map((x) => bad(2))[0]; }" +
+            " function nest(n: number): number { return n == 0 ? 0 : [1].map((x) => nest(n - 1))[0] + 1; }" +
+            " export function run(): string { let caught = 0;" +
+            "   for (let i = 0; i < 300000; i++) { if (i % 5 == 0) { try { viaMap(); } catch (e) { caught++; } } else if (i % 7 == 0) { try { bad(1); } catch (e) { caught++; } } }" +
+            "   return (caught > 0 ? 'ok' : 'no') + ':' + nest(3); }",
+            limits: l => { l.MaximumNativeReentryDepth = 4; l.MaximumInstructions = long.MaxValue; l.ExecutionTimeout = TimeSpan.FromMinutes(5); }));
+
+    [Fact]
+    public void NativeReentryDepthLimitIsARangeError() => Assert.Equal("RangeError",
+        RunOnStack(SixteenMb, "function nest(n: number): number { return n == 0 ? 0 : [1].map((x) => nest(n - 1))[0] + 1; }" +
+            " export function run(): string { try { nest(10); return 'no'; } catch (e) { return (e as Error).name; } }",
+            limits: l => l.MaximumNativeReentryDepth = 4));
+
+    // Frames are charged against the memory limit: a small limit stops the recursion long before the depth limit.
+    [Fact]
+    public void FramesCountAgainstTheMemoryLimit() => Assert.Equal("RangeError:true",
+        RunOnStack(OneMb, "let d = 0; function f(n: number): number { d = n; return f(n + 1); }" +
+            " export function run(): string { try { f(0); return 'no'; } catch (e) { return (e as Error).name + ':' + (d > 100 && d < 2500); } }",
+            limits: l => l.MaximumMemoryBytes = 4 * OneMb));
+
     // --- Marshaller (host object graphs) ---
 
     private sealed class Node { public Node? Next { get; set; } public int V { get; set; } }

@@ -59,6 +59,20 @@ public sealed class TypeSharpRuntimeBuilder
     }
 
     /// <summary>
+    /// Maximum number of script call frames alive at once (<see cref="VMRuntimeLimits.MaximumRecursionDepth"/>, default
+    /// 10,000). Deeper recursion throws a catchable script <c>RangeError: Maximum call stack size exceeded</c>. Each frame
+    /// is charged about 2.5 KB against <see cref="VMRuntimeLimits.MaximumMemoryBytes"/>. Throws
+    /// <see cref="ArgumentOutOfRangeException"/> for a value below 1. See docs/call-depth.md.
+    /// </summary>
+    public TypeSharpRuntimeBuilder MaximumCallStackDepth(int frames)
+    {
+        if (frames < 1)
+            throw new ArgumentOutOfRangeException(nameof(frames), frames, "The call-stack depth must be at least 1.");
+        _limits.MaximumRecursionDepth = frames;
+        return this;
+    }
+
+    /// <summary>
     /// RT-55 stage 3. ON by default (JavaScript semantics): reading a member or element of <c>null</c> or
     /// <c>undefined</c> (<c>x.y</c>, <c>x[k]</c>, destructuring, a call or getter on a nullish typed receiver)
     /// throws a catchable <c>TypeError</c>. Pass <c>false</c> for the lenient reads of earlier versions
