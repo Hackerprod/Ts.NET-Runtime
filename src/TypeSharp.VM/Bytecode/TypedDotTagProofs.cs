@@ -129,7 +129,8 @@ internal sealed class TypedDotTagProofs(IReadOnlyList<TaggedGroup> groups, IRead
     private static bool IsTarget(BytecodeFunction body) => body.Instructions.Length > 0 &&
         body.LocalCount >= body.ParameterCount && body.ParameterCount > 0 && body.RestParameterIndex != 0 &&
         body.Name.Contains("::", StringComparison.Ordinal) && !body.Name.EndsWith("::.ctor", StringComparison.Ordinal) &&
-        !body.Name.Contains("::get:#", StringComparison.Ordinal) && !body.Name.Contains("::#", StringComparison.Ordinal);
+        !body.Name.Contains("::get:#", StringComparison.Ordinal) && !body.Name.Contains("::#", StringComparison.Ordinal) &&
+        !body.Name.Contains("::sget:", StringComparison.Ordinal) && !body.Name.Contains("::sset:", StringComparison.Ordinal);
 
     private static bool IsPublicKey(string key) => key.Length != 0 && key[0] != '#' && !key.Contains(':') &&
         BytecodeVerifier.MathHookUtf8.GetByteCount(key) <= TaggedReferenceProofs.MaxKeyBytes;

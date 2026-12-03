@@ -133,7 +133,8 @@ internal sealed class TaggedReferenceProofs
                 (name != target.Name && (group.LinkPrefix.Length == 0 || group.LinkPrefix + name != target.Name)) ||
                 separator < 1 || name.EndsWith("::.ctor", StringComparison.Ordinal) || target.ParameterCount == 0 ||
                 target.RestParameterIndex == 0 || name.Contains("::get:", StringComparison.Ordinal) ||
-                name.Contains("::set:", StringComparison.Ordinal) || name.Contains("::static:", StringComparison.Ordinal))
+                name.Contains("::set:", StringComparison.Ordinal) || name.Contains("::static:", StringComparison.Ordinal) ||
+                name.Contains("::sget:", StringComparison.Ordinal) || name.Contains("::sset:", StringComparison.Ordinal))
                 throw Invalid();
             var siteKey = (from, load.Site.Offset);
             if (_loads.TryGetValue(siteKey, out var existing))

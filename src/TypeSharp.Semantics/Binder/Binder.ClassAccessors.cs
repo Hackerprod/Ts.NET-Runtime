@@ -28,6 +28,11 @@ public sealed partial class Binder
         return false;
     }
 
+    // "Class::get:x" is an instance accessor; static ones are spelled "Class::sget:x", so no
+    // instance can ever select them by name.
+    private static string AccessorFunctionName(string owner, AccessorDeclarationSyntax accessor, bool getter) =>
+        $"{owner}::{(accessor.IsStatic ? "s" : "")}{(getter ? "get" : "set")}:{accessor.Name}";
+
     // Anonymous class expressions are numbered per module. One with instance accessors needs a
     // name that no other module repeats, because the runtime finds accessors by that name.
     private string AnonymousClassName(ClassExpressionSyntax cls, string numbered)

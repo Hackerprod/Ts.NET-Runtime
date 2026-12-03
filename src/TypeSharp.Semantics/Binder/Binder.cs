@@ -1746,12 +1746,12 @@ public sealed partial class Binder
                     if (accessor.IsGetter)
                     {
                         property.HasGetter = true;
-                        property.GetterName = $"{className}::get:{accessor.Name}";
+                        property.GetterName = AccessorFunctionName(className, accessor, getter: true);
                     }
                     else
                     {
                         property.HasSetter = true;
-                        property.SetterName = $"{className}::set:{accessor.Name}";
+                        property.SetterName = AccessorFunctionName(className, accessor, getter: false);
                         property.IsReadonly = false;
                     }
                     break;
@@ -2843,8 +2843,8 @@ public sealed partial class Binder
                     IsPrivateName = accessor.IsPrivateName,
                     HasGetter = accessor.IsGetter,
                     HasSetter = !accessor.IsGetter,
-                    GetterName = accessor.IsGetter ? $"{classType.Name}::get:{accessor.Name}" : null,
-                    SetterName = accessor.IsGetter ? null : $"{classType.Name}::set:{accessor.Name}",
+                    GetterName = accessor.IsGetter ? AccessorFunctionName(classType.Name, accessor, getter: true) : null,
+                    SetterName = accessor.IsGetter ? null : AccessorFunctionName(classType.Name, accessor, getter: false),
                     RuntimeName = GetRuntimeFieldName(classType.Name, accessor.Name, accessor.IsPrivateName),
                     DeclaringClassName = classType.Name
                 };
