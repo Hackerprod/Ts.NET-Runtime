@@ -1866,9 +1866,25 @@ public sealed partial class IRGenerator
         else
         {
             // try/finally without catch: run finally, then rethrow the value.
-            if (tryStmt.FinallyBlock != null)
-                GenerateStatement(tryStmt.FinallyBlock);
-            EmitThrow();
+            // A finally that can jump out of itself (return/break/continue) must not run with the
+            // exception on the operand stack: the jump would unbalance it (TS4001), so it is spilled.
+            if (FinallyJumps.Leaves(tryStmt.FinallyBlock))
+            {
+                int thrownTmp = _tempCounter++;
+                EmitStoreLocal(thrownTmp);
+                GenerateStatement(tryStmt.FinallyBlock!);
+                if (!_currentBlock.EndsInBranch)
+                {
+                    EmitLoadLocal(thrownTmp);
+                    EmitThrow();
+                }
+            }
+            else
+            {
+                if (tryStmt.FinallyBlock != null)
+                    GenerateStatement(tryStmt.FinallyBlock);
+                EmitThrow();
+            }
         }
 
         if (finallyBlock != null)
