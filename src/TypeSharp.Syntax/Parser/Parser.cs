@@ -1103,7 +1103,7 @@ public sealed class Parser
 
         if (Check(TokenKind.OpenBracket))
         {
-            // [T] (array shorthand) or tuple [A, B, …]. Tuples surface as
+            // Tuple [A, B, ...]; [T] is a one-element tuple, not T[]. Tuples surface as
             // arrays: homogeneous element type when members agree, any otherwise.
             Advance();
             var members = new List<TypeSyntax> { ParseType() };
@@ -1113,8 +1113,6 @@ public sealed class Parser
                 members.Add(ParseType());
             }
             Expect(TokenKind.CloseBracket);
-            if (members.Count == 1)
-                return new ArrayTypeSyntax(members[0], members[0].Range);
             return new TupleTypeSyntax(members,
                 new SourceRange(members[0].Range.Start, members[^1].Range.End));
         }

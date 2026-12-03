@@ -8438,7 +8438,8 @@ public sealed partial class Binder
         if (arrLit.Elements.Count != tuple.ElementTypes.Count)
         {
             _diagnostics.Error(
-                $"Tuple literal arity mismatch: expected {tuple.ElementTypes.Count}, got {arrLit.Elements.Count}",
+                $"Tuple literal arity mismatch: expected {tuple.ElementTypes.Count}, got {arrLit.Elements.Count}" +
+                (tuple.ElementTypes.Count == 1 && !tuple.ElementTypes[0].Name.EndsWith("?") ? $"; '{tuple.Name}' is a one-element tuple, use '{tuple.ElementTypes[0].Name}[]' for a list" : ""),
                 arrLit.Range.Start);
         }
 

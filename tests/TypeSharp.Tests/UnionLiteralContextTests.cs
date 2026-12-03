@@ -237,16 +237,18 @@ public sealed class UnionLiteralContextTests
         Assert.Empty(Rt08Harness.Errors(U + "f([1, 'a']); f(['a', 1]);"));
     }
 
-    // The parser reads `[T]` as the array shorthand `T[]` (parser comment: tuples surface as
-    // arrays), so `[number, string] | [number]` is `[number, string] | number[]` and `f([1, 2])`
-    // and `f([])` are accepted through the array member. Pinned as an engine convention (docs).
+    // `[T]` is a one-element tuple, not `T[]`: `[number, string] | [number]` accepts only a
+    // length-1 or length-2 literal of the right element types, as tsc does.
     [Fact]
-    public void SingleElementTupleIsTheArrayShorthand()
+    public void SingleElementTupleIsARealOneTuple()
     {
         const string U = "function f(t: [number, string] | [number]) {} ";
-        Assert.Empty(Rt08Harness.Errors(U + "f([1, 2]); f([]); f([1, 'a']);"));
+        Assert.Empty(Rt08Harness.Errors(U + "f([1]); f([1, 'a']);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([1, 2]);"));
+        Assert.NotEmpty(Rt08Harness.Errors(U + "f([]);"));
         Assert.NotEmpty(Rt08Harness.Errors(U + "f(['a']);"));
         Assert.NotEmpty(Rt08Harness.Errors(U + "f([1, 'a', 3]);"));
+        Assert.NotEmpty(Rt08Harness.Errors("class K { constructor(t: [number, string] | [number]) {} } new K([1, 2]);"));
     }
 
     // RT-59 compile-compat tightening: constructor arguments are now checked against the
