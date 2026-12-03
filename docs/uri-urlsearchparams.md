@@ -1,6 +1,6 @@
 # URI functions and URLSearchParams
 
-Added by RT-07. Declarations live in `templates/standard-ts/types/typesharp-runtime.d.ts`.
+Declarations live in `templates/standard-ts/types/typesharp-runtime.d.ts`.
 
 ## encodeURIComponent, encodeURI, decodeURIComponent, decodeURI
 
@@ -75,15 +75,13 @@ imported one wins in the importing module. A `class URIError` or `class URLSearc
 declared in one module still shares the global class-name namespace with the others, as
 every user class does.
 
-Hand-rolled helpers with those names therefore keep working. Native calls throw
-`URIError` where a lenient helper did not, so remove helpers deliberately.
+Hand-rolled helpers with those names keep working.
 
 ## Known issues
 
-- The shadowing fix covers only these names. `parseFloat`, `parseInt`, `isNaN`,
-  `isFinite` and similar builtins still win over a user function of the same name,
-  silently. The same one-line condition in the VM call path (skip the builtin when
-  `module.FunctionIndex` contains the name) would fix it.
+- Shadowing covers only these names. `parseFloat`, `parseInt`, `isNaN`,
+  `isFinite` and similar builtins win over a user function of the same name,
+  silently.
 - A user class named `URLSearchParams` that lacks a builtin member name and is
   called through it reaches the native kernel and throws `TypeError("Illegal invocation")`.
 - `URIError` thrown by natives is a plain object with `name` and `message`; no stack

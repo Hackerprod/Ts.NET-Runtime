@@ -1,9 +1,8 @@
 # Error classes, `instanceof` and narrowing in `catch`
 
-Delivery 2 of RT-12 (RT-12b, RT-12c, RT-12d). RT-12a, the host exception, is in
-[`object-functions.md`](object-functions.md).
+The host-side exception is described in [`object-functions.md`](object-functions.md).
 
-## Error as a class type (RT-12b)
+## Error as a class type
 
 `Error`, `TypeError`, `RangeError`, `SyntaxError`, `URIError`, `EvalError` and
 `ReferenceError` are builtin class types. `Error` has `message: string`,
@@ -23,17 +22,14 @@ methods, getters and statics, form hierarchies across modules, and live in a
 module that also exports async functions. `Object.setPrototypeOf(this, X.prototype)`
 inside a constructor is accepted and does nothing. A class with no constructor
 whose base chain reaches `Error` gets the TypeScript implicit constructor that
-forwards the base parameters. Known gaps that are not specific to errors:
-`super.method()` is not supported, a plain (non-error) derived class without a
-constructor still does not run its base constructor, and a call through a
-base-typed reference is bound statically.
+forwards the base parameters. Limits: `super.method()` is not supported and a call
+through a base-typed reference is bound statically.
 
-The narrow GC-15 shape (`class N extends Error { constructor() { super("x") } }`,
-nothing exported but primitive functions) keeps its private-key lane and its exact
-bytecode. A unit the lane declines, or accepts but then fails to type, is bound
-again as ordinary classes, so no existing accepted program changes. The lane
-diagnostics are still produced when `TypeScriptCompilation.RetryDeclinedErrorSubclasses`
-is false (the tests of the lane use that).
+The narrow shape `class N extends Error { constructor() { super("x") } }` (nothing
+exported but primitive functions) keeps its private-key lane and its exact bytecode.
+A unit the lane declines, or accepts but then fails to type, is bound again as
+ordinary classes. The lane diagnostics are still produced when
+`TypeScriptCompilation.RetryDeclinedErrorSubclasses` is false.
 
 ### Members
 
@@ -49,13 +45,13 @@ is false (the tests of the lane use that).
 `message` and `cause` are own but non-enumerable: `Object.keys/values/entries/assign`,
 spread, `for...in` and `JSON.stringify` skip them through the single rule
 `NativeObjectKeys.IsHiddenKey`. A subclass field literally named `message` is
-hidden too. Errors raised by the VM itself (`RangeError`, `SyntaxError`, ...) still
-carry an own `name` field, so `Object.keys(vmError)` lists `name`.
+hidden too. Errors raised by the VM itself (`RangeError`, `SyntaxError`, ...) carry
+an own `name` field, so `Object.keys(vmError)` lists `name`.
 
 `catch (e)` is `any`: `e.code` compiles for every thrown value (a thrown string
-reads `undefined`). `catch (e: unknown)` still needs narrowing.
+reads `undefined`). `catch (e: unknown)` needs narrowing.
 
-## `instanceof` by lineage (RT-12c)
+## `instanceof` by lineage
 
 `x instanceof C` compiles to `InstanceOfClass <class link name>` and asks whether the
 class name of `x` is `C` or derives from it. Right operands: a class declared in the
@@ -68,41 +64,39 @@ expressions are compile errors. Not covered: `Symbol.hasInstance`, `new.target`,
 
 The class names are the link names that `TsObject.TypeName` carries, so aliased imports
 and generic classes (`Box<T>` is `Box`) work. Each module that needs it carries a
-lineage table (class name to base name), a new bytecode section:
+lineage table (class name to base name), a bytecode section:
 
 * Version 20, written only when a compilation uses `instanceof`, or declares a class that
   derives from the builtin Error family (then every module that declares classes carries
-  its table). Any other image keeps the version it had, including GC-14 and GC-15 modules,
-  which stay byte-identical. Images from earlier runtimes load unchanged; an older runtime
-  rejects a version 20 image by its version.
+  its table). Any other image keeps its version. Older images load unchanged; an older
+  runtime rejects a version 20 image by its version.
 * The verifier checks the string operand, that rows are acyclic and bounded, and that an
   image using the instruction declares version 20.
 * The linker unions the tables of the generation on every link, so a hot reload that
   changes a base class replaces the old rows. Two modules giving the same class name two
-  different bases is a link error.
+  different bases is a link error (also reported by `BuildAsync`).
 * `DuplicateClassValidator` also rejects same-named classes with no members when the name
   is an `instanceof` target. Anonymous class expressions are not in the table.
-* VM-raised errors and GC-15 classes are in the Error family without a table row.
+* VM-raised errors and the narrow lane's classes are in the Error family without a table row.
 
-The GC-14 declared-class lane is tried first and keeps what it accepts; everything else
-uses the lineage test. `ErrorLaneDifferentialTests` compiles lane programs through both
-paths and checks the answers agree.
+The declared-class lane described in [`ordinary-instanceof.md`](ordinary-instanceof.md) is
+tried first and keeps what it accepts; everything else uses the lineage test.
 
-## Narrowing (RT-12d)
+## Narrowing
 
 `if (x instanceof C)` narrows `x` (a local, a parameter, or a `this.a.b` path) to `C` in the
-true branch, using the RT-10 machinery: `!`, `&&`, early exit, `else`, assignment kills,
-closure barrier. For `any`/`unknown` the false branch keeps its type; for a union the false
-branch drops the members that are `C` or derive from it.
+true branch, using the narrowing rules of [`narrowing.md`](narrowing.md): `!`, `&&`, early exit,
+`else`, assignment kills, closure barrier. For `any`/`unknown` the false branch keeps its type;
+for a union the false branch drops the members that are `C` or derive from it.
 
 ## Host
 
-`TypeSharpScriptException` (RT-12a) reports `ScriptClassName` as the class (`"Failure"`,
+`TypeSharpScriptException` reports `ScriptClassName` as the class (`"Failure"`,
 `"NotFound"`, `"RangeError"`), `Name` through the fallback (`"Error"`), `ScriptMessage`,
-and `Fields` including `code`. Both `Invoke` and `InvokeAsync` produce it; `Message` is
-unchanged. `Fields` still contains `message` (and `cause`).
+and `Fields` including `code` (and `message`, `cause`). Both `Invoke` and `InvokeAsync`
+produce it; `Message` is unchanged.
 
-## Limites conocidos (revision D2)
+## Límites
 
-- RT-54 cerrado: `e.toString()`, el estrechamiento `instanceof` con clases genericas y las clases homonimas con bases distintas (rechazadas en `BuildAsync`) estan descritos en [`error-limits-rt54.md`](error-limits-rt54.md).
-- Siguen abiertos (RT-74): `Error.captureStackTrace`, los miembros de `AggregateError` y un diagnostico dedicado para `new.target` (hoy el error de parser "Expected identifier, got Dot").
+- `e.toString()`, el estrechamiento `instanceof` con clases genéricas y las clases homónimas con bases distintas están descritos en [`error-limits-rt54.md`](error-limits-rt54.md).
+- Sin soporte: `Error.captureStackTrace`, los miembros de `AggregateError` y un diagnóstico dedicado para `new.target` (hoy el error de parser "Expected identifier, got Dot").
