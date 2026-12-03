@@ -581,6 +581,8 @@ public sealed partial class Binder
     private bool _currentFunctionHasExplicitInt64Return;
     private bool _currentFunctionIsAsync;
     private bool _currentFunctionIsGenerator;
+    // RT-82: the declared `Generator<T>` / `Iterable<T>` / `IterableIterator<T>` / `Iterator<T>` annotation of the generator being bound.
+    private TypeSyntax? _currentYieldAnnotation;
     private bool _inConstructor;
     private bool _inStaticInitializer;
     private int _lambdaCounter;
@@ -1910,11 +1912,14 @@ public sealed partial class Binder
         var prevIsGenerator = _currentFunctionIsGenerator;
         _currentFunctionIsAsync = sym.IsAsync;
         _currentFunctionIsGenerator = sym.IsGenerator;
+        var prevYieldAnnotation = _currentYieldAnnotation;
+        _currentYieldAnnotation = sym.IsGenerator ? func.ReturnType : null;
         _currentFunctionReturnType = BodyReturnType(sym.Type, sym.IsAsync);
         var body = BindBodyWithInt64ReturnProvenance(func.Body, func.ReturnType, sym.Type);
         _currentFunctionReturnType = prevReturnType;
         _currentFunctionIsAsync = prevIsAsync;
         _currentFunctionIsGenerator = prevIsGenerator;
+        _currentYieldAnnotation = prevYieldAnnotation;
 
         RestoreReceiver(previousReceiver);
         _captureCollectors.RemoveAt(_captureCollectors.Count - 1);
@@ -2020,11 +2025,14 @@ public sealed partial class Binder
         var prevIsGenerator = _currentFunctionIsGenerator;
         _currentFunctionIsAsync = sym.IsAsync;
         _currentFunctionIsGenerator = sym.IsGenerator;
+        var prevYieldAnnotation = _currentYieldAnnotation;
+        _currentYieldAnnotation = sym.IsGenerator ? lambda.ReturnType : null;
         _currentFunctionReturnType = sym.Type is TsAnyType ? null : BodyReturnType(sym.Type, sym.IsAsync);
         var body = BindBodyWithInt64ReturnProvenance(lambda.Body, lambda.ReturnType, sym.Type);
         _currentFunctionReturnType = prevReturnType;
         _currentFunctionIsAsync = prevIsAsync;
         _currentFunctionIsGenerator = prevIsGenerator;
+        _currentYieldAnnotation = prevYieldAnnotation;
 
         if (ownedReceiver != null)
             RestoreReceiver(previousReceiver);
@@ -3905,8 +3913,28 @@ public sealed partial class Binder
         if (!_currentFunctionIsGenerator)
             _diagnostics.Error("'yield' can only be used inside a generator function", yield.Range.Start);
 
-        var value = yield.Value != null ? BindExpression(yield.Value) : null;
+        // RT-82: a fresh literal operand takes the declared element type of the generator as its expected type.
+        // The operand is not otherwise checked against it, exactly as before.
+        BoundNode? value = null;
+        if (yield.Value != null)
+            value = IsUnspreadFreshLiteral(yield.Value) && DeclaredYieldType() is { } yieldType &&
+                    !ContainsEnumOrSizedNumeric(yieldType)
+                ? BindExpressionWithExpectedType(yield.Value, yieldType)
+                : BindExpression(yield.Value);
         return new BoundYieldStatement(value);
+    }
+
+    // `Generator<T, ...>`, `Iterable<T>`, `IterableIterator<T>`, `Iterator<T>` resolve to opaque types without the
+    // argument, so the element type is read from the annotation. A user-declared type of the same name is not one.
+    private TsType? DeclaredYieldType()
+    {
+        if (_currentYieldAnnotation is not NamedTypeSyntax { Name: "Generator" or "Iterable" or "IterableIterator" or "Iterator" or "AsyncGenerator" or "AsyncIterable" or "AsyncIterableIterator" or "AsyncIterator" } named ||
+            named.TypeArguments.Count == 0)
+            return null;
+        if (ResolveType(named) is not TsClassType { Name: var resolvedName } || resolvedName != named.Name ||
+            _classTypes.ContainsKey(named.Name))
+            return null;
+        return ResolveType(named.TypeArguments[0]);
     }
 
     private static TsType NormalizeFunctionReturnType(TsType declaredReturnType, bool isAsync)
@@ -7919,6 +7947,45 @@ public sealed partial class Binder
         }
     }
 
+    // RT-82: the contexts that did not take an expected type before keep the untyped binding for a literal with a
+    // spread (object or array, at any depth), which the typed binding of a literal does not accept (also for a declaration).
+    private static bool IsUnspreadFreshLiteral(ExpressionSyntax expression) =>
+        IsFreshLiteralContext(expression) && !ContainsSpread(expression);
+
+    private static bool ContainsSpread(SyntaxNode node) =>
+        node is ObjectSpreadPropertySyntax or SpreadExpressionSyntax || node.GetChildren().Any(ContainsSpread);
+
+    // RT-82: the typed literal binder does not yet convert a number literal to an enum or to a sized numeric
+    // (`int8`, `float32`, ...), so a context type that holds one (at any depth) keeps the untyped binding.
+    private static bool ContainsEnumOrSizedNumeric(TsType type) => ContainsEnumOrSizedNumeric(type, new HashSet<TsType>());
+
+    private static bool ContainsEnumOrSizedNumeric(TsType type, HashSet<TsType> seen)
+    {
+        if (!seen.Add(type)) return false;
+        bool Any(IEnumerable<TsType> types) => types.Any(t => ContainsEnumOrSizedNumeric(t, seen));
+        return type switch
+        {
+            TsEnumType => true,
+            TsPrimitiveType { Name: "int8" or "uint8" or "int16" or "uint16" or "uint32" or "uint64" or "float32" or "decimal" } => true,
+            TsArrayType array => ContainsEnumOrSizedNumeric(array.ElementType, seen),
+            TsTupleType tuple => Any(tuple.ElementTypes),
+            TsMapType map => Any(new[] { map.KeyType, map.ValueType }),
+            TsRecordType record => Any(new[] { record.KeyType, record.ValueType }),
+            TsSetType set => ContainsEnumOrSizedNumeric(set.ElementType, seen),
+            TsNullableType nullable => ContainsEnumOrSizedNumeric(nullable.ElementType, seen),
+            TsPromiseType promise => ContainsEnumOrSizedNumeric(promise.ElementType, seen),
+            TsUnionType union => Any(union.Types),
+            TsIntersectionType intersection => Any(intersection.Types),
+            TsGenericType generic => Any(generic.TypeArguments),
+            TsFunctionType function => Any(function.Parameters.Select(parameter => parameter.Type)) ||
+                                       ContainsEnumOrSizedNumeric(function.ReturnType, seen),
+            TsClassType @class => Any(@class.Fields.Values.Select(f => f.Type)) ||
+                                  Any(@class.Properties.Values.Select(p => p.Type)),
+            TsInterfaceType @interface => Any(@interface.Properties.Values.Select(p => p.Type)),
+            _ => false
+        };
+    }
+
     // RT-46: the expected type reaches only fresh array/object literals (directly or through
     // `?:`, `??`, `||`, `&&`), never an existing variable, so arrays stay invariant (no int32[] -> number[]).
     private static bool IsFreshLiteralContext(ExpressionSyntax expression) => expression switch
@@ -8229,8 +8296,8 @@ public sealed partial class Binder
 
     private BoundNode BindSatisfiesExpression(SatisfiesExpressionSyntax satisfiesExpr)
     {
-        var operand = BindExpression(satisfiesExpr.Expression);
         var targetType = ResolveType(satisfiesExpr.TargetType);
+        var operand = BindExpression(satisfiesExpr.Expression);
         if (!TsType.IsCompatibleWith(operand.Type, targetType))
         {
             _diagnostics.Error(
