@@ -1184,8 +1184,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     replacement.Name, genId));
                 foreach (var name in outdated)
                     ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
-                        $"The reload of '{replacement.Name}' changes the class lineage or accessor marks of '{name}', whose " +
-                        "source has also changed; reload it too, until then its classes keep their previous ones"));
+                        $"Module '{name}' has pending source changes and its class lineage or accessor marks differ from " +
+                        "the running ones; reload it, until then its classes keep the running ones"));
 
                 Debug.WriteLine($"[HotReload] Reloaded {Path.GetFileName(filePath)} (gen {genId})");
                 return true;
@@ -1247,10 +1247,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             compiled.Values.ToArray());
     }
 
-    // RT-87: a reload can change what other modules compile to for run-time class lookup: new lineage
-    // rows (their base gained an accessor) or other accessor marks (one of their class names became
-    // shared with another module, or unique again). Such a module is replaced by its recompilation
-    // when its source is unchanged; otherwise it is left alone and its name returned.
+    // RT-87: a reload can change what other modules compile to for run-time class lookup: their
+    // lineage rows (a base gained an accessor, or a class name no longer lists its base) or their
+    // accessor marks (one of their class names became shared with another module, or unique again).
+    // Such a module is replaced by its recompilation when its source is unchanged; otherwise it is
+    // left alone and its name returned.
     private async Task<List<string>> RefreshClassTablesAsync(Dictionary<string, TsModule> modules, string reloaded,
         IReadOnlyList<CompiledModule> rebuilt, int generationId, CancellationToken cancellationToken)
     {
@@ -1265,7 +1266,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             if (recompiled == null)
                 continue;
             var known = new HashSet<ClassBaseRow>(module.Bytecode.ClassLineage?.Rows ?? []);
-            if ((recompiled.Bytecode.ClassLineage?.Rows ?? []).All(known.Contains) &&
+            if (known.SetEquals(recompiled.Bytecode.ClassLineage?.Rows ?? []) &&
                 ClassAccessors.Marks(module.Bytecode).SetEquals(ClassAccessors.Marks(recompiled.Bytecode)))
                 continue;
             var source = await ReadSourceSafelyAsync(module.FilePath, cancellationToken);

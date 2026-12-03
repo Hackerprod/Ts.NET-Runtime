@@ -145,6 +145,44 @@ public sealed class ClassAccessorSharedNameTests
         Assert.Equal(TwiceResult, await project.RunAsync());
     }
 
+    private const string TwoBases = """
+        export class B1 { log: string = ""; get x(): number { return 100; } set x(v: number) { this.log = "B1:" + v; } }
+        export class B2 { log: string = ""; get x(): number { return 200; } set x(v: number) { this.log = "B2:" + v; } }
+        """;
+
+    private const string OnlyInherits = """
+        import { B1 } from "./base";
+        export class C extends B1 { tag(s: TemplateStringsArray): string { return "a"; } }
+        export function fa(): string { const c = new C(); const e: any = c; const x: any = e.x; e.x = 5; return c.tag`q` + String(x) + "," + String(c.log); }
+        """;
+
+    private const string OtherBase = """
+        import { fa } from "./a";
+        import { B2 } from "./base";
+        class C extends B2 { tag(s: TemplateStringsArray): string { return "m"; } }
+        function fm(): string { const c = new C(); const e: any = c; const x: any = e.x; e.x = 6; return c.tag`q` + String(x) + "," + String(c.log); }
+        export function run(): string { return fa() + " " + fm(); }
+        """;
+
+    // Neither declaration of `C` has accessors of its own, so no mark changes: only the row that
+    // tied the name to `B1` has to leave the unchanged module.
+    [Fact]
+    public async Task ReloadThatDropsALineageRowReplacesTheUnchangedModuleThatHadIt()
+    {
+        await using var project = await Reloadable.StartAsync(("base", TwoBases), ("a", OnlyInherits), ("app", Alone));
+        Assert.Equal("a100,B1:5", await project.RunAsync());
+
+        Assert.True(await project.ReloadAsync("app", OtherBase));
+        Assert.Empty(project.Errors);
+        var fresh = await RunAsync(("base.ts", TwoBases), ("a.ts", OnlyInherits), ("app.ts", OtherBase));
+        Assert.Equal("aundefined,undefined mundefined,undefined", fresh);
+        Assert.Equal(fresh, await project.RunAsync());
+
+        Assert.True(await project.ReloadAsync("app", Alone));
+        Assert.Empty(project.Errors);
+        Assert.Equal("a100,B1:5", await project.RunAsync());
+    }
+
     private sealed class Reloadable : IAsyncDisposable
     {
         private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("ts-rt87-");
