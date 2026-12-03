@@ -185,6 +185,142 @@ internal static class Uint8ArrayOperations
             return new TsUint8ArrayValue(bytes);
         }
 
+        var refs = Snapshot(source, work, ctx, resume);
+
+        var destination = work.Destination(refs.Count);
+        for (int i = 0; i < refs.Count; i++)
+        {
+            work.Step();
+            destination[i] = ToUint8(refs[i], invoke);
+        }
+        return new TsUint8ArrayValue(destination);
+    }
+
+    internal static TsUint8ArrayValue Of(TsValue[] items, ExecutionContext ctx, Conversion invoke)
+    {
+        using var work = new SourceWork(ctx);
+        var bytes = work.Destination(items.Length);
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            work.Step();
+            bytes[i] = ToUint8(items[i], invoke);
+        }
+        return new TsUint8ArrayValue(bytes);
+    }
+
+    // `Uint8Array.from`: an iterable is collected whole before the first mapper call, an array-like is read
+    // live; in both, each element is mapped and converted before the next one is mapped.
+    internal static TsUint8ArrayValue From(TsValue source, Func<TsValue, int, TsValue>? map, ExecutionContext ctx,
+        Conversion invoke, ReadSourceProperty read, TryResumeSource resume)
+    {
+        using var work = new SourceWork(ctx);
+        byte Element(TsValue value, int index)
+        {
+            if (map != null)
+            {
+                value = map(value, index);
+                work.Check();
+            }
+            return ToUint8(value, invoke);
+        }
+
+        byte[] bytes;
+        switch (source)
+        {
+            case TsUint8ArrayValue typed:
+                bytes = work.Destination(typed.Length);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    bytes[i] = typed.Get(i);
+                }
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    bytes[i] = Element(TsValue.FromInt32(bytes[i]), i);
+                }
+                break;
+
+            case TsArrayValue or TsSetValue or TsGeneratorValue { Frame.Function.IsAsync: not true }:
+            {
+                var items = Snapshot(source, work, ctx, resume);
+                bytes = work.Destination(items.Count);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    bytes[i] = Element(items[i], i);
+                }
+                break;
+            }
+
+            case TsMapValue entries:
+            {
+                var pairs = new SourceBuffer<KeyValuePair<TsValue, TsValue>>(work, entries.Value.Count, 2 * IntPtr.Size);
+                foreach (var entry in entries.Value.Entries)
+                {
+                    work.Step();
+                    pairs.Add(entry);
+                }
+                bytes = work.Destination(pairs.Count);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    var pair = ctx.Heap.AllocateArray(2);
+                    pair.Add(pairs[i].Key);
+                    pair.Add(pairs[i].Value);
+                    bytes[i] = Element(new TsArrayValue(pair), i);
+                }
+                break;
+            }
+
+            case TsStringValue text:
+            {
+                // Strings iterate by code point and cannot change, so no snapshot is needed.
+                int count = 0;
+                for (int at = 0; at < text.Value.Length; at += CodePointUnits(text.Value, at))
+                {
+                    work.Step();
+                    count++;
+                }
+                bytes = work.Destination(count);
+                for (int at = 0, i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    int units = CodePointUnits(text.Value, at);
+                    bytes[i] = Element(TsValue.FromString(text.Value.Substring(at, units)), i);
+                    at += units;
+                }
+                break;
+            }
+
+            case TsObjectValue:
+            {
+                double length = ArrayLikeLength(source, invoke, read);
+                // A length that cannot fit is a script RangeError raised before anything is allocated.
+                if (length > Array.MaxLength || !work.Fits((long)length + SourceWork.ArrayOverhead))
+                    throw ScriptError("RangeError", "Invalid Uint8Array length");
+                bytes = work.Destination((int)length);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    bytes[i] = Element(ArrayLikeAt(source, i, read), i);
+                }
+                break;
+            }
+
+            default:
+                bytes = [];
+                break;
+        }
+        return new TsUint8ArrayValue(bytes);
+    }
+
+    private static int CodePointUnits(string text, int at) =>
+        char.IsHighSurrogate(text[at]) && at + 1 < text.Length && char.IsLowSurrogate(text[at + 1]) ? 2 : 1;
+
+    // The charged snapshot of an array, Set or synchronous generator.
+    private static SourceBuffer<TsValue> Snapshot(TsValue source, SourceWork work, ExecutionContext ctx, TryResumeSource resume)
+    {
         int known = source switch
         {
             TsArrayValue array => array.Value.Count,
@@ -213,14 +349,7 @@ internal static class Uint8ArrayOperations
                 refs.Add(source is TsArrayValue a ? a.Value.Get(i) : ((TsSetValue)source).Value.GetAt(i));
             }
         }
-
-        var destination = work.Destination(refs.Count);
-        for (int i = 0; i < refs.Count; i++)
-        {
-            work.Step();
-            destination[i] = ToUint8(refs[i], invoke);
-        }
-        return new TsUint8ArrayValue(destination);
+        return refs;
     }
 
     private readonly record struct JoinFrame(TsArray Array, int Length, int Next);
@@ -292,6 +421,9 @@ internal static class Uint8ArrayOperations
         {
             CheckIngestionAllowance(ctx, reserve);
         }
+
+        internal bool Fits(long bytes) =>
+            bytes <= Math.Min(ctx.Heap.MaxBytes, ctx.Limits.MaximumMemoryBytes) - ctx.Heap.LogicalBytes - ctx.PendingUint8ArrayBytes;
 
         internal void Step()
         {

@@ -517,6 +517,7 @@ public sealed partial class Binder
     private TsMethod? _builtinNumberParseInt;
     private TsMethod? _builtinNumberParseFloat;
     private ClassSymbol? _builtinArrayNamespace;
+    private ClassSymbol? _builtinUint8ArrayClass;
     private FunctionSymbol? _builtinNumberConversion;
     private FunctionSymbol? _builtinBigInt;
     private FunctionSymbol? _builtinStringConversion;
@@ -823,7 +824,8 @@ public sealed partial class Binder
         _nativeTextEncode = new MethodSymbol("encode", uint8ArrayGlobal, default);
         _nativeTextEncode.Parameters.Add(new ParameterSymbol("input", TsType.String, default) { HasDefault = true });
         _classTypes["Uint8Array"] = uint8ArrayGlobal;
-        _symbolTable.Define(new ClassSymbol("Uint8Array", uint8ArrayGlobal, default));
+        _builtinUint8ArrayClass = new ClassSymbol("Uint8Array", uint8ArrayGlobal, default);
+        _symbolTable.Define(_builtinUint8ArrayClass);
 
         var arrayBufferGlobal = new TsClassType("ArrayBuffer");
         _classTypes["ArrayBuffer"] = arrayBufferGlobal;
@@ -6621,6 +6623,17 @@ public sealed partial class Binder
                     new TsFunctionType([], TsType.Number) { HasDynamicSignature = true }, member.Range) { IsReadonly = true })
                 { NativeDateStatic = selector };
         }
+        // `of` and `from` exist only on the builtin constructor (or a const alias of it): they are not members of
+        // the instance type, so instances and user subclasses keep their own member space. The runtime names are
+        // not spellable by a script, so a user class named Uint8Array keeps its own statics.
+        if (member.MemberName is "of" or "from" && IsBuiltinUint8ArrayConstructor(obj))
+        {
+            var statics = BuiltinMethod(member.MemberName, _builtinUint8ArrayClass!.ClassType, "Uint8Array", member.Range);
+            statics.IsStatic = true;
+            statics.RuntimeName = $"<{member.MemberName}>";
+            return new BoundMemberAccessExpression(obj, statics, false,
+                FunctionTypeOf(statics.Parameters, statics.Type, statics.HasDynamicSignature));
+        }
         if (IsNativeBigIntRoot(obj) && IsBigIntStatic(member.MemberName))
             return new BoundMemberAccessExpression(obj,
                 new PropertySymbol(member.MemberName, BigIntStaticSignature(), member.Range) { IsReadonly = true },
@@ -8749,6 +8762,10 @@ public sealed partial class Binder
             return nullable.ElementType;
         return isNullConditional && TryRemoveNullish(type, out var nonNullish) ? nonNullish : type;
     }
+
+    private bool IsBuiltinUint8ArrayConstructor(BoundNode node) => node is BoundVariableExpression variable &&
+        (ReferenceEquals(variable.Symbol, _builtinUint8ArrayClass) ||
+            variable.Symbol is LocalSymbol { ClassValue: { } alias } && ReferenceEquals(alias, _builtinUint8ArrayClass));
 
     private static bool IsBuiltinStaticNamespace(string name) =>
         name is "Math" or "Number" or "console" or "Array" or "Date" or "Uint8Array" or "JSON";

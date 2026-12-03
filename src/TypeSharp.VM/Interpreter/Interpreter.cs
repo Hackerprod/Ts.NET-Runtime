@@ -231,6 +231,9 @@ public sealed partial class Interpreter
     public static IReadOnlySet<string> HigherOrderIntrinsicNames => HigherOrderIntrinsics;
     internal const string PackedArrayConstructorCall = "Array::<ctor-spread>";
     internal const string PackedArrayFromCall = "Array::<from-spread>";
+    // `Uint8Array.of` / `Uint8Array.from`. The angle brackets keep them apart from a user class named Uint8Array.
+    internal const string Uint8ArrayOfCall = "Uint8Array::<of>";
+    internal const string Uint8ArrayFromCall = "Uint8Array::<from>";
     /// <summary>The <see cref="VMRuntimeOptions.ThrowOnNullishMemberRead"/> value this interpreter was built with.</summary>
     public bool ThrowOnNullishMemberRead => _throwOnNullishRead;
     internal IReadOnlyCollection<string> HostFunctionNames => _hostFunctions.Keys;
@@ -2621,16 +2624,7 @@ public sealed partial class Interpreter
                         var args = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             args[i] = frame.Pop();
-                        frame.Push(Uint8ArrayOperations.ConstructActive(args, ctx, Uint8ArrayConversion(module, ctx, frame, checkAfterCall: true),
-                            Uint8ArrayPropertyRead(module, ctx, frame),
-                            (TsGeneratorValue generator, out TsValue value) =>
-                            {
-                                var step = (TsObjectValue)ResumeGenerator(generator, module, ctx, frame, GeneratorResume.Next, TsValue.Void);
-                                value = step.Value.GetField("value");
-                                return step.Value.GetField("done") is not TsBoolValue { Value: true };
-                            },
-                            (TsObjectValue source, bool text, out TsValue value)
-                                => TryUint8ArrayMapHook(source, text, module, ctx, frame, out value)));
+                        frame.Push(ConstructUint8Array(args, module, ctx, frame));
                         break;
                     }
 
@@ -3301,7 +3295,7 @@ public sealed partial class Interpreter
     {
         "Array::map", "Array::filter", "Array::forEach", "Array::reduce",
         "Array::some", "Array::every", "Array::find", "Array::findIndex", "Array::findLast", "Array::findLastIndex",
-        "Array::sort", "Array::flatMap", "Array::from", "Map::forEach", "Set::forEach", NativeUrlSearchParams.ForEach
+        "Array::sort", "Array::flatMap", "Array::from", Uint8ArrayOfCall, Uint8ArrayFromCall, "Map::forEach", "Set::forEach", NativeUrlSearchParams.ForEach
     };
 
     private TsValue ExecuteMapMemberOperation(string name, int arity, BytecodeModule module,
@@ -3377,7 +3371,7 @@ public sealed partial class Interpreter
         if (name.EndsWith("::.ctor", StringComparison.Ordinal))
             return SetCallbackKind.ClassReference;
         return NativeSet.IsMethod(name) || NativeMap.IsMethod(name) || Builtins.TryGet(name, out _)
-            || module.FunctionIndex.ContainsKey(name) || TryGetHostFunction(name, out _)
+            || name is Uint8ArrayOfCall or Uint8ArrayFromCall || module.FunctionIndex.ContainsKey(name) || TryGetHostFunction(name, out _)
             ? SetCallbackKind.Callable : SetCallbackKind.Invalid;
     }
 
@@ -3421,6 +3415,45 @@ public sealed partial class Interpreter
         }
     }
 
+    private TsValue ConstructUint8Array(TsValue[] args, BytecodeModule module, ExecutionContext ctx, CallFrame frame) =>
+        Uint8ArrayOperations.ConstructActive(args, ctx, Uint8ArrayConversion(module, ctx, frame, checkAfterCall: true),
+            Uint8ArrayPropertyRead(module, ctx, frame), Uint8ArraySourceResume(module, ctx, frame),
+            (TsObjectValue source, bool text, out TsValue value)
+                => TryUint8ArrayMapHook(source, text, module, ctx, frame, out value));
+
+    private Uint8ArrayOperations.TryResumeSource Uint8ArraySourceResume(BytecodeModule module, ExecutionContext ctx,
+        CallFrame frame) => (TsGeneratorValue generator, out TsValue value) =>
+    {
+        var step = (TsObjectValue)ResumeGenerator(generator, module, ctx, frame, GeneratorResume.Next, TsValue.Void);
+        value = step.Value.GetField("value");
+        return step.Value.GetField("done") is not TsBoolValue { Value: true };
+    };
+
+    private TsValue Uint8ArrayFrom(TsValue[] args, BytecodeModule module, ExecutionContext ctx, CallFrame frame)
+    {
+        // The mapper is checked before the source is touched.
+        var mapper = args.Length > 1 ? args[1] : TsValue.Void;
+        if (mapper is not TsVoid && (mapper is not TsFunctionValue function ||
+            function.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal)))
+            throw Builtins.ArrayScriptError("TypeError", "Uint8Array.from mapper is not callable");
+        var source = args.Length > 0 ? args[0] : TsValue.Void;
+        if (source is TsNull or TsVoid)
+            throw Builtins.ArrayScriptError("TypeError", "Uint8Array.from source is null or undefined");
+        if (source is TsObjectValue { Value.NativeUrlSearchParams: { } search })
+            source = NativeUrlSearchParams.Entries(search);
+
+        // Without a mapper these iterables convert exactly as the constructor converts them.
+        if (mapper is TsVoid && (source is TsArrayValue or TsSetValue or TsMapValue or TsUint8ArrayValue
+            or TsGeneratorValue { Frame.Function.IsAsync: not true }))
+            return ConstructUint8Array([source], module, ctx, frame);
+
+        var thisArg = args.Length > 2 ? args[2] : TsValue.Void;
+        Func<TsValue, int, TsValue>? map = mapper is TsVoid ? null : (value, index) =>
+            InvokeCallable(mapper, [value, TsValue.FromInt32(index)], module, ctx, frame, thisArg);
+        return Uint8ArrayOperations.From(source, map, ctx, Uint8ArrayConversion(module, ctx, frame, checkAfterCall: true),
+            Uint8ArrayPropertyRead(module, ctx, frame), Uint8ArraySourceResume(module, ctx, frame));
+    }
+
     private TsValue ExecuteHigherOrderIntrinsic(string name, TsValue[] args, BytecodeModule module,
         ExecutionContext ctx, CallFrame frame)
     {
@@ -3437,6 +3470,12 @@ public sealed partial class Interpreter
                 Invoke(uspCallback, TsValue.FromString(uspState.Pairs[i].Value), TsValue.FromString(uspState.Pairs[i].Key), args[0]);
             return TsValue.Void;
         }
+
+        if (name == Uint8ArrayOfCall)
+            return Uint8ArrayOperations.Of(args, ctx, Uint8ArrayConversion(module, ctx, frame, checkAfterCall: true));
+
+        if (name == Uint8ArrayFromCall)
+            return Uint8ArrayFrom(args, module, ctx, frame);
 
         if (name == "Array::from")
         {
@@ -5676,6 +5715,10 @@ public sealed partial class Interpreter
             Array.Copy(args, 0, nativeArgs, 1, args.Length);
             return InvokeNativeMap(fnValue.FunctionName, nativeArgs, module, ctx, caller);
         }
+
+        // Spread calls, `?.()` and the statics held as values arrive here; neither uses a receiver.
+        if (fnValue.FunctionName is Uint8ArrayOfCall or Uint8ArrayFromCall)
+            return ExecuteHigherOrderIntrinsic(fnValue.FunctionName, args, module, ctx, caller);
 
         if (!(fnValue.FunctionName == "BigInt" && module.FunctionIndex.ContainsKey("BigInt")) &&
             Builtins.TryGet(fnValue.FunctionName, out var builtin))
