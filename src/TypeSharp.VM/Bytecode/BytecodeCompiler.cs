@@ -538,6 +538,7 @@ public static class BytecodeCompiler
         Opcode.LoadElement => -1, // pop obj + index, push value
         Opcode.EnumerateKeys => 0, // pop value, push keys array
         Opcode.IterableValues => 0, // pop iterable, push materialized value array
+        IterIROpcodes.Op => 0, // pop iterator/source, push result
         Opcode.ArraySliceFrom => 0, // pop source, push copied suffix
         Opcode.ObjectRest or Opcode.ObjectRestComputed => -instr.Operand0, // source + N keys -> object
         Opcode.NormalizeObjectRestKey => -1,
@@ -937,6 +938,7 @@ public static class BytecodeCompiler
             case Opcode.CopyObjectFields: writer.Write(Opcodes.CopyObjectFields); break;
             case Opcode.EnumerateKeys: writer.Write(Opcodes.EnumerateKeys); break;
             case Opcode.IterableValues: writer.Write(Opcodes.IterableValues); break;
+            case IterIROpcodes.Op: writer.Write(Opcodes.IterOp); writer.WriteInt32(instr.Operand0); break;
             case Opcode.ArraySliceFrom: writer.Write(Opcodes.ArraySliceFrom); writer.WriteInt32(instr.Operand0); break;
             case Opcode.ObjectRest: writer.Write(Opcodes.ObjectRest); writer.WriteInt32(instr.Operand0); break;
             case Opcode.NormalizeObjectRestKey: writer.Write(Opcodes.NormalizeObjectRestKey); break;

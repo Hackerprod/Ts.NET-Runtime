@@ -349,7 +349,7 @@ public static partial class BytecodeVerifier
                 Fail(function, "generator region instruction without GStart");
             needsScopedStackCheck |= opcode == Opcodes.GCallMember ||
                 IsComputedRestOpcode(opcode) || IsTemplateOpcode(opcode) || IsOrdinaryIndexOpcode(opcode) ||
-                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) || opcode == Opcodes.InstanceOfClass || opcode == Opcodes.CheckReceiver ||
+                IsOwnDeleteOpcode(opcode) || IsDeclaredClassOpcode(opcode) || opcode == Opcodes.InstanceOfClass || opcode == Opcodes.CheckReceiver || opcode == Opcodes.IterOp ||
                 opcode is Opcodes.HasOrdinaryIn or Opcodes.AddOrdinaryPlus or Opcodes.DynBinary or Opcodes.DynUnary;
             ValidateOperands(function, opcode, code, ip, branches);
             if (opcode is Opcodes.Call or Opcodes.NewObject)
@@ -463,6 +463,15 @@ public static partial class BytecodeVerifier
         return false;
     }
 
+    // v23 (RT-52): any IterOp instruction (lazy for...of). Width-identical, no extra section.
+    internal static bool HasIterExtension(BytecodeModule module)
+    {
+        foreach (var function in module.Functions)
+            for (int at = 0; at < function.Instructions.Length; at += OpcodeFormats.InstructionSize(function.Instructions[at]))
+                if (function.Instructions[at] == Opcodes.IterOp) return true;
+        return false;
+    }
+
     // v21 (RT-55 stage 3b): any CheckReceiver instruction. Width-identical to InstanceOfClass, no extra section.
     internal static bool HasNullishReceiverExtension(BytecodeModule module)
     {
@@ -519,6 +528,9 @@ public static partial class BytecodeVerifier
 
         switch (opcode)
         {
+            case Opcodes.IterOp:
+                if (ReadInt32(code, offset) is < 0 or > 3) Fail(function, "invalid iteration operation");
+                break;
             case Opcodes.DynBinary:
                 if (code[offset] > (byte)DynBinaryKind.StepSub) Fail(function, $"invalid dynamic binary kind at {offset}");
                 break;

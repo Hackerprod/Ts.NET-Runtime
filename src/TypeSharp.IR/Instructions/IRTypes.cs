@@ -309,6 +309,12 @@ internal static class NullishReceiverIROpcodes
     internal const Opcode Check = (Opcode)((int)Opcode.CallTemplateMethod + 13);
 }
 
+// RT-52: lazy for...of step; Operand0 = 0 open, 1 step, 2 value, 3 close.
+internal static class IterIROpcodes
+{
+    internal const Opcode Op = (Opcode)((int)Opcode.CallTemplateMethod + 14);
+}
+
 internal readonly record struct ClassBaseIR(string Name, string Base);
 
 internal readonly record struct TaggedMemberIR(string Key, FunctionIR Function, bool Getter);
@@ -354,6 +360,7 @@ public sealed class Instruction
         if (Opcode == DeclaredClassIROpcodes.New) return $"NewDeclaredClass row={Operand0} args={Operand1}";
         if (Opcode == DeclaredClassIROpcodes.Test) return $"InstanceOfDeclaredClass row={Operand0}";
         if (Opcode == NullishReceiverIROpcodes.Check) return $"CheckReceiver '{OperandObject}'";
+        if (Opcode == IterIROpcodes.Op) return $"IterOp {Operand0}";
         if (Opcode == ClassLineageIROpcodes.Test) return $"InstanceOfClass '{OperandObject}'";
         if (Opcode == TaggedIROpcodes.InvokeTypedDotTag) return $"InvokeTypedDotTag args={Operand0}";
         if (IsOrdinaryIn) return "HasOrdinaryIn";

@@ -409,6 +409,8 @@ public sealed class TsGeneratorValue : TsValue
     public CallFrame? Frame { get; }
     public bool Done { get; set; }
     public bool Running { get; set; }
+    // RT-52: value produced by the last successful IterOp step.
+    internal TsValue LastValue { get; set; } = TsValue.Void;
 
     public TsGeneratorValue(BytecodeModule module, CallFrame frame)
     {

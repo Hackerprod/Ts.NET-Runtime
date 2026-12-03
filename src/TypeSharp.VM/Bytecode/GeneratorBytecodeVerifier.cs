@@ -285,7 +285,7 @@ public static partial class BytecodeVerifier
             Opcodes.ConvF64F32 or Opcodes.ConvF64I32 or Opcodes.ConvF64U64 or Opcodes.ConvI32F32 or
             Opcodes.ConvI32F64 or Opcodes.ConvI32I64 or Opcodes.ConvI32U64 or Opcodes.ConvI64I32 or
             Opcodes.ConvI64U64 or Opcodes.ConvU64F64 or Opcodes.ConvU64I32 or Opcodes.ConvU64I64 or
-            Opcodes.DeleteField or Opcodes.DeleteOwnField or Opcodes.EnumerateKeys or Opcodes.HasFieldLiteral or Opcodes.IterableValues or
+            Opcodes.DeleteField or Opcodes.DeleteOwnField or Opcodes.EnumerateKeys or Opcodes.HasFieldLiteral or Opcodes.IterableValues or Opcodes.IterOp or
             Opcodes.LoadField or Opcodes.CheckTemplateReceiver or Opcodes.NegDecimal or Opcodes.NegF32 or Opcodes.NegF64 or
             Opcodes.NegI32 or Opcodes.NegI64 or Opcodes.DynUnary or Opcodes.NewGenerator or Opcodes.NotBool or
             Opcodes.NotI32 or Opcodes.NotI64 or Opcodes.NotU64 or Opcodes.TypeOf => (1, 0),

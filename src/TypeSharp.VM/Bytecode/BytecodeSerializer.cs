@@ -27,6 +27,7 @@ public static class BytecodeSerializer
     private const int ClassLineageVersion = 20;
     private const int NullishReceiverVersion = 21;
     private const int TdzVersion = 22;
+    private const int IterVersion = 23;
     // Largest v8-length plus v9-slot tables, including bounded UTF-8 bytes.
     private const int MaxUint8ProofFrame = 96_000_000;
     private const int MaxCollectionLength = 1_000_000;
@@ -48,6 +49,8 @@ public static class BytecodeSerializer
         bool taggedReference = BytecodeVerifier.HasTaggedReferenceExtension(module);
         // Width-identical instructions only; this envelope adds no section.
         // Outermost envelope (v22, RT-58): a Tdz:: Call operand (width-identical, no section). Older readers refuse it by version.
+        // Outermost envelope (v23, RT-52): an IterOp instruction (lazy for...of), width-identical, no section.
+        if (BytecodeVerifier.HasIterExtension(module)) writer.Write(IterVersion);
         if (BytecodeVerifier.HasTdzExtension(module)) writer.Write(TdzVersion);
         // Next envelope (v21): CheckReceiver instructions, width-identical to InstanceOfClass, no section.
         if (BytecodeVerifier.HasNullishReceiverExtension(module)) writer.Write(NullishReceiverVersion);
@@ -145,6 +148,8 @@ public static class BytecodeSerializer
         if (reader.ReadUInt32() != Magic)
             throw new BytecodeVerificationException("Invalid bytecode magic");
         int version = reader.ReadInt32();
+        bool iter = version == IterVersion;
+        if (iter) version = reader.ReadInt32();
         bool tdz = version == TdzVersion;
         if (tdz) version = reader.ReadInt32();
         bool nullishReceiver = version == NullishReceiverVersion;
@@ -202,6 +207,8 @@ public static class BytecodeSerializer
         if (declaredClasses) module.SetDeclaredClasses(ReadDeclaredClasses(reader));
         if (classLineage) module.ClassLineage = ReadClassLineage(reader);
         BytecodeVerifier.Verify(module);
+        if (iter != BytecodeVerifier.HasIterExtension(module))
+            throw new BytecodeVerificationException("Iteration instructions require bytecode version 23");
         if (tdz != BytecodeVerifier.HasTdzExtension(module))
             throw new BytecodeVerificationException("Tdz instructions require bytecode version 22");
         if (nullishReceiver != BytecodeVerifier.HasNullishReceiverExtension(module))

@@ -193,6 +193,7 @@ public static class Opcodes
     internal const byte DynUnary               = 0xDC;
     internal const byte InstanceOfClass        = 0xDD;
     internal const byte CheckReceiver          = 0xDE;
+    internal const byte IterOp                 = 0xDF;
 
     public const byte Branch                   = 0x70;
     public const byte BranchTrue               = 0x71;
@@ -451,6 +452,7 @@ public static class OpcodeFormats
         Reg(Opcodes.NewDeclaredClass, OperandKind.Int32x2);
         Reg(Opcodes.InstanceOfDeclaredClass, OperandKind.Int32);
         Reg(Opcodes.InstanceOfClass, OperandKind.Int32); // string index of the class link name
+        Reg(Opcodes.IterOp, OperandKind.Int32);          // RT-52: lazy for...of (0 open, 1 step, 2 value, 3 close)
         Reg(Opcodes.CheckReceiver, OperandKind.Int32);   // string index of the member name (RT-55 stage 3b message)
         Reg(0xAD);                       // ARRAY_APPEND
         Reg(0xAE);                       // ARRAY_APPEND_SPREAD

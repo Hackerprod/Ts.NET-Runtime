@@ -2648,6 +2648,41 @@ public sealed partial class Interpreter
                     break;
                 }
 
+                case Opcodes.IterOp:
+                {
+                    // RT-52 lazy for...of: 0 open, 1 step, 2 value, 3 close.
+                    int iterOp = ReadInt32(bytecode, ref frame.InstructionPointer);
+                    var operand = frame.Pop();
+                    if (iterOp == 0)
+                    {
+                        frame.Push(operand is TsGeneratorValue ? operand : new TsGeneratorValue(MaterializeIterableValues(operand)));
+                        break;
+                    }
+                    if (operand is not TsGeneratorValue iterator)
+                        throw Builtins.ArrayScriptError("TypeError", "for...of iteration cursor expected");
+                    switch (iterOp)
+                    {
+                        case 1:
+                        {
+                            var step = ResumeGenerator(iterator, module, ctx, frame, GeneratorResume.Next, TsValue.Void) as TsObjectValue
+                                ?? throw Builtins.ArrayScriptError("TypeError", "Iterator result is not an object");
+                            bool more = step.Value.GetField("done") is not TsBoolValue { Value: true };
+                            if (more) iterator.LastValue = step.Value.GetField("value");
+                            frame.Push(new TsBoolValue(more));
+                            break;
+                        }
+                        case 2:
+                            frame.Push(iterator.LastValue);
+                            break;
+                        default:
+                            if (!iterator.Done && !iterator.Running)
+                                ResumeGenerator(iterator, module, ctx, frame, GeneratorResume.Return, TsValue.Void);
+                            frame.Push(TsValue.Void);
+                            break;
+                    }
+                    break;
+                }
+
                 case Opcodes.NewGenerator:
                 {
                     var source = frame.Pop();
