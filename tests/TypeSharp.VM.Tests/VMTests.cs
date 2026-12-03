@@ -4838,15 +4838,26 @@ public class InterpreterTests
     [Fact]
     public void JsonStringify_DeepNestingBeyondLimit_Throws()
     {
-        var error = Assert.Throws<InvalidOperationException>(() =>
+        var error = Assert.Throws<TypeSharp.VM.Memory.TypeSharpScriptException>(() =>
             Run("function main(): string { let x: any = 1; for (let i: int32 = 0; i < 1001; i++) { x = [x]; } return JSON.stringify(x); }"));
-        Assert.Equal("Maximum JSON serialization depth exceeded", error.Message);
+        Assert.Equal("RangeError", error.ScriptClassName);
+        Assert.Equal("Maximum JSON serialization depth exceeded", error.ScriptMessage);
     }
 
     [Fact]
     public void JsonStringify_DeepNestingAtLimit_Serializes()
     {
-        var result = Run("function main(): string { let x: any = 1; for (let i: int32 = 0; i < 1000; i++) { x = [x]; } return JSON.stringify(x); }");
+        // A 1000-level projection needs more stack than a Debug test thread has to spare; a short stack is a RangeError.
+        TsValue? result = null;
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try { result = Run("function main(): string { let x: any = 1; for (let i: int32 = 0; i < 1000; i++) { x = [x]; } return JSON.stringify(x); }"); }
+            catch (Exception ex) { failure = ex; }
+        }, 64 * 1024 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
         var json = Assert.IsType<TsStringValue>(result).Value;
         Assert.Equal(1000, json.Count(c => c == '['));
         Assert.EndsWith("1" + new string(']', 1000), json);

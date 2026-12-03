@@ -1,4 +1,5 @@
 using TypeSharp.Hosting;
+using TypeSharp.Interop.Marshalling;
 using TypeSharp.VM.Interpreter;
 using TypeSharp.VM.Memory;
 using Xunit;
@@ -123,4 +124,122 @@ public sealed class CallStackLimitTests
             "    else { s += deep(2); } }\n" +
             "  return (caught > 0 ? 'ok' : 'no') + ':' + deep(85); }",
             limits: l => { l.MaximumRecursionDepth = 90; l.MaximumInstructions = long.MaxValue; l.ExecutionTimeout = TimeSpan.FromMinutes(5); }));
+
+    // Runs `body` on a thread with the given stack size and rethrows what it threw.
+    private static void OnStack(int stackBytes, Action body)
+    {
+        Exception? error = null;
+        var thread = new Thread(() => { try { body(); } catch (Exception ex) { error = ex; } }, stackBytes);
+        thread.Start(); thread.Join();
+        if (error != null) throw new InvalidOperationException("run failed", error);
+    }
+
+    // --- sort comparator ---
+
+    [Fact]
+    public void ThrowingSortComparatorReachesTheScriptAsTheOriginalError() => Assert.Equal("Error|boom",
+        RunOnStack(OneMb, "export function run(): string { try { [3, 1, 2, 9, 4, 7].sort((a, b) => { throw new Error('boom'); }); return 'no'; } catch (e) { const er = e as Error; return er.name + '|' + er.message; } }"));
+
+    [Theory]
+    [InlineData(OneMb)]
+    [InlineData(SixteenMb)]
+    public void RecursionThroughASortComparatorIsARangeError(int stack) => Assert.Equal("RangeError",
+        RunOnStack(stack, "function g(n: number): number { [3, 1, 2].sort((x, y) => g(n + 1)); return 0; }\n" + CatchName));
+
+    [Fact]
+    public void SortKeepsWorkingAfterAComparatorThrew() => Assert.Equal("caught|1,2,3",
+        RunOnStack(OneMb, "export function run(): string { let r = 'none'; try { [2, 1, 3].sort((a, b) => { throw new Error('x'); }); } catch (e) { r = 'caught'; }\n" +
+            "  return r + '|' + [3, 1, 2].sort((a, b) => a - b).join(','); }"));
+
+    // --- JSON ---
+
+    [Theory]
+    [InlineData(OneMb, 1001)]
+    [InlineData(OneMb, 5000)]
+    [InlineData(SixteenMb, 1001)]
+    [InlineData(SixteenMb, 5000)]
+    public void JsonStringifyOfADeepStructureIsAlwaysACatchableRangeError(int stack, int depth) => Assert.Equal("RangeError|Maximum JSON serialization depth exceeded",
+        RunOnStack(stack, "export function run(): string { let a: any = []; for (let i = 0; i < " + depth + "; i++) { a = [a]; } try { return '' + JSON.stringify(a).length; } catch (e) { const er = e as Error; return er.name + '|' + er.message; } }"));
+
+    [Theory]
+    [InlineData(OneMb)]
+    [InlineData(SixteenMb)]
+    public void JsonStringifyOfADeepObjectChainIsACatchableRangeError(int stack) => Assert.Equal("RangeError",
+        RunOnStack(stack, "export function run(): string { let a: any = {}; for (let i = 0; i < 3000; i++) { a = { n: a }; } try { return '' + JSON.stringify(a).length; } catch (e) { return (e as Error).name; } }"));
+
+    [Fact]
+    public void JsonStringifyWorksAfterADepthFailure() => Assert.Equal("RangeError|{\"a\":[1]}",
+        RunOnStack(OneMb, "export function run(): string { let a: any = []; for (let i = 0; i < 5000; i++) { a = [a]; } let r = 'none'; try { JSON.stringify(a); } catch (e) { r = (e as Error).name; }\n" +
+            "  return r + '|' + JSON.stringify({ a: [1] }); }"));
+
+    [Theory]
+    [InlineData(OneMb)]
+    [InlineData(SixteenMb)]
+    public void JsonParseOfADeepDocumentIsACatchableRangeError(int stack) => Assert.Equal("RangeError|RangeError",
+        RunOnStack(stack, "export function run(): string { let a = '1'; for (let i = 0; i < 100; i++) { a = '[' + a + ']'; } let r1 = 'none'; try { JSON.parse(a); } catch (e) { r1 = (e as Error).name; }\n" +
+            "  let big = ''; for (let i = 0; i < 20000; i++) { big += '['; } let r2 = 'none'; try { JSON.parse(big); } catch (e) { r2 = (e as Error).name; } return r1 + '|' + r2; }"));
+
+    // --- Marshaller (host object graphs) ---
+
+    private sealed class Node { public Node? Next { get; set; } public int V { get; set; } }
+    private sealed class Cyclic { public Cyclic Self => this; }
+    private sealed class Pair { public Pair? A { get; set; } public Pair? B { get; set; } }
+
+    private static Node Chain(int length)
+    {
+        var head = new Node { V = 0 };
+        var tail = head;
+        for (int i = 1; i < length; i++) { tail.Next = new Node { V = i }; tail = tail.Next; }
+        return head;
+    }
+
+    private static string ErrorNameOf(Action marshal)
+    {
+        try { marshal(); return "none"; }
+        catch (TsThrownException thrown) { return ((TsObjectValue)thrown.Value).Value.GetField("name")!.ToString()!; }
+    }
+
+    [Theory]
+    [InlineData(OneMb)]
+    [InlineData(SixteenMb)]
+    public void MarshallingACyclicHostObjectIsARangeError(int stack) => OnStack(stack, () =>
+    {
+        Assert.Equal("RangeError", ErrorNameOf(() => Marshaller.FromManaged(new Cyclic())));
+        var pair = new Pair(); pair.A = pair; pair.B = pair;
+        Assert.Equal("RangeError", ErrorNameOf(() => Marshaller.FromManaged(pair)));
+        var viaDictionary = new Dictionary<string, object?>(); viaDictionary["me"] = viaDictionary;
+        Assert.Equal("RangeError", ErrorNameOf(() => Marshaller.FromManaged(viaDictionary, MarshalOptions.DictionariesAsObjects)));
+    });
+
+    [Theory]
+    [InlineData(OneMb)]
+    [InlineData(SixteenMb)]
+    public void MarshallingAVeryDeepHostChainIsARangeError(int stack) => OnStack(stack, () =>
+        Assert.Equal("RangeError", ErrorNameOf(() => Marshaller.FromManaged(Chain(100_000)))));
+
+    [Fact]
+    public void MarshallingAnOrdinaryHostGraphStillWorks() => OnStack(OneMb, () =>
+    {
+        var shared = new Node { V = 7 };
+        var diamond = new Pair { A = new Pair(), B = new Pair() };
+        Assert.IsType<TsObjectValue>(Marshaller.FromManaged(Chain(100)));
+        Assert.IsType<TsObjectValue>(Marshaller.FromManaged(diamond));
+        Assert.IsType<TsObjectValue>(Marshaller.FromManaged(new { shared, again = shared }));
+    });
+
+    [Fact]
+    public async Task AHostFunctionReturningACyclicGraphGivesTheScriptARangeError()
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt76-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "app.ts"),
+                "export function run(): string { try { cyc(); return 'no'; } catch (e) { return (e as Error).name; } }");
+            var builder = new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName);
+            builder.RegisterHostFunction("h", "cyc", _ => Marshaller.FromManaged(new Cyclic()));
+            await using var runtime = await builder.BuildAsync();
+            Assert.Equal("RangeError", await runtime.InvokeAsync<string>("app", "run"));
+        }
+        finally { dir.Delete(true); }
+    }
 }

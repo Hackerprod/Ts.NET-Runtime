@@ -17,11 +17,27 @@ public sealed class MarshalOptions
 
 public static class Marshaller
 {
+    // Containers (host objects and dictionaries) nest at most this deep; a deeper or cyclic host graph is a RangeError.
+    private const int MaxMarshalDepth = 128;
+
     public static TsValue FromManaged(object? value) => FromManaged(value, MarshalOptions.Default);
 
-    public static TsValue FromManaged(object? value, MarshalOptions options) => FromManaged(value, options, 0);
+    public static TsValue FromManaged(object? value, MarshalOptions options) => FromManaged(value, options, 0, null);
 
-    private static TsValue FromManaged(object? value, MarshalOptions options, int depth)
+    // Registers `container` as an ancestor of everything marshalled below it. Throws a RangeError for a cycle, for
+    // nesting beyond MaxMarshalDepth and when the real remaining stack is short; never overflows the host stack.
+    private static void EnterContainer(object container, int depth, ref List<object>? path)
+    {
+        if (depth >= MaxMarshalDepth || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw TypeSharp.VM.Interpreter.Builtins.ScriptRangeError("Maximum call stack size exceeded");
+        path ??= new List<object>();
+        foreach (var ancestor in path)
+            if (ReferenceEquals(ancestor, container))
+                throw TypeSharp.VM.Interpreter.Builtins.ScriptRangeError("Converting circular host object graph");
+        path.Add(container);
+    }
+
+    private static TsValue FromManaged(object? value, MarshalOptions options, int depth, List<object>? path)
     {
         if (value == null) return TsValue.Null;
 
@@ -53,9 +69,9 @@ public static class Marshaller
             DateTime dt => TsValue.FromString(dt.ToString("O")),
             DateTimeOffset dto => TsValue.FromString(dto.ToString("O")),
             byte[] bytes => FromByteArray(bytes),
-            _ => options.HostDictionariesAsObjects && TryWrapDictionary(value, options, depth, out var dictionary)
+            _ => options.HostDictionariesAsObjects && TryWrapDictionary(value, options, depth, path, out var dictionary)
                 ? dictionary
-                : WrapAsObject(value, options, depth),
+                : WrapAsObject(value, options, depth, path),
         };
     }
 
@@ -95,14 +111,14 @@ public static class Marshaller
             return TsValue.Void;
 
         var result = taskType.GetProperty("Result")?.GetValue(task);
-        return FromManaged(result, options);
+        return FromManaged(result, options, 0, null);
     }
 
     private const int MaxDictionaryDepth = 64;
 
     // Entries of a string-keyed host dictionary as a plain script object, in the dictionary's own enumeration
     // order. Entries with a null key or a runtime-private key are dropped; null values stay `null`.
-    private static bool TryWrapDictionary(object value, MarshalOptions options, int depth, out TsValue wrapped)
+    private static bool TryWrapDictionary(object value, MarshalOptions options, int depth, List<object>? path, out TsValue wrapped)
     {
         wrapped = TsValue.Null;
         var type = value.GetType();
@@ -130,22 +146,34 @@ public static class Marshaller
             wrapped = TsValue.FromString(value.ToString() ?? "");
             return true;
         }
-        System.Reflection.PropertyInfo? keyProperty = null, valueProperty = null;
-        foreach (var entry in entries)
+        EnterContainer(value, depth, ref path);
+        try
         {
-            if (entry == null) continue;
-            var entryType = entry.GetType();
-            keyProperty ??= entryType.GetProperty("Key");
-            valueProperty ??= entryType.GetProperty("Value");
-            if (keyProperty?.GetValue(entry) is not string key || key.StartsWith("\uE000private:", StringComparison.Ordinal))
-                continue;
-            obj.SetField(key, FromManaged(valueProperty?.GetValue(entry), options, depth + 1));
+            System.Reflection.PropertyInfo? keyProperty = null, valueProperty = null;
+            foreach (var entry in entries)
+            {
+                if (entry == null) continue;
+                var entryType = entry.GetType();
+                keyProperty ??= entryType.GetProperty("Key");
+                valueProperty ??= entryType.GetProperty("Value");
+                if (keyProperty?.GetValue(entry) is not string key || key.StartsWith("\uE000private:", StringComparison.Ordinal))
+                    continue;
+                obj.SetField(key, FromManaged(valueProperty?.GetValue(entry), options, depth + 1, path));
+            }
         }
+        finally { path!.RemoveAt(path.Count - 1); }
         wrapped = new TsObjectValue(obj);
         return true;
     }
 
-    private static TsValue WrapAsObject(object value, MarshalOptions options, int depth)
+    private static TsValue WrapAsObject(object value, MarshalOptions options, int depth, List<object>? path)
+    {
+        EnterContainer(value, depth, ref path);
+        try { return WrapProperties(value, options, depth, path!); }
+        finally { path!.RemoveAt(path.Count - 1); }
+    }
+
+    private static TsValue WrapProperties(object value, MarshalOptions options, int depth, List<object> path)
     {
         var obj = new TsObject(value.GetType().Name);
         var type = value.GetType();
@@ -158,9 +186,10 @@ public static class Marshaller
                 try
                 {
                     var propValue = prop.GetValue(value);
-                    obj.SetField(prop.Name, FromManaged(propValue, options, depth + 1));
+                    obj.SetField(prop.Name, FromManaged(propValue, options, depth + 1, path));
                 }
-                catch
+                // A throwing property reads as null, but the depth/cycle RangeError of a deeper level must surface.
+                catch (Exception ex) when (ex is not TsThrownException)
                 {
                     obj.SetField(prop.Name, TsValue.Null);
                 }

@@ -27,6 +27,7 @@ public static class Builtins
     private static readonly Dictionary<string, (int Consumes, Func<TsValue[], TsValue> Kernel)> MathTable = BuildMath();
     private static readonly Dictionary<string, Func<TsValue[], TsValue>> Table = Build();
     private const int JsonCompositeDepthLimit = 1000;
+    internal const string JsonDepthExceededMessage = "Maximum JSON serialization depth exceeded";
     private static readonly JsonSerializerOptions LegacyJsonDepthOptions = new()
     {
         MaxDepth = JsonCompositeDepthLimit + 1,
@@ -1361,7 +1362,10 @@ public static class Builtins
         bool needsLegacyDepthGuard = false;
         WriteJsonValue(output, projected, 0, ref needsLegacyDepthGuard);
         if (needsLegacyDepthGuard)
-            _ = JsonSerializer.Serialize(projected, LegacyJsonDepthOptions);
+        {
+            try { _ = JsonSerializer.Serialize(projected, LegacyJsonDepthOptions); }
+            catch (JsonException) { throw ScriptRangeError(JsonDepthExceededMessage); }
+        }
         return output.ToString();
     }
 
@@ -1562,8 +1566,10 @@ public static class Builtins
     {
         if (ancestors.Contains(container))
             throw new InvalidOperationException("Converting circular structure to JSON");
-        if (depth >= JsonCompositeDepthLimit)
-            throw new InvalidOperationException("Maximum JSON serialization depth exceeded");
+        // A RangeError whether the cap or the real remaining stack is reached first, so the outcome never depends
+        // on the size of the host thread.
+        if (depth >= JsonCompositeDepthLimit || !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw ScriptRangeError(JsonDepthExceededMessage);
         ancestors.Add(container);
         try
         {

@@ -3688,12 +3688,22 @@ public sealed partial class Interpreter
                                 defined.Add((value, j));
                         }
 
+                        // A comparator that throws must not unwind through the BCL sort (it wraps and rethrows at
+                        // every nesting level, which costs C# stack): record it, finish the sort, rethrow after.
+                        TsThrownException? comparatorThrew = null;
                         defined.Sort((a, b) =>
                         {
-                            var result = AsFloat64(Invoke(comparator, a.Value, b.Value));
-                            var order = double.IsNaN(result) ? 0 : Math.Sign(result);
-                            return order != 0 ? order : a.Index.CompareTo(b.Index);
+                            if (comparatorThrew != null) return 0;
+                            try
+                            {
+                                var result = AsFloat64(Invoke(comparator, a.Value, b.Value));
+                                var order = double.IsNaN(result) ? 0 : Math.Sign(result);
+                                return order != 0 ? order : a.Index.CompareTo(b.Index);
+                            }
+                            catch (TsThrownException thrown) { comparatorThrew = thrown; return 0; }
                         });
+                        if (comparatorThrew != null)
+                            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(comparatorThrew).Throw();
 
                         var target = 0;
                         foreach (var item in defined) arr.Set(target++, item.Value);
@@ -3716,16 +3726,24 @@ public sealed partial class Interpreter
                 {
                     try
                     {
+                        TsThrownException? comparatorThrew = null;
                         Array.Sort(items, (a, b) =>
                         {
+                            if (comparatorThrew != null) return 0;
                             if (skipUndefinedComparison)
                             {
                                 if (a is TsVoid) return b is TsVoid ? 0 : 1;
                                 if (b is TsVoid) return -1;
                             }
-                            var result = AsFloat64(Invoke(callback, a, b));
-                            return double.IsNaN(result) ? 0 : Math.Sign(result);
+                            try
+                            {
+                                var result = AsFloat64(Invoke(callback, a, b));
+                                return double.IsNaN(result) ? 0 : Math.Sign(result);
+                            }
+                            catch (TsThrownException thrown) { comparatorThrew = thrown; return 0; }
                         });
+                        if (comparatorThrew != null)
+                            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(comparatorThrew).Throw();
                     }
                     catch (InvalidOperationException ex) when (arr.IsTemplateFrozen && ex.InnerException is TsThrownException thrown)
                     {
