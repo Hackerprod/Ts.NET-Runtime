@@ -80,6 +80,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 72 | RT-75 | **Abierto:** `for (const v of a)` con `a: any[]`, una cadena literal o una tupla es un error de compilación; `Float32Array` y `Float64Array` no son iterables | Ver [`lazy-for-of.md`](docs/lazy-for-of.md). |
 | 73 | RT-76 | **Cerrado en este alcance:** la recursión que supera el límite lanza un `RangeError: Maximum call stack size exceeded` capturable. Opciones: `TypeSharpRuntimeBuilder.MaximumCallStackDepth(int)` / `MaximumRecursionDepth` (por defecto 10 000 marcos) y `MaximumNativeReentryDepth` (por defecto 1024; `HostStackSafetyFrameLimit` es un alias obsoleto) | Sin cambio de bytecode ni de imagen. Ver [`call-depth.md`](docs/call-depth.md). |
 | 74 | RT-77 | **Abierto:** `str + any + str + any(undefined)` devuelve `0` y `30 + undefined` devuelve `30` | Ver [`lazy-for-of.md`](docs/lazy-for-of.md). |
+| 75 | RT-63 | **Cerrado en este alcance:** `[T]` es una tupla de un elemento, no `T[]`; `[number, string] \| [number]` rechaza `f([1, 2])` y `f([])` | Solo compilación. Un literal de otra longitud sugiere `T[]` en el error. Ver [`union-expected-types.md`](docs/union-expected-types.md). |
 
 ## Integración y estado comprobado
 

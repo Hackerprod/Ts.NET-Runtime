@@ -25,6 +25,7 @@ Un literal fresco (arreglo, objeto o tupla) toma su tipo esperado del tipo decla
 
 - Literales incorrectos: `f(["a"])` con `number[] | null`, `f([1])` con `string[] | null`, `[1, "a"]` con `number[] | string[]`, `f({ a: ["x"] })` con `{ a: number[] } | null`, `{ k: "a", v: ["x"] }`, `{ k: "b", v: [1] }`, discriminante desconocido, propiedad sobrante, aridad o posición incorrecta de una tupla, `new K(["a"])`, `new K()`, `null` a `number[]`.
 - Las variables son invariantes: `const s: int32[] = [1, 2]; f(s)` con `number[] | null` falla. Solo los literales frescos reciben tipo esperado.
+- `[T]` es una tupla de un elemento, no `T[]`: con `[number, string] | [number]`, `f([1])` y `f([1, "a"])` compilan y `f([1, 2])`, `f([])` y `new K([1, 2])` son error, como en tsc; para una lista se escribe `T[]` (el error de aridad lo sugiere). Con uniones de tuplas, un literal que no encaja en ningún miembro es error, también como argumento de llamada o de `new`.
 
 ## Constructores
 
@@ -38,5 +39,6 @@ Como los argumentos de `new` se comprueban contra los tipos de parámetro, son e
 - Arreglos de miembros de enum: `const a: E[] = [E.A]` falla (`Array element 1 has type 'number', expected 'E'`), también en una declaración simple.
 - `new A<T>([1, 2])` con `constructor(x: T[])` no infiere `T` desde el literal.
 - Dispersión (`new K(1, ...xs)`) hacia un parámetro rest: sin tipo esperado.
-- Tuplas de un elemento: el parser lee `[T]` como `T[]`, así que `[number, string] | [number]` es en realidad `[number, string] | number[]`: `f([1, 2])`, `f([])` y `new K([1, 2])` se aceptan por el miembro arreglo (tsc los rechaza). Con uniones de tuplas de dos o más elementos, un literal que no encaja en ningún miembro es error, también como argumento de llamada o de `new`.
+- Un literal pasado a un parámetro genérico de tupla (`g<T>(x: [T])`, `g([1])`) no infiere `T`: se pasa una variable tipada o `g<number>([1])`.
+- Una variable de tipo arreglo se asigna a una tupla sin comprobar la longitud; solo los literales comprueban la aridad.
 - El discriminante se compara por valor textual: `1` y `"1"` se consideran iguales al elegir miembro. Solo se consideran miembros interfaz; las uniones de clases o `Record` no se tocan.
