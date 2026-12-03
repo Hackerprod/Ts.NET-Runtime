@@ -424,6 +424,9 @@ public sealed class FunctionIR
     // Contains an optional chain guard: the bytecode compiler checks its stack joins (ChainDepthVerifier).
     internal bool HasOptionalChain { get; set; }
     internal GeneratorBlockOwner? GeneratorOwner { get; set; }
+    // RT-73: try statements being generated (innermost last) and the try depth of each break/continue target.
+    internal List<TryExitContext> TryStack { get; } = new();
+    internal Dictionary<int, int> TargetTryDepth { get; } = new();
 
     // Names of variables captured from enclosing functions; their boxes are
     // installed by the VM after the declared parameters.

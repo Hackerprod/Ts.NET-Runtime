@@ -1481,11 +1481,11 @@ public sealed partial class IRGenerator
                 GenerateBinary(binary, preserveExplicitInt64Return: true);
             else
                 GenerateExpression(ret.Value);
-            EmitReturn();
+            EmitExit(ExitKind.Return, -1);
         }
         else
         {
-            EmitReturnVoid();
+            EmitExit(ExitKind.ReturnVoid, -1);
         }
     }
 
@@ -1745,6 +1745,7 @@ public sealed partial class IRGenerator
         {
             var after = _currentFunction!.CreateBlock();
             _labelTargets[labelled.Label] = (after.Id, null);
+            _currentFunction.TargetTryDepth[after.Id] = _currentFunction.TryStack.Count;
             try
             {
                 GenerateStatement(labelled.Statement);
@@ -1770,6 +1771,9 @@ public sealed partial class IRGenerator
 
     private void InstallPendingLabel(int breakTarget, int? continueTarget)
     {
+        var depth = _currentFunction!.TryStack.Count;
+        _currentFunction.TargetTryDepth[breakTarget] = depth;
+        if (continueTarget != null) _currentFunction.TargetTryDepth[continueTarget.Value] = depth;
         if (_pendingLabels.Count == 0)
             return;
 
@@ -1782,7 +1786,7 @@ public sealed partial class IRGenerator
     {
         if (label != null && _labelTargets.TryGetValue(label, out var labelledTarget))
         {
-            EmitBranch(labelledTarget.BreakTarget);
+            EmitExit(ExitKind.Break, labelledTarget.BreakTarget);
             return;
         }
         if (_breakTargets.Count == 0)
@@ -1790,7 +1794,7 @@ public sealed partial class IRGenerator
             throw new InvalidOperationException("'break' emitted outside a loop or switch");
         }
 
-        EmitBranch(_breakTargets.Peek());
+        EmitExit(ExitKind.Break, _breakTargets.Peek());
     }
 
     private void GenerateContinue(string? label)
@@ -1799,7 +1803,7 @@ public sealed partial class IRGenerator
         {
             if (labelledTarget.ContinueTarget == null)
                 throw new InvalidOperationException($"Label '{label}' does not name an iteration statement");
-            EmitBranch(labelledTarget.ContinueTarget.Value);
+            EmitExit(ExitKind.Continue, labelledTarget.ContinueTarget.Value);
             return;
         }
         if (_loopTargets.Count == 0)
@@ -1807,7 +1811,7 @@ public sealed partial class IRGenerator
             throw new InvalidOperationException("'continue' emitted outside a loop");
         }
 
-        EmitBranch(_loopTargets.Peek().ContinueBlockId);
+        EmitExit(ExitKind.Continue, _loopTargets.Peek().ContinueBlockId);
     }
 
     private void GenerateThrow(BoundThrowStatement throwStmt)
@@ -1829,6 +1833,10 @@ public sealed partial class IRGenerator
         var afterBlock = func.CreateBlock();
         var exitBlock = finallyBlock ?? afterBlock;
 
+        // RT-73: break/continue leaving this statement pop the handlers still installed.
+        var ctx = new TryExitContext { HasCatch = tryStmt.CatchBlock != null, HasFinally = finallyBlock != null };
+        func.TryStack.Add(ctx);
+
         // Protected region: the VM dispatches thrown values to handlerBlock
         // with the exception value pushed on a stack reset to EnterTry depth.
         _currentBlock!.Instructions.Add(new Instruction(Opcode.EnterTry, handlerBlock.Id));
@@ -1839,6 +1847,8 @@ public sealed partial class IRGenerator
             EmitBranch(exitBlock.Id);
         }
 
+        // The handler is popped by the dispatch: from here on this statement installs none.
+        ctx.Phase = TryPhase.Catch;
         _currentBlock = handlerBlock;
         if (tryStmt.CatchBlock != null)
         {
@@ -1886,6 +1896,7 @@ public sealed partial class IRGenerator
                 EmitThrow();
             }
         }
+        func.TryStack.RemoveAt(func.TryStack.Count - 1);
 
         if (finallyBlock != null)
         {
@@ -1896,6 +1907,30 @@ public sealed partial class IRGenerator
         }
 
         _currentBlock = afterBlock;
+    }
+
+    /// <summary>
+    /// RT-73: leave the enclosing statements up to the target of a return/break/continue. A break or continue
+    /// that crosses try bodies pops their handlers (LeaveTry) so none stays installed on the frame.
+    /// </summary>
+    private void EmitExit(ExitKind kind, int target)
+    {
+        if (kind is ExitKind.Return)
+        {
+            EmitReturn();
+            return;
+        }
+        if (kind is ExitKind.ReturnVoid)
+        {
+            EmitReturnVoid();
+            return;
+        }
+        var func = _currentFunction!;
+        int floor = func.TargetTryDepth.GetValueOrDefault(target, 0);
+        for (int i = func.TryStack.Count - 1; i >= floor; i--)
+            for (int k = 0; k < func.TryStack[i].ActiveHandlers; k++)
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.LeaveTry));
+        EmitBranch(target);
     }
 
     private void GenerateExpression(BoundNode expr)
