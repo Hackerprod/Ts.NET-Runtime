@@ -518,6 +518,9 @@ public sealed partial class Binder
     private TsMethod? _builtinNumberParseFloat;
     private ClassSymbol? _builtinArrayNamespace;
     private ClassSymbol? _builtinUint8ArrayClass;
+    // `const` bindings whose initializer is the Uint8Array constructor or another member of this set. ClassValue
+    // is not enough: it follows the textual order of assignments to mutable locals.
+    private readonly HashSet<LocalSymbol> _uint8ConstructorAliases = new(ReferenceEqualityComparer.Instance);
     private FunctionSymbol? _builtinNumberConversion;
     private FunctionSymbol? _builtinBigInt;
     private FunctionSymbol? _builtinStringConversion;
@@ -1329,6 +1332,7 @@ public sealed partial class Binder
         _nativeEncoderLocals.Clear();
         _pendingLexicalTextEncoder = sourceFile.Members.Any(DeclaresTextEncoderValue);
         _objectNamespaceAliases.Clear();
+        _uint8ConstructorAliases.Clear();
         var namedValueExports = FindNamedValueExportNames(sourceFile);
         _objectAliasesWithNamedExports = FindNamedValueExportDeclarations(sourceFile, namedValueExports);
         _numericEnumMembers.Clear();
@@ -3775,6 +3779,8 @@ public sealed partial class Binder
         else if (initializer is BoundVariableExpression { Symbol: LocalSymbol { ClassValue: { } classValue } } &&
             !ReferenceEquals(classValue, _builtinObjectNamespace))
             symbol.ClassValue = classValue;
+        if (varDecl.IsConst && initializer != null && IsBuiltinUint8ArrayConstructor(initializer))
+            _uint8ConstructorAliases.Add(symbol);
         if (_functionDepth > 0 && !varDecl.IsExported && varDecl.TypeAnnotation == null &&
             varDecl.Initializer is NewExpressionSyntax && initializer is BoundNewExpression { IsNativeTextEncoder: true })
             _nativeEncoderLocals.Add(symbol);
@@ -6623,9 +6629,9 @@ public sealed partial class Binder
                     new TsFunctionType([], TsType.Number) { HasDynamicSignature = true }, member.Range) { IsReadonly = true })
                 { NativeDateStatic = selector };
         }
-        // `of` and `from` exist only on the builtin constructor (or a const alias of it): they are not members of
-        // the instance type, so instances and user subclasses keep their own member space. The runtime names are
-        // not spellable by a script, so a user class named Uint8Array keeps its own statics.
+        // `of` and `from` exist only on the builtin constructor (or a chain of const aliases of it): they are not
+        // members of the instance type, so instances and user subclasses keep their own member space. The runtime
+        // names are not spellable by a script, so a user class named Uint8Array keeps its own statics.
         if (member.MemberName is "of" or "from" && IsBuiltinUint8ArrayConstructor(obj))
         {
             var statics = BuiltinMethod(member.MemberName, _builtinUint8ArrayClass!.ClassType, "Uint8Array", member.Range);
@@ -8784,7 +8790,7 @@ public sealed partial class Binder
 
     private bool IsBuiltinUint8ArrayConstructor(BoundNode node) => node is BoundVariableExpression variable &&
         (ReferenceEquals(variable.Symbol, _builtinUint8ArrayClass) ||
-            variable.Symbol is LocalSymbol { ClassValue: { } alias } && ReferenceEquals(alias, _builtinUint8ArrayClass));
+            variable.Symbol is LocalSymbol local && _uint8ConstructorAliases.Contains(local));
 
     private static bool IsBuiltinStaticNamespace(string name) =>
         name is "Math" or "Number" or "console" or "Array" or "Date" or "Uint8Array" or "JSON";

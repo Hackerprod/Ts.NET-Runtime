@@ -119,9 +119,44 @@ public sealed class Uint8ArrayStaticsTests
     [InlineData("const f = Uint8Array.from; return J(f([1, 2]));", "1,2")]
     [InlineData("const g: any = Uint8Array.of; return J(g(3, 4));", "3,4")]
     [InlineData("const U = Uint8Array; return J(U.of(5)) + \";\" + J(U.from([6]));", "5;6")]
+    [InlineData("const U = Uint8Array; const V: any = U; const W = V; return J(W.of(7));", "7")]
     [InlineData("const u: Uint8Array = Uint8Array.from([1]); return J(u);", "1")]
     public async Task SpreadOptionalCallAndValueUseWork(string body, string expected) =>
         Assert.Equal(expected, await Main(body));
+
+    // A mutable binding that held, holds or may hold the constructor keeps ordinary member lookup.
+    [Theory]
+    [InlineData("let U: any = Uint8Array; const call = () => \"\" + U.of(1); U = { of: (x: number) => x + 7 }; return call();")]
+    [InlineData("let U: any = { of: (x: number) => x + 7 }; if (1 > 2) { U = Uint8Array; } return \"\" + U.of(1);")]
+    [InlineData("let U: any = { from: (x: number) => x + 7 }; const s = () => { U = Uint8Array; }; return \"\" + U.from(1);")]
+    [InlineData("let U: any = Uint8Array; function call(): string { return \"\" + U.from(1); } U = { from: (x: number) => x + 7 }; return call();")]
+    [InlineData("let U: any = { of: (x: number) => x + 7 }; if (1 > 2) { U = Uint8Array; } const n: number = U.of(1); return \"\" + n;")]
+    [InlineData("let U: any = Uint8Array; let r = \"\"; for (let i = 0; i < 2; i++) { if (i > 0) { r += \"\" + U.of(1); } U = { of: (x: number) => x + 7 }; } return r;")]
+    [InlineData("var U: any = { of: (x: number) => x + 7 }; if (1 > 2) { U = Uint8Array; } return \"\" + U.of(1);")]
+    [InlineData("let U: any = { of: (x: number) => x + 7 }; if (1 > 2) { U = Uint8Array; } const V = U; return \"\" + V.of(1);")]
+    public async Task MutableBindingsAreNotTreatedAsTheConstructor(string body) =>
+        Assert.Equal("8", await Main(body));
+
+    [Fact]
+    public async Task AModuleLevelMutableBindingIsNotTreatedAsTheConstructor() =>
+        Assert.Equal("8", await Rt08Harness.Run<string>("""
+            let U: any = Uint8Array;
+            function call(): string { return "" + U.of(1); }
+            export function main(): string { U = { of: (x: number) => x + 7 }; return call(); }
+            """));
+
+    [Theory]
+    [InlineData("J(Uint8Array.from(new URLSearchParams('a=1&b=2') as any))", "0,0")]
+    [InlineData("J(Uint8Array.from(new URLSearchParams('a=1&b=2') as any, (p: any, i: number) => Number(p[1]) * 10 + i))", "10,21")]
+    public async Task SearchParamsPairsAreTheElements(string expression, string expected) =>
+        Assert.Equal(expected, await Main($"return {expression};"));
+
+    [Fact]
+    public async Task SearchParamsAreCollectedBeforeMapping() =>
+        Assert.Equal("1,2", await Main("""
+            const q = new URLSearchParams("a=1&b=2");
+            return J(Uint8Array.from(q as any, (p: any) => { q.append("c", "9"); return Number(p[1]); }));
+            """));
 
     [Fact]
     public async Task TheStaticAsAnArrayCallbackThrowsACatchableTypeError() =>

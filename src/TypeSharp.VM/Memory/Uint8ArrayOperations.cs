@@ -293,6 +293,29 @@ internal static class Uint8ArrayOperations
                 break;
             }
 
+            case TsObjectValue { Value.NativeUrlSearchParams: { } search }:
+            {
+                // The pairs are snapshotted under the quota; each [name, value] array is built only for the mapper.
+                var pairs = new SourceBuffer<KeyValuePair<string, string>>(work, search.Pairs.Count, 2 * IntPtr.Size);
+                foreach (var entry in search.Pairs)
+                {
+                    work.Step();
+                    pairs.Add(entry);
+                }
+                bytes = work.Destination(pairs.Count);
+                for (int i = 0; i < bytes.Length; i++)
+                {
+                    work.Step();
+                    // Without a mapper a pair converts to NaN, so its byte stays zero.
+                    if (map == null) continue;
+                    var pair = ctx.Heap.AllocateArray(2);
+                    pair.Add(TsValue.FromString(pairs[i].Key));
+                    pair.Add(TsValue.FromString(pairs[i].Value));
+                    bytes[i] = Element(new TsArrayValue(pair), i);
+                }
+                break;
+            }
+
             case TsObjectValue:
             {
                 double length = ArrayLikeLength(source, invoke, read);

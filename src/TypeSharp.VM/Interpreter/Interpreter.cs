@@ -3439,8 +3439,6 @@ public sealed partial class Interpreter
         var source = args.Length > 0 ? args[0] : TsValue.Void;
         if (source is TsNull or TsVoid)
             throw Builtins.ArrayScriptError("TypeError", "Uint8Array.from source is null or undefined");
-        if (source is TsObjectValue { Value.NativeUrlSearchParams: { } search })
-            source = NativeUrlSearchParams.Entries(search);
 
         // Without a mapper these iterables convert exactly as the constructor converts them.
         if (mapper is TsVoid && (source is TsArrayValue or TsSetValue or TsMapValue or TsUint8ArrayValue
