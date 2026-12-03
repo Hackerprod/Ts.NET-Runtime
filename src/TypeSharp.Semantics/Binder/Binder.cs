@@ -6204,6 +6204,26 @@ public sealed partial class Binder
         };
     }
 
+    // RT-82: the untyped constructor bindings (`new Set<T>([..])`, `new Box<T>(..)` with explicit type arguments)
+    // give a fresh literal argument the element or parameter type with the type arguments applied.
+    private static Func<int, TsType?>? NewArgumentContext(TsType type)
+    {
+        if (type is TsSetType set)
+            return i => i == 0 && !ContainsEnumOrSizedNumeric(set.ElementType) ? new TsArrayType(set.ElementType) : null;
+        if (type is TsGenericType { Definition: TsClassType definition } generic &&
+            definition.TypeParameters.Count == generic.TypeArguments.Count &&
+            InheritedConstructor(definition) is { } constructor)
+        {
+            var map = TsType.CreateGenericMap(definition.TypeParameters, generic.TypeArguments);
+            return i => i < constructor.Parameters.Count && !constructor.Parameters[i].IsRest &&
+                        TsType.Substitute(constructor.Parameters[i].Type, map) is var parameterType &&
+                        !ContainsEnumOrSizedNumeric(parameterType)
+                ? parameterType
+                : null;
+        }
+        return null;
+    }
+
     private static TsType GetCallArgumentExpectedType(CallParameter parameter) =>
         parameter.IsRest && parameter.Type is TsArrayType arrayType
             ? arrayType.ElementType
@@ -7573,7 +7593,7 @@ public sealed partial class Binder
                 i == 0 && argument is ArrayLiteralExpressionSyntax outer
                     ? BindMapEntryLiteral(outer, (TsMapType)type)
                     : BindExpression(argument)).ToList()
-            : BindCallArguments(newExpr.Arguments, ctorParams);
+            : BindCallArguments(newExpr.Arguments, ctorParams, builtinContext: ctorParams == null ? NewArgumentContext(type) : null);
 
         // `new Array(n)` builds a real array value, not a class instance.
         if (type is TsArrayType arrayNew)
@@ -8320,10 +8340,20 @@ public sealed partial class Binder
         return new BoundCastExpression(operand, targetType) { TruncatesToInteger = floatingSource && intTarget };
     }
 
+    // RT-82: an array literal checked with `satisfies` against a tuple-shaped type (a tuple, or arrays of tuples) takes
+    // that type as its expected type, like a declaration. `as` keeps the untyped operand: it is a comparability check.
+    private BoundNode BindTupleShapedOperand(ExpressionSyntax operand, TsType targetType) =>
+        operand is ArrayLiteralExpressionSyntax && IsTupleShaped(GetContextualObjectLiteralType(targetType))
+            ? BindExpressionWithExpectedType(operand, targetType)
+            : BindExpression(operand);
+
+    private static bool IsTupleShaped(TsType type) =>
+        type is TsTupleType || type is TsArrayType array && IsTupleShaped(array.ElementType);
+
     private BoundNode BindSatisfiesExpression(SatisfiesExpressionSyntax satisfiesExpr)
     {
         var targetType = ResolveType(satisfiesExpr.TargetType);
-        var operand = BindExpression(satisfiesExpr.Expression);
+        var operand = BindTupleShapedOperand(satisfiesExpr.Expression, targetType);
         if (!TsType.IsCompatibleWith(operand.Type, targetType))
         {
             _diagnostics.Error(

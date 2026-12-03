@@ -194,6 +194,72 @@ public sealed class ExpectedTypeYieldAndBuiltinArgumentTests
             """));
     }
 
+    [Fact]
+    public void SatisfiesGivesTupleShapedTargetsToArrayLiterals()
+    {
+        Assert.Equal("a|b", Run("""
+            export function main(): string {
+                const t = ["a", 1] satisfies [string, number];
+                const r = [["b", 2]] satisfies [string, number][];
+                return t[0] + "|" + r[0][0];
+            }
+            """));
+        Assert.NotEmpty(Diagnostics("const t = [1, 2] satisfies [string, number];"));
+    }
+
+    [Fact]
+    public void AsKeepsTheUntypedOperandBecauseItIsAComparabilityCheck()
+    {
+        Assert.Empty(Diagnostics("const t = [1, 2] as number[]; const u = { a: 1 } as { a: number; b: string };"));
+        Assert.Empty(Diagnostics("const t = [\"a\"] as [string, number?];"));
+        Assert.Empty(Diagnostics("function f(x: string | number): void { const t = [x, 1] as [string, number]; }"));
+        Assert.Empty(Diagnostics("function f(n: number): void { const t = [n, n] as [int32, int32]; }"));
+    }
+
+    [Fact]
+    public void ConstructorsWithExplicitTypeArgumentsAndSetEntriesTakeTheElementType()
+    {
+        Assert.Equal("a|2", Run("""
+            class Box<T> { items: T[]; constructor(items: T[]) { this.items = items; } }
+            export function main(): string {
+                const b = new Box<[string, number]>([["a", 1]]);
+                const s = new Set<[string, number]>([["a", 1], ["b", 2]]);
+                return b.items[0][0] + "|" + s.size;
+            }
+            """));
+        Assert.Contains(Diagnostics("class Box<T> { constructor(public v: T) {} }\nconst b = new Box<[string, number]>([1, \"a\"]);"),
+            d => d.Message.StartsWith("Tuple position 1"));
+        Assert.NotEmpty(Diagnostics("const s = new Set<number[]>([[\"a\"]]);"));
+    }
+
+    [Fact]
+    public void ConstructorsWithoutAnOwnConstructorOrWithARestParameterKeepTheUntypedBinding()
+    {
+        Assert.NotEmpty(Diagnostics("""
+            class Base<T> { constructor(public v: T) {} }
+            class Der extends Base<[string, number]> {}
+            const d = new Der(["a", 1]);
+            """));
+        Assert.NotEmpty(Diagnostics("""
+            class Many<T> { constructor(...vs: T[]) {} }
+            const m = new Many<[string, number]>(["a", 1]);
+            """));
+    }
+
+    [Fact]
+    public void EnumsInASetOrConstructorContextKeepTheUntypedBinding()
+    {
+        Assert.Equal("1|1", Run("""
+            enum E { A, B }
+            class Box<T> { items: T[]; constructor(items: T[]) { this.items = items; } }
+            export function main(): string {
+                const s = new Set<E[]>([[E.A]]);
+                const b = new Box<E[]>([[E.B]]);
+                return s.size + "|" + b.items.length;
+            }
+            """));
+    }
+
     private static string Run(string source)
     {
         var parser = new Parser(new Lexer(source).Tokenize());
