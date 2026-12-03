@@ -1149,7 +1149,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 newModules[replacement.Name] = replacement;
                 var outdated = previous == null
                     ? new List<string>()
-                    : await RefreshClassLineageAsync(newModules, replacement.Name, rebuilt, genId, cancellationToken);
+                    : await RefreshClassTablesAsync(newModules, replacement.Name, rebuilt, genId, cancellationToken);
                 // The full recompile re-derived the dependency order; modules it did not
                 // cover keep their previous position after it.
                 var candidateOrder = compiledOrder
@@ -1184,8 +1184,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     replacement.Name, genId));
                 foreach (var name in outdated)
                     ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
-                        $"The reload of '{replacement.Name}' changes the class lineage of '{name}', whose source has " +
-                        "also changed; reload it too, until then its classes keep their previous lineage"));
+                        $"The reload of '{replacement.Name}' changes the class lineage or accessor marks of '{name}', whose " +
+                        "source has also changed; reload it too, until then its classes keep their previous ones"));
 
                 Debug.WriteLine($"[HotReload] Reloaded {Path.GetFileName(filePath)} (gen {genId})");
                 return true;
@@ -1247,10 +1247,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             compiled.Values.ToArray());
     }
 
-    // RT-87: a reload can give classes of other modules new lineage rows (their base gained an
-    // accessor). Such a module is replaced by its recompilation when its source is unchanged;
-    // otherwise it is left alone and its name returned.
-    private async Task<List<string>> RefreshClassLineageAsync(Dictionary<string, TsModule> modules, string reloaded,
+    // RT-87: a reload can change what other modules compile to for run-time class lookup: new lineage
+    // rows (their base gained an accessor) or other accessor marks (one of their class names became
+    // shared with another module, or unique again). Such a module is replaced by its recompilation
+    // when its source is unchanged; otherwise it is left alone and its name returned.
+    private async Task<List<string>> RefreshClassTablesAsync(Dictionary<string, TsModule> modules, string reloaded,
         IReadOnlyList<CompiledModule> rebuilt, int generationId, CancellationToken cancellationToken)
     {
         var outdated = new List<string>();
@@ -1261,10 +1262,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             var fullPath = Path.GetFullPath(module.FilePath);
             var recompiled = rebuilt.FirstOrDefault(candidate =>
                 string.Equals(Path.GetFullPath(candidate.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase));
-            if (recompiled?.Bytecode.ClassLineage is not { } lineage)
+            if (recompiled == null)
                 continue;
             var known = new HashSet<ClassBaseRow>(module.Bytecode.ClassLineage?.Rows ?? []);
-            if (lineage.Rows.All(known.Contains))
+            if ((recompiled.Bytecode.ClassLineage?.Rows ?? []).All(known.Contains) &&
+                ClassAccessors.Marks(module.Bytecode).SetEquals(ClassAccessors.Marks(recompiled.Bytecode)))
                 continue;
             var source = await ReadSourceSafelyAsync(module.FilePath, cancellationToken);
             if (_hotReloadManager!.HasChanges(module.FilePath, source))

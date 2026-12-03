@@ -94,6 +94,21 @@ internal sealed class ClassAccessors
         return target != ordinal;
     }
 
+    // The accessor marks of an image, one entry per marked function. A recompilation that changes
+    // them (a class name stops or starts being shared) changes what the table does with the image.
+    internal static HashSet<(string Function, string Mark)> Marks(BytecodeModule module)
+    {
+        var marks = new HashSet<(string, string)>();
+        foreach (var function in module.Functions)
+            if (function.Name.Contains("::get:", StringComparison.Ordinal) ||
+                function.Name.Contains("::set:", StringComparison.Ordinal))
+                foreach (var constant in function.StringConstants)
+                    if (constant == AccessorOperand.Dispatched ||
+                        constant.StartsWith(AccessorOperand.SharedPrefix, StringComparison.Ordinal))
+                        marks.Add((function.Name, constant));
+        return marks;
+    }
+
     internal bool Any => _own.Count != 0;
 
     // Null when neither the class nor an ancestor declares a dispatched accessor.

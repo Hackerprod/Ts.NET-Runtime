@@ -1,3 +1,4 @@
+using TypeSharp.Hosting;
 using Xunit;
 using static TypeSharp.Tests.ErrorTestSupport;
 
@@ -80,5 +81,103 @@ public sealed class ClassAccessorSharedNameTests
                         String(d.x) + "," + String(d.y) + "," + kindOf(new D());
                 }
                 """)));
+    }
+
+    private const string ReloadBase = "export class B { log: string = \"\"; get x(): number { return 100; } set x(v: number) { this.log = \"B\" + v; } }";
+
+    private const string ReloadA = """
+        import { B } from "./base";
+        export class C extends B { tag(s: TemplateStringsArray): string { return "a"; } get x(): number { return 10; } set x(v: number) { this.log = "Ca" + v; } }
+        export function fa(): string { const c = new C(); const e: any = c; const b: B = c; e.x = 5; const named = c.log; c.log = ""; b.x = 4; return c.tag`q` + named + "," + c.log; }
+        """;
+
+    private const string Alone = """
+        import { fa } from "./a";
+        export function run(): string { return fa(); }
+        """;
+
+    // `app` declares its own `C` without accessors: it writes and reads through `b: B` and by name.
+    private const string Twice = """
+        import { fa } from "./a";
+        import { B } from "./base";
+        class C extends B { tag(s: TemplateStringsArray): string { return "m"; } }
+        function fm(): string {
+            const c = new C(); const e: any = c; const b: B = c;
+            const read = String(e.x) + "/" + String(b.x);
+            e.x = 6; const named = c.log; c.log = ""; b.x = 7;
+            return c.tag`q` + read + "," + named + "," + c.log;
+        }
+        export function run(): string { return fa() + " " + fm(); }
+        """;
+
+    // As a fresh compilation of the same sources: by name `C` runs no accessor (the write creates an
+    // own field and `log` stays unset), typed accesses through `b: B` reach B.
+    private const string TwiceResult = "aundefined,B4 mundefined/100,undefined,B7";
+
+    [Fact]
+    public async Task ReloadThatSharesANameReplacesTheUnchangedModuleThatDeclaredItFirst()
+    {
+        await using var project = await Reloadable.StartAsync(("base", ReloadBase), ("a", ReloadA), ("app", Alone));
+        Assert.Equal("aCa5,Ca4", await project.RunAsync());
+
+        Assert.True(await project.ReloadAsync("app", Twice));
+        Assert.Empty(project.Errors);
+        Assert.Equal(TwiceResult, await project.RunAsync());
+        Assert.Equal(TwiceResult, await RunAsync(("base.ts", ReloadBase), ("a.ts", ReloadA), ("app.ts", Twice)));
+
+        // The name becomes unique again: the unchanged module gets its dispatch back.
+        Assert.True(await project.ReloadAsync("app", Alone));
+        Assert.Empty(project.Errors);
+        Assert.Equal("aCa5,Ca4", await project.RunAsync());
+    }
+
+    [Fact]
+    public async Task ReloadThatChangesMarksOfAModuleWithPendingChangesReportsIt()
+    {
+        await using var project = await Reloadable.StartAsync(("base", ReloadBase), ("a", ReloadA), ("app", Alone));
+        project.Write("a", ReloadA + "\nexport const pending: number = 1;");
+        Assert.True(await project.ReloadAsync("app", Twice));
+        Assert.Equal(new[] { "a" }, project.Errors);
+
+        project.Errors.Clear();
+        Assert.True(await project.ReloadAsync("a", ReloadA + "\nexport const pending: number = 2;"));
+        Assert.Empty(project.Errors);
+        Assert.Equal(TwiceResult, await project.RunAsync());
+    }
+
+    private sealed class Reloadable : IAsyncDisposable
+    {
+        private readonly DirectoryInfo _dir = Directory.CreateTempSubdirectory("ts-rt87-");
+        private TypeSharpRuntime _runtime = null!;
+        public List<string> Errors { get; } = new();
+
+        public static async Task<Reloadable> StartAsync(params (string Name, string Source)[] files)
+        {
+            var project = new Reloadable();
+            foreach (var (name, source) in files)
+                project.Write(name, source);
+            project._runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(project._dir.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            project._runtime.ReloadError += (_, e) => project.Errors.Add(e.ModuleName);
+            return project;
+        }
+
+        public void Write(string name, string source) => File.WriteAllText(PathOf(name), source);
+
+        public Task<bool> ReloadAsync(string name, string source)
+        {
+            Write(name, source);
+            return _runtime.ReloadAsync(PathOf(name));
+        }
+
+        public async Task<string> RunAsync() => await _runtime.InvokeAsync<string>("app", "run");
+
+        private string PathOf(string name) => Path.Combine(_dir.FullName, name + ".ts");
+
+        public async ValueTask DisposeAsync()
+        {
+            await _runtime.DisposeAsync();
+            _dir.Delete(recursive: true);
+        }
     }
 }
