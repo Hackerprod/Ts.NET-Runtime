@@ -4520,7 +4520,8 @@ public sealed partial class IRGenerator
                 return;
             }
 
-            if (memberAccess.Member is PropertySymbol prop && prop.HasSetter)
+            // RT-87: an abstract accessor has no function of its own; the store is resolved by name.
+            if (memberAccess.Member is PropertySymbol { HasSetter: true, IsAbstract: false } prop)
             {
                 // Ciclo 8: el Call al setter desapila receptor + valor y apila
                 // Void, así que un Dup pelado antes del Call dejaría [obj, Void].
@@ -4745,7 +4746,8 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (member.Member is PropertySymbol prop && prop.HasGetter)
+        // RT-87: an abstract accessor has no function of its own; the read falls through to LoadField.
+        if (member.Member is PropertySymbol { HasGetter: true, IsAbstract: false } prop)
         {
             // Ciclo 9 (V, opción (b), §2.2): el getter se genera con el
             // parámetro fantasma `this` en el slot 0; el receptor ficticio

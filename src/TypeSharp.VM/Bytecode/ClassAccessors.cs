@@ -6,6 +6,9 @@ namespace TypeSharp.VM.Bytecode;
 // Function ordinals of one instance accessor; -1 for the missing half.
 internal readonly record struct AccessorPair(int Getter, int Setter);
 
+// An accessor function some subclass redeclares: the declaring class, the key and which half.
+internal sealed record VirtualAccessor(string Owner, string Key, bool Getter);
+
 // RT-87: the instance accessors of the classes of one image, derived from the marked
 // "Class::get:name" / "Class::set:name" functions and the class lineage table.
 internal sealed class ClassAccessors
@@ -36,6 +39,51 @@ internal sealed class ClassAccessors
             var pair = map.GetValueOrDefault(key, new(-1, -1));
             map[key] = getter ? pair with { Getter = i } : pair with { Setter = i };
         }
+        Overridden = FindOverridden();
+    }
+
+    // Indexed by function ordinal, or null when no accessor of the image is redeclared below its
+    // class. A call that names such a function (a typed access) runs the receiver's pair instead.
+    internal VirtualAccessor?[]? Overridden { get; }
+
+    private VirtualAccessor?[]? FindOverridden()
+    {
+        if (_module.ClassLineage is not { } lineage)
+            return null;
+        VirtualAccessor?[]? table = null;
+        foreach (var (type, map) in _own)
+        {
+            var parent = lineage.BaseOf(type);
+            for (int steps = 0; parent.Length != 0 && steps <= lineage.Rows.Count; steps++, parent = lineage.BaseOf(parent))
+            {
+                if (!_own.TryGetValue(parent, out var inherited))
+                    continue;
+                foreach (var key in map.Keys)
+                {
+                    if (!inherited.TryGetValue(key, out var pair))
+                        continue;
+                    table ??= new VirtualAccessor?[_module.Functions.Length];
+                    if (pair.Getter >= 0)
+                        table[pair.Getter] = new(parent, key, true);
+                    if (pair.Setter >= 0)
+                        table[pair.Setter] = new(parent, key, false);
+                }
+            }
+        }
+        return table;
+    }
+
+    // True when `receiver` is an instance of a subclass that selects another function for the
+    // accessor; `target` is then that ordinal, or -1 when the subclass pair lacks this half.
+    internal bool TryOverride(VirtualAccessor accessor, int ordinal, Memory.TsValue receiver, out int target)
+    {
+        target = ordinal;
+        if (receiver is not Memory.TsObjectValue { Value: { HasClassAccessors: true } obj } || obj.TypeName == accessor.Owner ||
+            !_module.ClassLineage!.IsAssignable(obj.TypeName, accessor.Owner) ||
+            !TryFind(obj.TypeName, accessor.Key, out var pair))
+            return false;
+        target = accessor.Getter ? pair.Getter : pair.Setter;
+        return target != ordinal;
     }
 
     internal bool Any => _own.Count != 0;

@@ -6792,6 +6792,7 @@ public sealed partial class Binder
                     {
                         IsReadonly = prop.IsReadonly,
                         IsStatic = prop.IsStatic,
+                        IsAbstract = prop.IsAbstract,
                         IsPrivateName = prop.IsPrivateName,
                         HasGetter = prop.HasGetter,
                         HasSetter = prop.HasSetter,

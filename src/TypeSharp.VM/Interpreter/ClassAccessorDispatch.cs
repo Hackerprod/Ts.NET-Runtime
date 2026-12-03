@@ -39,6 +39,18 @@ public sealed partial class Interpreter
         return false;
     }
 
+    // A typed access calls the accessor of the static class; the receiver's class may redeclare it.
+    // The typed template tag lane holds the function itself instead of a call by name.
+    private static bool TryOverriddenBody(BytecodeFunction body, TsValue receiver, BytecodeModule module, out int target)
+    {
+        target = -1;
+        if (module.Accessors.Overridden is not { } overridden || receiver is not TsObjectValue { Value.HasClassAccessors: true })
+            return false;
+        int ordinal = Array.IndexOf(module.Functions, body);
+        return ordinal >= 0 && overridden[ordinal] is { } accessor &&
+            module.Accessors.TryOverride(accessor, ordinal, receiver, out target);
+    }
+
     private static Exception GetterOnlyError(TsValue receiver, string name) => Builtins.ArrayScriptError("TypeError",
         $"Cannot set property {name} of #<{((TsObjectValue)receiver).Value.TypeName}> which has only a getter");
 

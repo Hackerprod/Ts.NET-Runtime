@@ -1,3 +1,4 @@
+using TypeSharp.Hosting;
 using TypeSharp.Hosting.Compilation;
 using TypeSharp.Semantics.Symbols;
 using TypeSharp.VM.Bytecode;
@@ -135,6 +136,63 @@ public sealed class ClassAccessorDispatchTests
             class C extends B { get x(): number { return 6; } }
             export function run(): string { return "" + new C().read(); }
             """, "6" },
+        { "typed_override_read", """
+            class B { n: number = 1; get x(): string { return "B"; } set x(v: string) { this.n = 10; } get k(): number { return 1; } show(): string { return this.x + this.k; } write(): void { this.x = "w"; } }
+            class D extends B { get x(): string { return "D"; } set x(v: string) { this.n = 20; } get k(): number { return 2; } }
+            export function run(): string { const b: B = new D(); b.x = "q"; const n = b.n; b.write(); const { x } = b; return b.x + " " + b?.x + " " + x + " " + b.show() + " " + n + " " + b.n; }
+            """, "D D D D2 20 20" },
+        { "typed_override_grandchild", """
+            class B { n: number = 1; get x(): string { return "B"; } set x(v: string) { this.n = 10; } get k(): number { return 1; } show(): string { return this.x + this.k; } write(): void { this.x = "w"; } }
+            class M extends B {} class D extends M { get x(): string { return "D"; } set x(v: string) { this.n = 30; } } class E extends D {}
+            function f(m: M): string { m.x = "1"; return m.x + m.n; }
+            export function run(): string { return f(new M()) + " " + f(new D()) + " " + f(new E()) + " " + new E().show(); }
+            """, "B10 D30 D30 D1" },
+        { "typed_override_getter_only", """
+            class B { n: number = 1; get x(): string { return "B"; } set x(v: string) { this.n = 10; } get k(): number { return 1; } show(): string { return this.x + this.k; } write(): void { this.x = "w"; } }
+            class D extends B { get x(): string { return "D"; } }
+            export function run(): string { const b: B = new D(); let r = b.x; try { b.x = "q"; } catch (e: any) { r += " " + e.message; } return r + " " + b.n; }
+            """, "D Cannot set property x of #<D> which has only a getter 1" },
+        { "typed_override_setter_only", """
+            class B { n: number = 1; get x(): string { return "B"; } set x(v: string) { this.n = 10; } get k(): number { return 1; } show(): string { return this.x + this.k; } write(): void { this.x = "w"; } }
+            class D extends B { set x(v: string) { this.n = 40; } }
+            export function run(): string { const b: B = new D(); b.x = "q"; return String(b.x) + " " + b.n; }
+            """, "undefined 40" },
+        { "typed_override_generic", """
+            class B { n: number = 1; get x(): string { return "B"; } set x(v: string) { this.n = 10; } get k(): number { return 1; } show(): string { return this.x + this.k; } write(): void { this.x = "w"; } }
+            class D extends B { get x(): string { return "D"; } set x(v: string) { this.n = 50; } }
+            function f<T extends B>(t: T): string { t.x = "1"; return t.x + t.n; }
+            export function run(): string { return f(new B()) + " " + f(new D()); }
+            """, "B10 D50" },
+        { "typed_override_compound", """
+            class B { n: number = 1; get x(): number { return this.n; } set x(v: number) { this.n = v; } bump(): void { this.x += 1; } }
+            class D extends B { get x(): number { return this.n * 100; } set x(v: number) { this.n = v + 1; } }
+            export function run(): string { const b: B = new D(); b.x += 5; const first = b.n; b.bump(); return first + " " + b.n + " " + b.x; }
+            """, "106 10602 1060200" },
+        { "typed_override_this_element", """
+            class B { get x(): string { return "B"; } read(): string { return "" + this["x"] + String(this?.x); } }
+            class D extends B { get x(): string { return "D"; } }
+            export function run(): string { return new B().read() + new D().read(); }
+            """, "BBDD" },
+        { "abstract_typed", """
+            abstract class B { abstract get x(): number; abstract set x(v: number); twice(): number { this.x = this.x * 2; return this.x; } }
+            class C extends B { n: number = 3; get x(): number { return this.n; } set x(v: number) { this.n = v; } }
+            export function run(): string { const b: B = new C(); b.x = 4; const t = b.twice(); const { x } = b; return t + " " + b.x + " " + b?.x + " " + x; }
+            """, "8 8 8 8" },
+        { "typed_dot_override", """
+            class B { get tag(): any { return (s: any) => "B"; } }
+            class D extends B { get tag(): any { return (s: any) => "D"; } }
+            export function run(): string { const b: B = new D(); const o: B = new B(); return `${b.tag`q`} ${o.tag`q`}`; }
+            """, "D B" },
+        { "uint8_length_inner_override", """
+            class B { get size(): number { return 1; } get length(): number { return this.size; } }
+            class D extends B { get size(): number { return 3; } }
+            export function run(): string { const d = new D(); const u = new Uint8Array(d); return u.length + " " + d.length; }
+            """, "3 3" },
+        { "uint8_length_override", """
+            class B { get length(): number { return 1; } }
+            class D extends B { get length(): number { return 2; } }
+            export function run(): string { const d: B = new D(); const u = new Uint8Array(new D()); return u.length + " " + d.length; }
+            """, "2 2" },
     };
 
     [Theory, MemberData(nameof(Routes))]
@@ -218,6 +276,72 @@ public sealed class ClassAccessorDispatchTests
             ("base.ts", "export class B { n: number = 0; get x(): number { return 1; } set v(k: number) { this.n = k; } read(): number { const self: any = this; return self.x; } }"),
             ("child.ts", "import { B } from \"./base\"; export class C extends B { }"),
             ("app.ts", "import { C } from \"./child\"; class S extends C { read(): number { const self: any = this; return self.x; } } export function run(): string { " + body + " }")));
+    }
+
+    [Fact]
+    public void OverriddenRecursionThroughATypedAccessIsACatchableRangeError()
+    {
+        var image = Compile("""
+            class B { get x(): number { return 1; } }
+            class D extends B { get x(): number { const self: B = this; return self.x; } }
+            export function run(): string { const b: B = new D(); try { b.x; } catch (e: any) { return "" + (e instanceof RangeError); } return "no"; }
+            """);
+        Assert.Equal("true", Run(image));
+    }
+
+    [Fact]
+    public async Task OverridesAcrossModulesReachTypedAccessesOfTheBaseModule()
+    {
+        Assert.Equal("B/1 D/2 D D", await RunAsync(
+            ("base.ts", """
+                export class Base { get x(): string { return "B"; } get k(): number { return 1; } both(): string { return this.x + "/" + this.k; } }
+                export function read(b: Base): string { return b.x; }
+                """),
+            ("app.ts", """
+                import { Base, read } from "./base";
+                class Derived extends Base { get x(): string { return "D"; } get k(): number { return 2; } }
+                export function run(): string { const d = new Derived(); return new Base().both() + " " + d.both() + " " + read(d) + " " + d.x; }
+                """)));
+    }
+
+    [Fact]
+    public async Task ReloadingOnlyTheSubclassAddsItsOverrideToTypedAccesses()
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt87-");
+        try
+        {
+            void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
+            Write("base", "export class Base { get x(): number { return 1; } } export function read(b: Base): number { return b.x; }");
+            Write("child", "import { Base } from \"./base\"; export class Child extends Base { }");
+            Write("app", "import { read } from \"./base\"; import { Child } from \"./child\"; export function run(): string { const c: any = new Child(); return \"\" + read(new Child()) + c.x; }");
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            Assert.Equal("11", await runtime.InvokeAsync<string>("app", "run"));
+            Write("child", "import { Base } from \"./base\"; export class Child extends Base { get x(): number { return 2; } }");
+            Assert.True(await runtime.ReloadAsync(Path.Combine(dir.FullName, "child.ts")));
+            Assert.Equal("22", await runtime.InvokeAsync<string>("app", "run"));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task ReloadingABaseThatGainsAnAccessorReachesAnUnchangedSubclass()
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt87-");
+        try
+        {
+            void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
+            Write("base", "export class Base { }");
+            Write("child", "import { Base } from \"./base\"; export class Child extends Base { }");
+            Write("app", "import { Child } from \"./child\"; export function run(): string { const c: any = new Child(); return \"\" + c.x; }");
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            Assert.Equal("undefined", await runtime.InvokeAsync<string>("app", "run"));
+            Write("base", "export class Base { get x(): number { return 7; } }");
+            Assert.True(await runtime.ReloadAsync(Path.Combine(dir.FullName, "base.ts")));
+            Assert.Equal("7", await runtime.InvokeAsync<string>("app", "run"));
+        }
+        finally { dir.Delete(recursive: true); }
     }
 
     private static BytecodeModule Compile(string source)

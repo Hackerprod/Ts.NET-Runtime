@@ -619,7 +619,14 @@ public sealed partial class Interpreter
                     var site = dot.AtResolve(frame.Function, instructionOffset);
                     var plain = PlainTypedDotReceiver(receiver);
                     TsValue selected;
-                    if (site.Getter)
+                    if (site.Getter && TryOverriddenBody(site.Body, receiver, module, out int overrideGetter))
+                    {
+                        // RT-87: the receiver redeclares the getter. Its frame is not a proved one.
+                        selected = overrideGetter < 0
+                            ? TsValue.Void
+                            : InvokeResolvedTaggedMethod(module.Functions[overrideGetter], receiver, [], null, module, ctx, frame);
+                    }
+                    else if (site.Getter)
                     {
                         // The same exact declaration selected by the old direct Call.
                         // A nonplain receiver enters an unmarked frame and remains
@@ -2206,11 +2213,24 @@ public sealed partial class Interpreter
                     }
                     else if (TryResolveCachedCallee(frame.Function, instructionOffset, calleeName, module, out int calleeIdx))
                     {
-                        var calleeFunc = module.Functions[calleeIdx];
-                        _profile.RecordCall(module.Name, calleeFunc.Name);
                         var directArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             directArgs[i] = frame.Pop();
+                        // RT-87: a typed accessor call on an instance of a subclass that redeclares it.
+                        if (module.Accessors.Overridden is { } overridden && overridden[calleeIdx] is { } declared &&
+                            argCount > 0 && module.Accessors.TryOverride(declared, calleeIdx, directArgs[0], out int redirected))
+                        {
+                            if (redirected < 0)
+                            {
+                                if (!declared.Getter)
+                                    throw GetterOnlyError(directArgs[0], declared.Key);
+                                frame.Push(TsValue.Void);
+                                break;
+                            }
+                            calleeIdx = redirected;
+                        }
+                        var calleeFunc = module.Functions[calleeIdx];
+                        _profile.RecordCall(module.Name, calleeFunc.Name);
                         var newFrame = CreateCallFrame(calleeFunc, frame, directArgs, ctx);
 
                         if (calleeFunc.IsGenerator)
