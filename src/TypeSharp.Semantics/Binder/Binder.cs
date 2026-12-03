@@ -5775,7 +5775,8 @@ public sealed partial class Binder
 
         var genericArguments = new Dictionary<string, TsType>(StringComparer.Ordinal);
         ApplyExplicitGenericArguments(call, genericParameters, genericArguments);
-        var boundArgs = BindCallArguments(call.Arguments, expectedParams, genericArguments, genericParameters);
+        var boundArgs = BindCallArguments(call.Arguments, expectedParams, genericArguments, genericParameters,
+            expectedParams == null ? BuiltinArrayArgumentContext(callee) : null);
         ApplyInferredGenericConstraints(genericParameters, genericArguments, call.Range.Start);
         if (overloads.Count > 0 && !boundArgs.Any(arg => arg is BoundSpreadExpression))
         {
@@ -6128,7 +6129,8 @@ public sealed partial class Binder
         IReadOnlyList<ExpressionSyntax> arguments,
         IReadOnlyList<CallParameter>? expectedParams,
         Dictionary<string, TsType>? genericArguments = null,
-        IReadOnlyList<TsTypeParameter>? genericParameters = null)
+        IReadOnlyList<TsTypeParameter>? genericParameters = null,
+        Func<int, TsType?>? builtinContext = null)
     {
         var result = new List<BoundNode>(arguments.Count);
         int restIndex = expectedParams?.ToList().FindIndex(p => p.IsRest) ?? -1;
@@ -6168,6 +6170,10 @@ public sealed partial class Binder
                      !ContainsUnresolvedTypeParameter(expectedType) &&
                      IsFreshLiteralContext(arguments[i]))
                 result.Add(BindExpressionWithExpectedType(arguments[i], expectedType));
+            else if (expectedType == null && builtinContext?.Invoke(i) is { } contextual &&
+                     !ContainsUnresolvedTypeParameter(contextual) && !ContainsEnumOrSizedNumeric(contextual) &&
+                     IsUnspreadFreshLiteral(arguments[i]))
+                result.Add(BindExpressionWithExpectedType(arguments[i], contextual));
             else
                 result.Add(BindExpression(arguments[i]));
 
@@ -6176,6 +6182,26 @@ public sealed partial class Binder
         }
 
         return result;
+    }
+
+    // RT-82: the builtin Array members have no declared parameter list (variadic, unchecked). A fresh literal
+    // passed where the member takes an element of the receiver takes that element type as its expected type;
+    // nothing else about the call is checked or changed.
+    private static Func<int, TsType?>? BuiltinArrayArgumentContext(BoundNode callee)
+    {
+        if (callee is not BoundMemberAccessExpression
+            { Member: MethodSymbol { DeclaringClassName: "Array", HasDynamicSignature: true } method } access ||
+            EffectiveIndexReceiver(access.Object.Type, access.IsNullConditional) is not TsArrayType array)
+            return null;
+        var element = array.ElementType;
+        return method.Name switch
+        {
+            "push" or "unshift" => _ => element,
+            "includes" or "indexOf" or "lastIndexOf" or "fill" => i => i == 0 ? element : null,
+            "splice" or "toSpliced" => i => i >= 2 ? element : null,
+            "with" => i => i == 1 ? element : null,
+            _ => null
+        };
     }
 
     private static TsType GetCallArgumentExpectedType(CallParameter parameter) =>

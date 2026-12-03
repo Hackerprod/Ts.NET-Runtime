@@ -116,6 +116,84 @@ public sealed class ExpectedTypeYieldAndBuiltinArgumentTests
             """));
     }
 
+    [Fact]
+    public void ArrayMembersGiveTheirElementTypeToFreshLiterals()
+    {
+        Assert.Equal("zyaf4|-1|p", Run("""
+            export function main(): string {
+                const l: [string, number][] = [];
+                l.push(["a", 1], ["b", 2]);
+                l.unshift(["z", 0]);
+                l.splice(1, 0, ["y", 9]);
+                l.fill(["f", 5], 3, 4);
+                const objs: { k: string; v: [string, number] }[] = [];
+                objs.push({ k: "o", v: ["p", 1] });
+                return l[0][0] + l[1][0] + l[2][0] + l[3][0] + l.length + "|" + l.indexOf(["a", 1]) + "|" + objs[0].v[0];
+            }
+            """));
+    }
+
+    [Theory]
+    [InlineData("l.push([1, \"x\"]);", "Tuple position 1 has type '1', expected 'string'")]
+    [InlineData("l.push([\"a\"]);", "Tuple literal arity mismatch: expected 2, got 1")]
+    [InlineData("l.unshift([\"a\", 1, 3]);", "Tuple literal arity mismatch: expected 2, got 3")]
+    [InlineData("l.splice(0, 0, [\"a\", \"b\"]);", "Tuple position 2 has type ''b'', expected 'number'")]
+    [InlineData("l.fill([\"a\", \"b\"]);", "Tuple position 2 has type ''b'', expected 'number'")]
+    [InlineData("l.includes([\"a\", \"b\"]);", "Tuple position 2 has type ''b'', expected 'number'")]
+    public void WrongLiteralToAnArrayMemberIsRejected(string statement, string message)
+    {
+        Assert.Contains(Diagnostics($"function f(l: [string, number][]): void {{ {statement} }}"), d => d.Message == message);
+    }
+
+    [Fact]
+    public void ArrayMembersStillDoNotCheckNonLiteralArguments()
+    {
+        Assert.Empty(Diagnostics("function f(l: string[], x: any): void { l.push(x); l.push(1 as any); }"));
+        Assert.Empty(Diagnostics("function f(l: { a: number }[]): void { const o = { a: 1 }; l.push({ ...o }); }"));
+        Assert.Empty(Diagnostics("function f<T>(l: T[], x: T): void { l.push(x); }"));
+        Assert.Empty(Diagnostics("function f(l: any[]): void { l.push([1, \"a\"]); l.push({ a: 1 }); }"));
+    }
+
+    [Fact]
+    public void ConcatKeepsAcceptingAnElementOrAnArrayOfElements()
+    {
+        Assert.Empty(Diagnostics("function f(l: number[][], m: string[][]): void { l.concat([2]); m.concat([\"b\"]); l.concat([[2]]); }"));
+    }
+
+    [Fact]
+    public void EnumsAndSizedNumericsInAnArrayMemberContextKeepTheUntypedBinding()
+    {
+        Assert.Equal("1|1|1|2|2", Run("""
+            enum E { A, B }
+            export function main(): string {
+                const objs: { k: E }[] = [];
+                objs.push({ k: E.B });
+                const rows: E[][] = [];
+                rows.push([E.A]);
+                const pairs: [E, number][] = [];
+                pairs.push([E.A, 1]);
+                const f: float32[][] = [];
+                f.push([1, 2]);
+                const u: uint8[][] = [];
+                u.push([3, 4]);
+                return objs.length + "|" + rows.length + "|" + pairs.length + "|" + f[0].length + "|" + u[0].length;
+            }
+            """));
+    }
+
+    [Fact]
+    public void AnArrayMemberLiteralWithASpreadKeepsTheUntypedBinding()
+    {
+        Assert.Equal("3", Run("""
+            export function main(): string {
+                const l: [number, number, number][] = [];
+                const xs = [1, 2];
+                l.push([...xs, 3]);
+                return String(l[0].length);
+            }
+            """));
+    }
+
     private static string Run(string source)
     {
         var parser = new Parser(new Lexer(source).Tokenize());
