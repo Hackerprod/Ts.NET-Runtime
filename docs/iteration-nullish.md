@@ -1,6 +1,6 @@
 # Iteración de null, undefined y no iterables; `in` sobre primitivos
 
-Es solo de ejecución: el bytecode generado y su formato no cambian.
+Es de ejecución; solo cambia el bytecode de los patrones de arreglo sobre `Set`, `Map` y cadenas con tipo estático (leen una copia por `IterableValues`) y el formato no cambia.
 
 ## Comportamiento
 
@@ -18,6 +18,8 @@ Diferencia con V8: V8 imprime el texto fuente (`x is not iterable`) y el ejecuto
 
 Se itera como en JS, en spread y resto: cadenas (por punto de código: `"a😀b"` da 3 elementos), `Set`, `Map` (pares), `Uint8Array`, arreglos y **generadores**. `Array.from(generador)` también funciona.
 
+Un patrón de arreglo (`const [a, b] = x`, `[a, b] = x`, patrones anidados y parámetros) sobre una fuente de tipo estático `Set`, `Map` o `string` (un literal incluido) lee los elementos en orden de iteración: `Set` en orden de inserción, `Map` como pares `[clave, valor]`, cadenas por punto de código. Los huecos (`[, b]`) avanzan una posición, el valor por defecto solo se aplica a `undefined` y el resto (`...r`) recoge lo que queda; si la fuente tiene menos elementos que el patrón, los sobrantes son `undefined`. La expresión `([a, b] = s)` vale `s`, no la copia. Arreglos, tuplas y `Uint8Array` se leen por índice como antes, byte a byte.
+
 `"x" in v` con `v` igual a `null`, `undefined`, número, booleano, bigint o cadena lanza `TypeError: Cannot use 'in' operator to search for 'x' in <valor>`. Los receptores objeto (objetos, arreglos, `Map`, `Set`, funciones, cajas `String`) no cambian.
 
 ## Anfitrión
@@ -31,7 +33,9 @@ Se itera como en JS, en spread y resto: cadenas (por punto de código: `"a😀b"
 
 ## Límites
 
-- Desestructuración sin resto de un iterable que no es arreglo: `const [a, b] = new Set([1, 2])` o `= gen()` da `undefined` en los elementos simples (son lecturas por índice), mientras que el elemento resto sí itera (`[x, ...r]` da `r` correcto). Con una cadena funciona.
+- Desestructuración sin resto de una fuente `any` o de un generador: `const [a, b] = gen()` da `undefined` en los elementos simples (son lecturas por índice), mientras que el elemento resto sí itera (`[x, ...r]` da `r` correcto); lo mismo vale para un `Set`, un `Map` o una cadena de tipo `any`, una unión o un parámetro de callback sin tipo.
+- Con una fuente `Set`, `Map` o cadena de tipo estático, los valores por defecto y los destinos del patrón se evalúan después de tomar todos los elementos, y `const [a] = s` copia toda la colección antes de leer.
+- Una fuente `null` o `undefined` de tipo `Set`, `Map` o cadena lanza `null is not iterable` en lugar de `Cannot read properties of null (reading '0')`.
 - `const [a, ...r] = null` con un elemento previo falla antes con `Cannot read properties of null (reading '0')` en vez de `null is not iterable`; sigue siendo `TypeError`. Con solo resto (`const [...r] = null`) el texto es el de la tabla.
 - `new P(...x)` con `x` igual a `null` no lanza.
 - `a.push(...iterable)`, `splice(i, n, ...iterable)` y `unshift(...iterable)` sobre un arreglo fallan con un error del anfitrión (`Receiver is not an array`) para cualquier iterable; `Math.max(...)`, `String.fromCharCode(...)` y las funciones del script sí funcionan.

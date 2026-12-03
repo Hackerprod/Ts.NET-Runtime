@@ -3955,12 +3955,39 @@ public sealed partial class Binder
         return new BoundIfStatement(condition, thenBranch, elseBranch);
     }
 
+    // RT-65: an array pattern over a statically typed Set, Map or string reads its elements in iteration order
+    // (the IterableValues snapshot, then the usual index reads); every other source keeps the plain index reads.
+    private static bool ReadsThroughIteration(TsType? type)
+    {
+        if (type is TsLiteralType literal)
+            type = literal.BaseType;
+        return type is TsSetType or TsMapType || (type != null && type.Equals(TsType.String));
+    }
+
+    private static TsType? StaticElementType(TsType? sourceType, int index)
+    {
+        if (sourceType is TsLiteralType literal)
+            sourceType = literal.BaseType;
+        return sourceType switch
+        {
+            TsArrayType array => array.ElementType,
+            TsTupleType tuple when index < tuple.ElementTypes.Count => tuple.ElementTypes[index],
+            TsSetType set => set.ElementType,
+            TsMapType map => new TsTupleType([map.KeyType, map.ValueType]),
+            _ when ReadsThroughIteration(sourceType) => TsType.String,
+            _ => null
+        };
+    }
+
     private BoundNode BindDestructuringVariableDeclaration(DestructuringVariableDeclarationSyntax declaration)
     {
         if (declaration.Initializer == null)
             return new BoundBlockStatement(new List<BoundNode>());
 
         var source = BindExpression(declaration.Initializer);
+        var sourceType = source.Type;
+        if (declaration.Pattern is ArrayLiteralExpressionSyntax && ReadsThroughIteration(sourceType))
+            source = new BoundIterableValuesExpression(source);
         var temp = new LocalSymbol($"$destructure_{_forOfCounter++}", source.Type, declaration.Range, isConst: true);
         DefineWithDepth(temp);
         var statements = new List<BoundNode> { new BoundVariableDeclaration(temp, source) };
@@ -3972,7 +3999,8 @@ public sealed partial class Binder
                 new BoundVariableExpression(temp),
                 declaration.IsConst,
                 statements,
-                useScopedKeys: IsFlatComputedRestPattern(declaration.Pattern));
+                useScopedKeys: IsFlatComputedRestPattern(declaration.Pattern),
+                sourceType: sourceType);
             MarkLetDeclarations(statements, declaration.IsLet);
             return new BoundBlockStatement(statements);
         }
@@ -4034,7 +4062,8 @@ public sealed partial class Binder
         BoundNode source,
         bool isConst,
         List<BoundNode> statements,
-        bool useScopedKeys = false)
+        bool useScopedKeys = false,
+        TsType? sourceType = null)
     {
         switch (pattern)
         {
@@ -4050,7 +4079,7 @@ public sealed partial class Binder
                     if (element is OmittedExpressionSyntax) continue;
 
                     var value = new BoundIndexExpression(source, new BoundLiteralExpression(i, TsType.Int32), TsType.Any);
-                    BindDestructuringDeclarationElement(element, value, isConst, statements);
+                    BindDestructuringDeclarationElement(element, value, isConst, statements, StaticElementType(sourceType, i));
                 }
                 break;
 
@@ -4096,7 +4125,8 @@ public sealed partial class Binder
         ExpressionSyntax targetPattern,
         BoundNode value,
         bool isConst,
-        List<BoundNode> statements)
+        List<BoundNode> statements,
+        TsType? staticType = null)
     {
         ExpressionSyntax target = targetPattern;
         ExpressionSyntax? defaultValue = null;
@@ -4111,8 +4141,11 @@ public sealed partial class Binder
         {
             var nestedTemp = new LocalSymbol($"$destructure_nested_{_forOfCounter++}", TsType.Any, target.Range, isConst: true);
             DefineWithDepth(nestedTemp);
+            if (target is ArrayLiteralExpressionSyntax && ReadsThroughIteration(staticType))
+                value = new BoundIterableValuesExpression(value);
             statements.Add(new BoundVariableDeclaration(nestedTemp, value));
-            BindDestructuringDeclarationPattern(target, new BoundVariableExpression(nestedTemp), isConst, statements);
+            BindDestructuringDeclarationPattern(target, new BoundVariableExpression(nestedTemp), isConst, statements,
+                sourceType: target is ArrayLiteralExpressionSyntax ? staticType : null);
             return;
         }
 
@@ -7139,6 +7172,7 @@ public sealed partial class Binder
         foreach (var written in PatternTargets(assign.Target))
             KillWritten(written);
         var source = BindExpression(assign.Value);
+        var sourceType = source.Type;
         var sourceTemp = new LocalSymbol($"$destructure_assign_{_forOfCounter++}", source.Type, assign.Range, isConst: true);
         DefineWithDepth(sourceTemp);
 
@@ -7150,8 +7184,18 @@ public sealed partial class Binder
         var result = new BoundVariableExpression(sourceTemp);
         Dictionary<int, BoundIndexExpression>? selectors = IsFlatComputedRestPattern(assign.Target) ? [] : null;
 
+        // The value of the expression stays the right-hand side; only the element reads go through the snapshot.
+        var reads = result;
+        if (assign.Target is ArrayLiteralExpressionSyntax && ReadsThroughIteration(sourceType))
+        {
+            var readTemp = new LocalSymbol($"$destructure_assign_{_forOfCounter++}", new TsArrayType(TsType.Any), assign.Range, isConst: true);
+            DefineWithDepth(readTemp);
+            temporaries.Add(new BoundVariableDeclaration(readTemp, new BoundIterableValuesExpression(result)));
+            reads = new BoundVariableExpression(readTemp);
+        }
+
         BindDestructuringAssignmentPattern(
-            assign.Target, result, temporaries, assignments, new List<string>(), selectors);
+            assign.Target, reads, temporaries, assignments, new List<string>(), selectors, sourceType);
 
         // Keep the entire legacy root for late-discovered captures. The IR
         // generator chooses the alternate only after all IsCaptured flags settle.
@@ -7194,7 +7238,8 @@ public sealed partial class Binder
         List<BoundVariableDeclaration> temporaries,
         List<BoundAssignmentExpression> assignments,
         List<string> excludedObjectKeys,
-        Dictionary<int, BoundIndexExpression>? selectors = null)
+        Dictionary<int, BoundIndexExpression>? selectors = null,
+        TsType? sourceType = null)
     {
         switch (pattern)
         {
@@ -7211,7 +7256,7 @@ public sealed partial class Binder
                     if (element is OmittedExpressionSyntax) continue;
 
                     var value = new BoundIndexExpression(source, new BoundLiteralExpression(i, TsType.Int32), TsType.Any);
-                    BindDestructuringAssignmentElement(element, value, temporaries, assignments, excludedObjectKeys);
+                    BindDestructuringAssignmentElement(element, value, temporaries, assignments, excludedObjectKeys, StaticElementType(sourceType, i));
                 }
                 break;
 
@@ -7253,7 +7298,8 @@ public sealed partial class Binder
         BoundNode value,
         List<BoundVariableDeclaration> temporaries,
         List<BoundAssignmentExpression> assignments,
-        List<string> excludedObjectKeys)
+        List<string> excludedObjectKeys,
+        TsType? staticType = null)
     {
         ExpressionSyntax target = targetPattern;
         ExpressionSyntax? defaultValue = null;
@@ -7267,8 +7313,12 @@ public sealed partial class Binder
         {
             var temp = new LocalSymbol($"$destructure_nested_{_forOfCounter++}", TsType.Any, target.Range, isConst: true);
             DefineWithDepth(temp);
-            temporaries.Add(new BoundVariableDeclaration(temp, ApplyDestructuringDefault(value, defaultValue)));
-            BindDestructuringAssignmentPattern(target, new BoundVariableExpression(temp), temporaries, assignments, excludedObjectKeys);
+            var nestedValue = ApplyDestructuringDefault(value, defaultValue);
+            if (target is ArrayLiteralExpressionSyntax && ReadsThroughIteration(staticType))
+                nestedValue = new BoundIterableValuesExpression(nestedValue);
+            temporaries.Add(new BoundVariableDeclaration(temp, nestedValue));
+            BindDestructuringAssignmentPattern(target, new BoundVariableExpression(temp), temporaries, assignments, excludedObjectKeys,
+                sourceType: target is ArrayLiteralExpressionSyntax ? staticType : null);
             return;
         }
 

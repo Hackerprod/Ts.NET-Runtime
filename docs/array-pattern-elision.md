@@ -33,4 +33,4 @@ Un literal con huecos (`[4, , 7]`) es error (`Unexpected token: Comma ','`) en c
 - Un hueco dentro del valor por defecto de un patrón (`const [a = [1, , 2]] = x`, `{ a = [1, , 2] } = o`, valor por defecto de un parámetro patrón) lo informa el binder con `Array holes are only supported in destructuring patterns` en la misma columna; fuera de un patrón es `Unexpected token: Comma ','`.
 - `[a, , 1] = x` y `const [a, , 1] = x`: `Invalid destructuring ... target`, igual que sin hueco.
 - `const [a, ...r,] = x` (coma tras el resto) se acepta; JavaScript lo rechaza.
-- `[, a] = new Set(...)` y desde un generador leen `undefined`, igual que `[a, b] = set` (ver [`iteration-nullish.md`](iteration-nullish.md)); las cadenas funcionan.
+- `[, a] = x` con `x` de tipo `any` o un generador lee `undefined`, igual que `[a, b] = x` (ver [`iteration-nullish.md`](iteration-nullish.md)); con un `Set`, un `Map` o una cadena de tipo estático cada hueco avanza una posición.

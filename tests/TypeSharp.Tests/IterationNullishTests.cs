@@ -224,16 +224,18 @@ public sealed class IterationNullishTests
         Assert.Equal("TypeError:Set constructor requires an iterable", await Run(Catching("const x: any = 5; new Set(x);")));
     }
 
-    // ---- non-rest destructuring of a non-array iterable: known limit (RT-65) ----
+    // ---- non-rest destructuring of an any-typed Set or of a generator: known limit (RT-65 stage 2) ----
 
     [Fact]
-    public async Task NonRestDestructuringOfASetOrGeneratorReadsUndefinedKnownLimit()
+    public async Task NonRestDestructuringOfAnAnySetOrGeneratorReadsUndefinedKnownLimit()
     {
-        // Pinned as a limit, not a feature: plain elements are index reads, so a Set or generator gives undefined
-        // for them while the rest element (which iterates) is right. A string already works. JS: 1,2 / 1,2 / 3.
+        // Pinned as a limit, not a feature: plain elements are index reads, so an any-typed Set or a generator gives
+        // undefined for them while the rest element (which iterates) is right. JS: 1,2 / 1,2 / 3. Statically typed
+        // Set, Map and string sources iterate (IteratorDestructuringTests).
         Assert.Equal("undefined,undefined;undefined,undefined;2|3;ab", await Run("""
             export function main(): string {
-                const [a, b] = new Set([1, 2]);
+                const s: any = new Set([1, 2]);
+                const [a, b] = s;
                 const [c, d] = gen();
                 const [e, ...r] = gen();
                 const [f, g] = "ab";
