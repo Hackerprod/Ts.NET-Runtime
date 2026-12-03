@@ -94,6 +94,10 @@ functions. A miss does not search a dynamic prototype or use the receiver's
 declared or runtime class name. A selected noncallable throws only after all
 substitutions succeed. Ordinary member accesses remain on their old route.
 
+When the receiver's class redeclares the statically selected getter, the dot
+getter lane runs the receiver's getter in an unproved frame
+([`class-accessors.md`](class-accessors.md)).
+
 The separate inactive dot getter lane calls the exact statically selected
 getter once before acquiring the template. On a plain receiver an ordinary
 returned function receives the original invocation receiver; a lexical

@@ -85,6 +85,19 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 77 | RT-82 | **Cerrado en este alcance:** un literal fresco toma tipo esperado en `yield` de un generador anotado, en los argumentos de `push`, `unshift`, `splice`, `toSpliced`, `fill`, `with`, `includes`, `indexOf` y `lastIndexOf`, en `new Set<T>([..])`, en constructores con argumentos de tipo explícitos y en `satisfies` | Solo compilación. Un literal incorrecto en esas posiciones pasa a ser error. Límites: `enum` y numéricos con tamaño, spread, `concat`, `as`, constructores derivados o con `...rest`. Ver [`expected-type-yield-members.md`](docs/expected-type-yield-members.md). |
 | 78 | RT-78 | **Cerrado en este alcance:** `Uint8Array.of` y `Uint8Array.from(fuente, mapFn?, thisArg?)`, también con spread, `?.()` y como valor; `new` sobre los demás tipos de array es un error de compilación | Sin cambio de bytecode ni de imagen. Ver [`uint8array-statics.md`](docs/uint8array-statics.md). |
 | 79 | RT-85 | **Abierto:** `Array.from` sobre un array-like sin función de mapeo, y el spread de llamadas y literales (array-likes y generadores), materializan la fuente en un arreglo sin cargo; la ruta de array-like no cuenta instrucciones ni comprueba memoria o cancelación | Un script puede hacer que el proceso asigne por encima de las cuotas del anfitrión. |
+| 80 | RT-87 | **Cerrado en este alcance:** los accesores de instancia se ejecutan por interfaz, `any`, unión, genérico, clave computada y desestructuración, y las subclases los sustituyen en accesos tipados | Sin opcode ni versión de imagen nueva; hay que recompilar para activarlo. Clases homónimas con accesores y accesor contra campo o método son error de compilación. Ver [`class-accessors.md`](docs/class-accessors.md). |
+| 81 | RT-86 | **Abierto:** `Set<number>` sin argumento de tipo explícito en `new Set()` | El argumento no se toma del tipo esperado. |
+| 82 | RT-88 | **Abierto:** spread dentro de un literal de objeto con una interfaz esperada | El literal no toma el tipo esperado. |
+| 83 | RT-89 | **Abierto:** la compatibilidad entre interfaces es bidireccional y los genéricos desconocidos compilan | Asignaciones incorrectas no se diagnostican. |
+| 84 | RT-90 | **Abierto:** un mapped type sobre un parámetro de tipo acepta cualquier valor | Los valores incorrectos no se diagnostican. |
+| 85 | RT-91 | **Abierto:** `type` e `interface` declarados dentro de una función no se parsean | Es un error de sintaxis. |
+| 86 | RT-92 | **Abierto:** `readonly` se salta con `r["v"] = ...`, con desestructuración y con `delete` |  |
+| 87 | RT-93 | **Abierto:** asignar entre interfaces recursivas isomorfas desborda la pila del compilador | `StackOverflowException`, que cierra el proceso. |
+| 88 | RT-94 | **Abierto:** `c.run?.()` pierde `this` | El método se llama sin receptor. |
+| 89 | RT-95 | **Abierto:** `for...of` sobre un arreglo mutado desde `any` difiere de node | El recorrido no ve los cambios como node. |
+| 90 | RT-96 | **Abierto:** `"" + arreglo` de `JSON.parse` imprime el nombre de un tipo .NET | node imprime los elementos unidos por comas. |
+| 91 | RT-97 | **Abierto, prioridad alta:** los métodos no son virtuales en llamadas tipadas y un método heredado llamado desde `any` lanza `is not a function` | `const b: B = new D(); b.m()` ejecuta `B::m`; leído como valor desde `any` es `undefined`. La tabla de sustitución de RT-87 es reutilizable; `super.m()` debe seguir siendo estático. |
+| 92 | RT-98 | **Abierto:** `JSON.stringify` expone los campos `#privados`, `delete` de una clave ausente da `false` y de dos clases locales homónimas se ejecutan los miembros de una sola | Las homónimas con accesores ya son error desde RT-87. |
 
 ## Integración y estado comprobado
 

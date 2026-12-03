@@ -72,3 +72,5 @@ an error naming the class and both files, for example
 accepted. Classes whose identity the linker already carries are exempt: ordinary
 `Error` subclasses and classes in the `Uint8Array`, `Math`, tagged-reference and
 typed-dot proof tables. Rename one of the classes (or share one module).
+Classes with instance accessors have stricter rules, see
+[`class-accessors.md`](class-accessors.md).

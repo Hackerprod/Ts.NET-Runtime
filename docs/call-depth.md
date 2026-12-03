@@ -12,7 +12,7 @@ Hay dos contadores y una comprobación de la pila real, todos en el punto único
 
 Una llamada de script a script (`Call` y `CallVirt` a una función gestionada, también `async`) no recurre en C#: el intérprete cambia al marco del llamado y sigue en la misma activación, de modo que solo cuesta montón (unos 2,5 KB por marco) y 10 000 marcos caben en un hilo de 1 MB. Una excepción desenrolla esos marcos hasta el manejador más interno sin recursión de C#.
 
-Entran por código nativo, y por tanto cuentan como re-entrada, los callbacks de `Array` (`map`, `reduce`, `forEach`, `sort`...), los constructores, los generadores, las funciones guardadas en propiedades de objetos (`o.m()` con `o = { m() {} }`).
+Entran por código nativo, y por tanto cuentan como re-entrada, los callbacks de `Array` (`map`, `reduce`, `forEach`, `sort`...), los constructores, los generadores, las funciones guardadas en propiedades de objetos (`o.m()` con `o = { m() {} }`) y los accesores que ejecutan `Object.assign`, la clave computada con resto, las plantillas etiquetadas y `o.f()` ([`class-accessors.md`](class-accessors.md)).
 
 El límite no cambia el bytecode ni la imagen: vale igual para código compilado desde fuente, imágenes cargadas y generaciones recargadas.
 
@@ -34,7 +34,7 @@ var runtime = await new TypeSharpRuntimeBuilder()
 ## Límites
 
 - La recursión directa, de métodos, de funciones flecha y de métodos estáticos no depende del tamaño de pila del hilo: solo la limitan `MaximumRecursionDepth` y la memoria.
-- La recursión a través de constructores, generadores, getters (según la forma de la llamada), callbacks de `Array` y métodos de literales de objeto la limitan `MaximumNativeReentryDepth` y la pila del hilo, y no es independiente del tamaño de esa pila: un hilo pequeño alcanza menos niveles.
+- La recursión a través de constructores, generadores, accesores ejecutados desde código nativo, callbacks de `Array` y métodos de literales de objeto la limitan `MaximumNativeReentryDepth` y la pila del hilo, y no es independiente del tamaño de esa pila: un hilo pequeño alcanza menos niveles.
 - Una compilación Debug necesita varias veces más pila por nivel de re-entrada nativa que una Release.
 - Superada la pila real, la re-entrada nativa lanza `RangeError` aunque `MaximumNativeReentryDepth` no se haya alcanzado, por lo que ese contador solo recorta una profundidad que la pila ya permite.
 - Cada marco se carga contra `MaximumMemoryBytes` (unos 2,5 KB) al apilarse, la comprobación se hace cada 32 marcos y la recursión termina con el mismo `RangeError` cuando la memoria disponible no alcanza para otro marco; un anfitrión que sube `MaximumRecursionDepth` debe dimensionar también `MaximumMemoryBytes`.
