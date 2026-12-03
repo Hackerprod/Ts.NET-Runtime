@@ -351,6 +351,18 @@ public sealed class CallStackLimitTests
     });
 
     [Fact]
+    public async Task ACyclicOrTooDeepHostArgumentIsATypeSharpScriptException()
+    {
+        await using var runtime = await BuildAsync("export function run(x: any): string { return 'used'; }");
+        foreach (object argument in new object[] { new Cyclic(), Chain(100_000) })
+        {
+            var ex = await Assert.ThrowsAsync<TypeSharpScriptException>(() => runtime.InvokeAsync<string>("app", "run", argument));
+            Assert.Equal("RangeError", ex.ScriptClassName);
+        }
+        Assert.Equal("used", await runtime.InvokeAsync<string>("app", "run", new Node()));
+    }
+
+    [Fact]
     public async Task AHostFunctionReturningACyclicGraphGivesTheScriptARangeError()
     {
         var dir = Directory.CreateTempSubdirectory("ts-rt76-");

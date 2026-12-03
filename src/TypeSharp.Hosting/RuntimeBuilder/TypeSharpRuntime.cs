@@ -390,8 +390,17 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
     public async Task<T> InvokeAsync<T>(string moduleName, string functionName, params object[] args)
     {
-        var tsArgs = TypeSharp.Interop.Marshalling.Marshaller.FromManagedArray(args,
-            args.Select(a => a?.GetType() ?? typeof(object)).ToArray());
+        TsValue[] tsArgs;
+        try
+        {
+            tsArgs = TypeSharp.Interop.Marshalling.Marshaller.FromManagedArray(args,
+                args.Select(a => a?.GetType() ?? typeof(object)).ToArray());
+        }
+        catch (TsThrownException thrown)
+        {
+            // A cyclic or too deeply nested host argument surfaces like any uncaught script error.
+            throw TypeSharpScriptException.From(thrown);
+        }
 
         using var lease = AcquireGeneration()
             ?? throw new InvalidOperationException("No active generation");

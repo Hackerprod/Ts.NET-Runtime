@@ -343,8 +343,10 @@ public sealed partial class Interpreter
     private static void CheckFrameMemory(ExecutionContext ctx)
     {
         var frames = ctx.CallStack.Count;
-        if ((frames & (FrameMemoryCheckInterval - 1)) == 0 &&
-            ctx.Heap.LogicalBytes + frames * FrameCostBytes > Math.Min(ctx.Heap.MaxBytes, ctx.Limits.MaximumMemoryBytes))
+        if ((frames & (FrameMemoryCheckInterval - 1)) != 0)
+            return;
+        ctx.CheckMemory(); // a heap that is already over the limit reports the memory error, not a call-stack error
+        if (ctx.Heap.LogicalBytes + frames * FrameCostBytes > Math.Min(ctx.Heap.MaxBytes, ctx.Limits.MaximumMemoryBytes))
             throw Builtins.ScriptRangeError(CallStackExceededMessage);
     }
 
