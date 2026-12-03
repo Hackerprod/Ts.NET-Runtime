@@ -83,6 +83,14 @@ public sealed class BytecodeModule
     internal IReadOnlyList<DeclaredClassRow>? DeclaredClasses => _declaredClasses;
     // RT-12c: class name -> base class name (bytecode v20); null when the module needs none.
     internal ClassLineage? ClassLineage { get; set; }
+    private ClassAccessors? _accessors;
+    // RT-87: built once on first execution; the compare-exchange publishes a complete table.
+    internal ClassAccessors Accessors => Volatile.Read(ref _accessors) ?? CreateAccessors();
+    private ClassAccessors CreateAccessors()
+    {
+        Interlocked.CompareExchange(ref _accessors, new ClassAccessors(this), null);
+        return _accessors!;
+    }
 
     internal void SetDeclaredClasses(IEnumerable<DeclaredClassRow> rows)
     {
@@ -451,6 +459,8 @@ public static class BytecodeCompiler
         var writer = new BytecodeWriter();
 
         var stringConstants = CollectStringConstants(function);
+        if (function.IsDispatchedAccessor)
+            stringConstants = [.. stringConstants, AccessorOperand.Dispatched];
         var intConstants = Array.Empty<long>();
         var doubleConstants = Array.Empty<double>();
         var decimalConstants = CollectDecimalConstants(function);

@@ -134,14 +134,15 @@ public sealed class NativeStringOperandTests
                     ["left"] = new("left", left, first, 1337), ["right"] = new("right", right, second, 1337),
                     ["length"] = new("length", length, beforeLength, 1337), ["old"] = new("old", legacy, old, 1337)
                 }), none, none);
-        var originalPair = Gc01Wire.Reload(LinkPair(stockLeft, stockRight), 9);
-        var mixed = Gc01Wire.Reload(LinkPair(one, stockRight), 17, 9);
+        // RT-87: the linked images carry the lineage row of `Derived`, which inherits an accessor (v20).
+        var originalPair = Gc01Wire.Reload(LinkPair(stockLeft, stockRight), 20, 9);
+        var mixed = Gc01Wire.Reload(LinkPair(one, stockRight), 20, 17, 9);
         Gc01Wire.AssertPlus(originalPair, 0);
         Gc01Wire.AssertPlus(mixed, 1);
         Gc01Wire.AssertPlus(linked, 2);
         foreach (var image in new[]
         {
-            linked, Gc01Wire.Reload(relinked, 17, 9), Gc01Wire.Reload(linked, 17, 9),
+            linked, Gc01Wire.Reload(relinked, 20, 17, 9), Gc01Wire.Reload(linked, 20, 17, 9),
             stockLinked, originalPair, mixed
         })
         {

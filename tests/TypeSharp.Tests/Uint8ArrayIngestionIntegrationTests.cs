@@ -64,7 +64,7 @@ public sealed class Uint8ArrayIngestionIntegrationTests
                 return [rev,a,rr,raw,direct,trace,length,rest.other,Number("12"),Math.abs(-8),String(3),m.get("b"),s.size,g().next().value];
             }
             """,
-            "[U(4:4,3,2,1),U(4:4,3,2,1),true,undefined,3,\"G\",7,3,12,8,\"3\",7,1,42]"
+            "[U(4:4,3,2,1),U(4:4,3,2,1),true,3,3,\"GG\",7,3,12,8,\"3\",7,1,42]"
         };
         yield return new object[] {
             "generator",

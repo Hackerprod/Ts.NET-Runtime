@@ -1,0 +1,251 @@
+using TypeSharp.Hosting.Compilation;
+using TypeSharp.Semantics.Symbols;
+using TypeSharp.VM.Bytecode;
+using TypeSharp.VM.Interpreter;
+using TypeSharp.VM.Memory;
+using Xunit;
+using static TypeSharp.Tests.ErrorTestSupport;
+
+namespace TypeSharp.Tests;
+
+// RT-87: class accessors reached by name. Every expected value is the output of Node for the same source.
+public sealed class ClassAccessorDispatchTests
+{
+    public static TheoryData<string, string, string> Routes => new()
+    {
+        { "interface", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            interface I { x: number; log: string }
+            function f(i: I): string { i.x = 4; return "" + i.x; }
+            export function run(): string { const o = new C(); return f(o) + " " + o.log; }
+            """, "4 s4;g;" },
+        { "any", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); a.x = 4; return a.x + " " + a.log; }
+            """, "4 s4;g;" },
+        { "union", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            class D { get x(): number { return 9; } }
+            function f(u: C | D): number { return u.x; }
+            export function run(): string { return f(new C()) + " " + f(new D()); }
+            """, "1 9" },
+        { "generic_constraint", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            interface I { x: number }
+            function f<T extends I>(t: T): number { t.x = 3; return t.x; }
+            function g<T extends C>(t: T): number { t.x = 5; return t.x; }
+            export function run(): string { return f(new C()) + " " + g(new C()); }
+            """, "3 5" },
+        { "element", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); const k: string = "x"; a["x"] = 2; const p = a["x"]; a[k] = 6; return p + " " + a[k] + " " + a.log; }
+            """, "2 6 s2;g;s6;g;" },
+        { "optional", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); const none: any = undefined; return a?.x + " " + a?.["x"] + " " + none?.x + " " + a.log; }
+            """, "1 1 undefined g;g;" },
+        { "compound", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); const k: string = "x"; a.x += 2; a.x++; --a.x; a[k] += 10; a[k]--; const post = a.x++; const pre = ++a[k]; return post + " " + pre + " " + a.n + " " + a.log; }
+            """, "12 14 14 g;s3;g;s4;g;s3;g;s13;g;s12;g;s13;g;s14;" },
+        { "destructure", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            function p({ x }: any): number { return x; }
+            export function run(): string { const a: any = new C(); const { x } = a; const { x: y, ...rest } = a; let z: any = 0; ({ x: z } = a); ({ x: a.x } = { x: 8 }); return x + " " + y + " " + z + " " + p(a) + " " + JSON.stringify(Object.keys(rest)) + " " + a.log; }
+            """, "1 1 1 8 [\"n\",\"log\"] g;g;g;s8;g;" },
+        { "keys_and_spread", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); const s: any = { ...a }; return JSON.stringify(Object.keys(a)) + JSON.stringify(a) + JSON.stringify(s) + ("x" in a) + Object.hasOwn(a, "x") + a.log; }
+            """, "[\"n\",\"log\"]{\"n\":1,\"log\":\"\"}{\"n\":1,\"log\":\"\"}truefalse" },
+        { "inherited", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            class D extends C {} class E extends D {}
+            export function run(): string { const a: any = new E(); a.x = 2; return "" + a.x + " " + String("x" in a) + " " + a.log; }
+            """, "2 true s2;g;" },
+        { "override_any", """
+            class B { get x(): string { return "B"; } set x(v: string) { } }
+            class D extends B { get x(): string { return "D"; } }
+            export function run(): string { const a: any = new D(); let r: string = a.x; try { a.x = "q"; } catch (e: any) { r += " " + (e instanceof TypeError) + " " + e.message; } return r; }
+            """, "D true Cannot set property x of #<D> which has only a getter" },
+        { "setter_only", """
+            class C { n: number = 0; set x(v: number) { this.n = v; } }
+            export function run(): string { const a: any = new C(); a.x = 5; return String(a.x) + " " + a.n + " " + String(a["x"]); }
+            """, "undefined 5 undefined" },
+        { "getter_only", """
+            class C { get x(): number { return 1; } }
+            interface I { x: number }
+            function w(i: I): string { try { i.x = 2; } catch (e: any) { return e.message; } return "no"; }
+            export function run(): string { const a: any = new C(); const k: string = "x"; let r = w(new C()); try { a[k] = 3; } catch (e: any) { r += "|" + (e instanceof TypeError) + " " + e.message; } return r + "|" + a.x; }
+            """, "Cannot set property x of #<C> which has only a getter|true Cannot set property x of #<C> which has only a getter|1" },
+        { "this_and_virtual", """
+            class B { seen: string = ""; constructor() { const self: any = this; this.seen = self.x; } get x(): string { return "B"; } }
+            class D extends B { v: string = "D"; get x(): string { const f = () => this.v; return "d" + f(); } }
+            export function run(): string { const a: any = new D(); return a.seen + " " + a.x; }
+            """, "dundefined dD" },
+        { "throwing", """
+            class C { log: string = ""; get x(): number { try { throw new Error("get"); } finally { this.log += "fg;"; } } set x(v: number) { try { throw new Error("set"); } finally { this.log += "fs;"; } } }
+            export function run(): string { const a: any = new C(); let r = ""; try { r += a.x; } catch (e: any) { r += e.message; } try { a.x = 1; } catch (e: any) { r += e.message; } return r + " " + a.log; }
+            """, "getset fg;fs;" },
+        { "setter_try_finally_return", """
+            class C { log: string = ""; set x(v: number) { try { return; } finally { this.log += "f"; } } }
+            export function run(): string { const a: any = new C(); const t = [1, (a.x = 3), 2]; return t.join(",") + a.log; }
+            """, "1,3,2f" },
+        { "setter_value", """
+            class C { set x(v: number) { } }
+            export function run(): string { const a: any = new C(); const k: string = "x"; const p = (a.x = 3); const q = (a[k] = 4); return p + " " + q; }
+            """, "3 4" },
+        { "error_subclass", """
+            class E extends Error { get code(): number { return 7; } get message(): string { return "m"; } }
+            class F extends E {}
+            export function run(): string { try { throw new F(); } catch (e: any) { return "" + e.code + " " + e.message + " " + String(e instanceof Error); } return ""; }
+            """, "7 m true" },
+        { "local_generic_expression", """
+            class G<T> { constructor() {} get x(): number { return 2; } }
+            const K = class { get x(): number { return 3; } };
+            class S extends G<number> {}
+            export function run(): string { class L { get x(): number { return 1; } } const a: any = new L(); const b: any = new G<string>(); const k: any = new K(); return a.x + " " + b.x + " " + k.x; }
+            """, "1 2 3" },
+        { "generator_and_callback", """
+            class C { get x(): number { return 4; } }
+            function* g(a: any) { yield a.x; yield a["x"]; }
+            export function run(): string { const items: any[] = [new C(), new C()]; let r = ""; for (const v of g(items[0])) r += v; return r + items.map((i: any) => i.x).join("-"); }
+            """, "444-4" },
+        { "instanceof_declared", """
+            class C { get x(): number { return 4; } }
+            export function run(): string { const a: any = new C(); return (a instanceof C) + " " + a.x; }
+            """, "true 4" },
+        { "private_not_by_name", """
+            class C { get #v(): number { return 1; } get w(): number { return this.#v; } }
+            export function run(): string { const a: any = new C(); return String(a["#v"]) + " " + String(a.v) + " " + a.w; }
+            """, "undefined undefined 1" },
+        { "static_not_from_instance", """
+            class S { static n: number = 0; static get x(): number { return 1; } static set y(v: number) { S.n = v; } get z(): number { return 2; } }
+            export function run(): string { const a: any = new S(); const r = a.x; a.y = 5; return String(r) + " " + S.n + " " + a.y + " " + a.z; }
+            """, "undefined 0 5 2" },
+        { "literals_unmarked", """
+            class C { get zz(): number { return 42; } set a(v: number) { } }
+            export function run(): string { const o: any = {}; o.a = 5; const j: any = JSON.parse("{\"b\":1}"); return String(o.zz) + " " + o.a + " " + String(j.zz) + " " + (new C() as any).zz; }
+            """, "undefined 5 undefined 42" },
+        { "own_field_wins", """
+            class C { y: number = 1; get x(): number { return 2; } }
+            export function run(): string { const a: any = new C(); a.y = 3; return a.y + " " + a.x; }
+            """, "3 2" },
+        { "abstract_field_by_accessor", """
+            abstract class B { abstract x: number; read(): number { return this.x; } }
+            class C extends B { get x(): number { return 6; } }
+            export function run(): string { return "" + new C().read(); }
+            """, "6" },
+    };
+
+    [Theory, MemberData(nameof(Routes))]
+    public void RoutesMatchNodeBeforeAndAfterSerialization(string name, string source, string expected)
+    {
+        var image = Compile(source);
+        Assert.True(Run(image) == expected, name + ": " + Run(image));
+        Assert.Equal(expected, Run(RoundTrip(image)));
+    }
+
+    // The setter leaves through `return` inside `try`: its `finally` runs and the store keeps its value.
+    // Repeated on one image and on fresh ones because the effect was reported missing once under load.
+    [Fact]
+    public void SetterReturningThroughFinallyIsStable()
+    {
+        const string source = """
+            class C { log: string = ""; set x(v: number) { try { return; } finally { this.log += "f"; } } }
+            export function run(): string { const a: any = new C(); const t = [1, (a.x = 3), 2]; return t.join(",") + a.log; }
+            """;
+        for (int build = 0; build < 20; build++)
+        {
+            var image = Compile(source);
+            for (int round = 0; round < 50; round++)
+                Assert.Equal("1,3,2f", Run(image));
+            Assert.Equal("1,3,2f", Run(RoundTrip(image)));
+        }
+    }
+
+    [Theory]
+    [InlineData("get x(): number { return a.x; }", "a.x")]
+    [InlineData("set x(v: number) { a.x = v; }", "a.x = 1")]
+    [InlineData("get x(): number { const k: string = \"x\"; return a[k]; }", "a[\"x\"]")]
+    public void AccessorRecursionByNameIsACatchableRangeError(string member, string use)
+    {
+        var image = Compile("const a: any = { x: 0 }; class C { " + member.Replace("a.x", "(this as any).x").Replace("a[k]", "(this as any)[k]") +
+            " } export function run(): string { const a: any = new C(); try { " + use + "; } catch (e: any) { return \"\" + (e instanceof RangeError); } return \"no\"; }");
+        Assert.Equal("true", Run(image));
+        string? onSmallStack = null;
+        var thread = new Thread(() => onSmallStack = Run(image), 256 * 1024);
+        thread.Start();
+        thread.Join();
+        Assert.Equal("true", onSmallStack);
+    }
+
+    [Fact]
+    public void GetterLoopRespectsTheInstructionBudget()
+    {
+        var image = Compile("class C { get x(): number { return 1; } } export function run(): string { const a: any = new C(); let n = 0; while (true) { n += a.x; } }");
+        var vm = new Interpreter(new VMRuntimeLimits { MaximumInstructions = 100_000 });
+        var error = Assert.ThrowsAny<Exception>(() => vm.Execute(image, "run"));
+        Assert.Contains("limit", error.Message);
+    }
+
+    [Fact]
+    public void HostObjectsNamedLikeTheClassDoNotRunAccessors()
+    {
+        var image = Compile("class C { get x(): number { return 1; } } export function run(a: any): string { new C(); return \"\" + a.x; }");
+        Assert.Equal("undefined", Text(new Interpreter().Execute(image, "run", [TsValue.FromObject(new TsObject("C"))])));
+    }
+
+    // An image compiled before this feature has no accessor marks and keeps its behaviour.
+    [Fact]
+    public void ImagesWithoutTheMarkDoNotDispatchByName()
+    {
+        var image = Compile("""
+            class C { n: number = 0; get x(): number { return 1; } static set y(v: number) { } }
+            export function run(): string { const c = new C(); const a: any = c; const r = "" + a.x; a.x = 9; return r + " " + a.x + " " + c.x; }
+            """);
+        var old = new BytecodeModule(image.Name, image.Functions.Select(f => new BytecodeFunction(f.Name, f.Instructions,
+            f.ParameterCount, f.LocalCount, f.IsAsync, f.StringConstants.Where(s => !s.StartsWith('')).ToArray(),
+            f.IntegerConstants, f.DoubleConstants, f.DecimalConstants)).ToArray());
+        Assert.Equal("undefined 9 1", Run(old));
+    }
+
+    [Theory]
+    [InlineData("const a: any = new S(); return a.x + \" \" + a.read();", "1 1")]
+    [InlineData("const a: any = new S(); a.v = 3; return \"\" + a.n;", "3")]
+    public async Task AccessorsOfABaseInAnotherModuleAreInherited(string body, string expected)
+    {
+        Assert.Equal(expected, await RunAsync(
+            ("base.ts", "export class B { n: number = 0; get x(): number { return 1; } set v(k: number) { this.n = k; } read(): number { const self: any = this; return self.x; } }"),
+            ("child.ts", "import { B } from \"./base\"; export class C extends B { }"),
+            ("app.ts", "import { C } from \"./child\"; class S extends C { read(): number { const self: any = this; return self.x; } } export function run(): string { " + body + " }")));
+    }
+
+    private static BytecodeModule Compile(string source)
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt87-");
+        try
+        {
+            var path = Path.Combine(dir.FullName, "app.ts");
+            File.WriteAllText(path, source);
+            var compilation = new TypeScriptCompilation(dir.FullName, new Dictionary<string, Symbol>());
+            compilation.AddSourceFile(path);
+            var result = compilation.Compile();
+            Assert.False(compilation.Diagnostics.HasErrors,
+                string.Join(Environment.NewLine, compilation.Diagnostics.All.Select(d => d.Message)));
+            return Assert.Single(result.Values).Bytecode;
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static BytecodeModule RoundTrip(BytecodeModule image)
+    {
+        using var stream = new MemoryStream();
+        BytecodeSerializer.Serialize(stream, image);
+        stream.Position = 0;
+        return BytecodeSerializer.Deserialize(stream);
+    }
+
+    private static string Run(BytecodeModule image) => Text(new Interpreter().Execute(image, "run"));
+
+    private static string Text(TsValue? value) => Assert.IsType<TsStringValue>(value).Value;
+}

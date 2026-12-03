@@ -471,6 +471,8 @@ public sealed class TsObject
     // Nearest builtin Error ancestor of a script class ("Error", "TypeError", ...), set at
     // allocation from the linked class lineage; null for objects outside the Error family.
     internal string? ErrorBase { get; set; }
+    // RT-87: set at allocation when the class or an ancestor has an accessor dispatched by name.
+    internal bool HasClassAccessors;
 
     // String conversion of a URLSearchParams is its query string; of an Error, "Name: message".
     public override string ToString() => NativeUrlSearchParams is { } usp
@@ -1209,6 +1211,8 @@ public sealed class CallFrame
     internal bool IsTaggedGetterLookup { get; set; }
     // RT-76: run by its caller's ExecuteFrameCore activation instead of a nested C# call.
     internal bool IsInline;
+    // RT-87: a setter frame entered by a store: its result is not pushed to the caller.
+    internal bool DiscardResult;
     internal object? TypedDotGetterImage { get; set; }
     private const int InitialStackSlots = 256;
     private const int MaxStackSlots = 1_048_576;

@@ -1042,6 +1042,8 @@ public sealed partial class IRGenerator
                 case BoundAccessorDeclaration accessor:
                 {
                     var funcIR = GenerateAccessorFunction(accessor);
+                    funcIR.IsDispatchedAccessor = !accessor.Symbol.IsStatic && !accessor.Symbol.IsPrivateName &&
+                        cls.OrdinaryErrorConstruction == null && !SharedAccessorClasses.Contains(cls.Symbol.ClassType.Name);
                     module.AddFunction(funcIR);
                     if (accessor.IsGetter && !accessor.Symbol.IsStatic && !accessor.Symbol.IsPrivateName)
                         _taggedTargets[accessor] = funcIR;

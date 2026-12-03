@@ -793,6 +793,27 @@ public sealed partial class Interpreter
                     int fieldIdx = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var fieldName = strings[fieldIdx];
                     var receiver = frame.Pop();
+                    // RT-87: an own field of a class instance wins; only a miss looks for a getter.
+                    if (receiver is TsObjectValue { Value.HasClassAccessors: true } instance)
+                    {
+                        if (instance.Value.Fields.TryGetValue(fieldName, out var ownValue))
+                        {
+                            frame.Push(ownValue);
+                            break;
+                        }
+                        if (module.Accessors.TryFind(instance.Value.TypeName, fieldName, out var read))
+                        {
+                            if (read.Getter < 0)
+                            {
+                                frame.Push(TsValue.Void);
+                                break;
+                            }
+                            frame = EnterAccessor(read.Getter, [receiver], discard: false, module, ctx, frame);
+                            bytecode = frame.Function.Instructions;
+                            strings = frame.Function.StringConstants;
+                            continue;
+                        }
+                    }
                     frame.Push(receiver switch
                     {
                         TsStringValue text => NativeString.Read(text, fieldName),
@@ -825,7 +846,7 @@ public sealed partial class Interpreter
                         throw InOperatorTypeError(fieldName, receiver);
                     // Only TsObject gets own-key semantics; preserve the old read/compare
                     // result for other receivers.
-                    bool hasField = receiver is TsObjectValue objVal
+                    bool hasField = TryClassAccessor(receiver, fieldName, module, out _) || (receiver is TsObjectValue objVal
                         ? objVal.Value.Fields.ContainsKey(fieldName) ||
                             (objVal.Value.NativeStringBacking != null && NativeString.IsVirtualBoxProperty(objVal.Value, fieldName))
                         : receiver is TsSetValue
@@ -839,7 +860,7 @@ public sealed partial class Interpreter
                                     : (receiver is TsArrayValue matchArray && matchArray.HasMatchProperty(fieldName))
                                         || (receiver is TsArrayValue own
                                             ? fieldName == "length" || (TryObjectRestIndex(fieldName, out int ownIndex) && ownIndex < own.Value.Count && !own.Value.IsHole(ownIndex))
-                                            : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void));
+                                            : !StrictEquals(ReadFieldValue(receiver, fieldName), TsValue.Void)));
                     frame.Push(new TsBoolValue(hasField));
                     break;
                 }
@@ -850,6 +871,15 @@ public sealed partial class Interpreter
                     var fieldName = strings[fieldIdx];
                     var value = frame.Pop();
                     var obj = frame.Pop();
+                    if (TryClassAccessor(obj, fieldName, module, out var write))
+                    {
+                        if (write.Setter < 0)
+                            throw GetterOnlyError(obj, fieldName);
+                        frame = EnterAccessor(write.Setter, [obj, value], discard: true, module, ctx, frame);
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
+                    }
                     if (obj is TsArrayValue { Value.IsTemplateFrozen: true } template)
                         template.Value.CheckTemplateWrite();
                     else if (obj is TsObjectValue { Value.NativeStringBacking: not null } box)
@@ -2549,6 +2579,7 @@ public sealed partial class Interpreter
                     int argumentCount = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var row = module.DeclaredClasses![index];
                     var obj = ctx.Heap.AllocateObject(row.DisplayName);
+                    BrandClassAccessors(obj, module);
                     var value = TsValue.FromObject(obj);
                     if (!ctx.IsDisposed)
                     {
@@ -2675,6 +2706,8 @@ public sealed partial class Interpreter
                     }
 
                     var obj = ctx.Heap.AllocateObject(typeName);
+                    if (!ordinaryLiteral)
+                        BrandClassAccessors(obj, module);
 
                     // JS-style error objects: constructor argument becomes the
                     // message field so thrown errors surface readable text.
@@ -2830,6 +2863,18 @@ public sealed partial class Interpreter
                 {
                     var index = frame.Pop();
                     var target = frame.Pop();
+                    if (TryElementAccessor(target, index, module, out var elementName, out var elementRead))
+                    {
+                        if (elementRead.Getter < 0)
+                        {
+                            frame.Push(TsValue.Void);
+                            break;
+                        }
+                        frame = EnterAccessor(elementRead.Getter, [target], discard: false, module, ctx, frame);
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
+                    }
                     if (op == Opcodes.LoadOrdinaryIndex &&
                         TryOrdinaryIndexPair(target, index, module, ctx, out var receiver, out var key))
                     {
@@ -2856,6 +2901,15 @@ public sealed partial class Interpreter
                     var value = frame.Pop();
                     var index = frame.Pop();
                     var target = frame.Pop();
+                    if (TryElementAccessor(target, index, module, out var storeName, out var elementWrite))
+                    {
+                        if (elementWrite.Setter < 0)
+                            throw GetterOnlyError(target, storeName);
+                        frame = EnterAccessor(elementWrite.Setter, [target, value], discard: true, module, ctx, frame);
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
+                    }
                     if (op == Opcodes.StoreOrdinaryIndex &&
                         TryOrdinaryIndexPair(target, index, module, ctx, out var receiver, out var key))
                     {
@@ -3181,7 +3235,8 @@ public sealed partial class Interpreter
         var finished = FinishFunctionResult(callee.Function, result);
         PopManagedFrame(ctx, callee);
         var caller = callee.Caller ?? throw new InvalidOperationException("VM call stack corruption detected");
-        caller.Push(finished);
+        if (!callee.DiscardResult)
+            caller.Push(finished);
         return caller;
     }
 

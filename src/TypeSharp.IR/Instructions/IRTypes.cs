@@ -31,6 +31,14 @@ internal static class TdzOperand
     internal const string Check = "Tdz::<check>";   // (value, name) -> value, or ReferenceError
 }
 
+// RT-87: unused string constant that marks an instance accessor function the VM dispatches by name
+// ("Class::get:x" / "Class::set:x"). No opcode and no image version: images without the mark keep
+// their previous behaviour.
+internal static class AccessorOperand
+{
+    internal const string Dispatched = "\u0001TSNET.RT87/accessor";
+}
+
 // Internal value operand, outside the script identifier grammar. Not a
 // function name or a general builtin selector.
 internal static class StringValueOperand
@@ -427,6 +435,8 @@ public sealed class FunctionIR
     public int LocalCount { get; set; }
     public bool IsAsync { get; set; }
     public bool IsGenerator { get; set; }
+    // RT-87: an instance accessor that objects of its class select by name at run time.
+    internal bool IsDispatchedAccessor { get; set; }
     internal bool UsesGeneratorRegions { get; set; }
     // Contains an optional chain guard: the bytecode compiler checks its stack joins (ChainDepthVerifier).
     internal bool HasOptionalChain { get; set; }

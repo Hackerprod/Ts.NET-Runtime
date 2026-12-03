@@ -17,6 +17,7 @@ internal sealed class ClassLineage
     private readonly ConcurrentDictionary<string, string?> _errorBases = new(StringComparer.Ordinal);
 
     internal IReadOnlyList<ClassBaseRow> Rows { get; }
+    internal string BaseOf(string name) => _bases.GetValueOrDefault(name, "");
 
     internal ClassLineage(IEnumerable<ClassBaseRow> rows)
     {
