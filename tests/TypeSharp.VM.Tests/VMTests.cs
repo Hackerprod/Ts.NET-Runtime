@@ -8583,7 +8583,9 @@ public class NegativeTests
             new VMRuntimeLimits { MaximumRecursionDepth = 4 });
         var ex = Record.Exception(() => interpreter.Execute(bytecodeModule, "main"));
         Assert.NotNull(ex);
-        Assert.Contains("recursion depth", ex.Message, StringComparison.OrdinalIgnoreCase);
+        var thrown = Assert.IsType<TypeSharp.VM.Memory.TypeSharpScriptException>(ex);
+        Assert.Equal("RangeError", thrown.ScriptClassName);
+        Assert.Equal("Maximum call stack size exceeded", thrown.ScriptMessage);
 
         var safe = interpreter.Execute(bytecodeModule, "safe");
         Assert.Equal(7, Assert.IsType<TsInt32Value>(safe).Value);
@@ -8598,7 +8600,9 @@ public class NegativeTests
 
         var ex = Record.Exception(() => interpreter.Execute(bytecodeModule, "main"));
         Assert.NotNull(ex);
-        Assert.Contains("recursion depth", ex.Message, StringComparison.OrdinalIgnoreCase);
+        var thrown = Assert.IsType<TypeSharp.VM.Memory.TypeSharpScriptException>(ex);
+        Assert.Equal("RangeError", thrown.ScriptClassName);
+        Assert.Equal("Maximum call stack size exceeded", thrown.ScriptMessage);
 
         var safe = interpreter.Execute(bytecodeModule, "safe");
         Assert.Equal(7, Assert.IsType<TsInt32Value>(safe).Value);

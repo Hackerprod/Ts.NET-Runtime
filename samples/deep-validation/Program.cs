@@ -801,6 +801,8 @@ internal static class Program
             }
             catch (Exception ex) when (!ex.Message.Contains("completed", StringComparison.Ordinal))
             {
+                if (ex is not TypeSharpScriptException { ScriptClassName: "RangeError" })
+                    throw new InvalidOperationException($"Expected a RangeError, got {ex.GetType().Name}: {ex.Message}");
                 int safe = await runtime.InvokeAsync<int>("recursion", "safe");
                 if (safe != 42)
                     throw new InvalidOperationException($"Safe call returned {safe}");

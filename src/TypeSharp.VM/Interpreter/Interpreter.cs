@@ -100,7 +100,7 @@ public sealed class ExecutionContext : IDisposable
     public void CheckRecursionDepth()
     {
         if (CallStack.Count > EffectiveMaximumCallFrames())
-            throw new InvalidOperationException("Maximum recursion depth exceeded");
+            throw Builtins.ScriptRangeError(Interpreter.CallStackExceededMessage);
     }
 
     public int EffectiveMaximumCallFrames() =>
@@ -286,11 +286,14 @@ public sealed partial class Interpreter
         }
     }
 
+    internal const string CallStackExceededMessage = "Maximum call stack size exceeded";
+
+    // Every managed frame is a nested C# activation here, so the real stack is probed as well: a host thread smaller
+    // than the limits assume gets the same catchable RangeError instead of a CLR stack overflow.
     private static void PushManagedFrame(ExecutionContext ctx, CallFrame frame)
     {
-        if (ctx.CallStack.Count >= ctx.EffectiveMaximumCallFrames())
-            throw new InvalidOperationException(
-                $"Maximum recursion depth exceeded ({ctx.EffectiveMaximumCallFrames()} frame limit)");
+        if (ctx.CallStack.Count >= ctx.EffectiveMaximumCallFrames() || !RuntimeHelpers.TryEnsureSufficientExecutionStack())
+            throw Builtins.ScriptRangeError(CallStackExceededMessage);
         ctx.CallStack.Push(frame);
     }
 
@@ -312,10 +315,11 @@ public sealed partial class Interpreter
             {
                 return ExecuteFrameCore(frame, module, ctx);
             }
-            catch (TsThrownException thrown)
+            catch (TsThrownException thrown) when (IsStructuredGenerator(frame) || frame.TryHandlers is { Count: > 0 })
             {
-                // Dispatch to the innermost active handler of THIS frame;
-                // otherwise let the exception unwind to the calling frame.
+                // Dispatch to the innermost active handler of THIS frame. The filter keeps a frame with nothing to
+                // run out of the catch/rethrow chain: each nested rethrow keeps its dispatch frames on the C# stack,
+                // which overflowed when unwinding a deep recursion.
                 if (IsStructuredGenerator(frame))
                 {
                     if (!ContinueGeneratorCompletion(frame, new(GeneratorCompletionKind.Throw, thrown.Value), out _))
@@ -331,6 +335,13 @@ public sealed partial class Interpreter
                 frame.InstructionPointer = handler.HandlerOffset;
             }
         }
+    }
+
+    // Exception-filter side effect: marks the generator finished without catching and rethrowing the error.
+    private static bool MarkGeneratorDone(TsGeneratorValue generator)
+    {
+        generator.Done = true;
+        return false;
     }
 
     private void EnsureModuleInitializers(BytecodeModule module, ExecutionContext ctx)
@@ -360,7 +371,6 @@ public sealed partial class Interpreter
         while (frame.InstructionPointer < bytecode.Length)
         {
             ctx.IncrementInstruction();
-            ctx.CheckRecursionDepth();
             ctx.CheckMemory();
             ctx.CheckCancellation();
 
@@ -5700,9 +5710,8 @@ public sealed partial class Interpreter
         {
             return CreateIteratorResult(yielded.Value, done: false);
         }
-        catch (TsThrownException)
+        catch (TsThrownException) when (MarkGeneratorDone(generator))
         {
-            generator.Done = true;
             throw;
         }
         finally
@@ -5748,9 +5757,8 @@ public sealed partial class Interpreter
         {
             return CreateIteratorResult(yielded.Value, done: false);
         }
-        catch (TsThrownException)
+        catch (TsThrownException) when (MarkGeneratorDone(generator))
         {
-            generator.Done = true;
             throw;
         }
         finally
