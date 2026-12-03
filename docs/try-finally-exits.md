@@ -30,7 +30,7 @@ Un `try/finally` sin `catch` y sin salida en su cuerpo conserva la disposición 
 ## Tamaño y bytecode
 
 - Sin `try`, con `try/catch` (incluidos `return` dentro del `try` o del `catch`, también en métodos `async`), `try/finally` sin salidas y generadores: **bytecode idéntico** (GC 570: 25 módulos idénticos). `TryBytecodeShapeTests` fija las huellas.
-- `try/catch/finally` **sin ninguna salida** también cambia (segundo manejador): 96 a 170 bytes (+74). Es el único cambio en código sin salidas y va en su propio commit para poder revertirse.
+- `try/catch/finally` **sin ninguna salida** también cambia (segundo manejador): 96 a 170 bytes (+74). Es el único cambio en código sin salidas y va en su propio commit para poder revertirse. Coste en ejecución: en un bucle cerrado de un millón de iteraciones, un `try/catch/finally` sin salidas pasó de unos 1750 ms a unos 2400 ms (alrededor de +35 %), por el par de manejadores y el registro de finalización; el resto de los bucles con `try` queda dentro del ruido.
 - Un `try/finally` con un `return`: 96 a 167 bytes (+71); seis salidas distintas en un `try/finally`: unos +195; ocho `try/finally` anidados con `return`/`continue`/`break`: 523 a 1161 bytes (alrededor de +122%, lineal en la profundidad, el `finally` se emite una vez). Dos temporales por `try` con registro de finalización; las funciones sin ellos no cambian de marco.
 - Visible para el anfitrión: solo comportamiento (el `finally` ahora se ejecuta, el manejador ya no se filtra, un `throw` en `catch` ejecuta el `finally`) y, para scripts con esos patrones, bytecode (y hash de contenido) distinto al recompilar.
 
