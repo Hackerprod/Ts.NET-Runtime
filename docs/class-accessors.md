@@ -12,7 +12,7 @@ Un accesor de instancia se ejecuta con cualquier tipo estático del receptor: la
 - `||=`, `&&=` y `??=` sobre un miembro o elemento evalúan receptor y clave una vez y solo escriben cuando el operador toma el lado derecho.
 - `S["lit"]`, con `S` el nombre de una clase y `lit` un estático declarado o heredado, se compila como `S.lit`.
 
-La VM construye la tabla de accesores con los nombres `Clase::get:x` / `Clase::set:x` de la imagen, marcados con una cadena constante sin uso, y con la tabla de linaje (bytecode v20), que emite todo módulo con una clase que hereda accesores. No hay opcode ni versión de imagen nuevos. Los estáticos se llaman `Clase::sget:x` / `Clase::sset:x`. Una recarga que da linaje nuevo a un módulo cuya fuente no cambió sustituye también ese módulo.
+La VM construye la tabla de accesores con los nombres `Clase::get:x` / `Clase::set:x` de la imagen, marcados con una cadena constante sin uso, y con la tabla de linaje (bytecode v20), que emite todo módulo con una clase que hereda accesores. No hay opcode ni versión de imagen nuevos. Los estáticos se llaman `Clase::sget:x` / `Clase::sset:x`. Una recarga que cambia el linaje o las marcas de accesores de un módulo cuya fuente no cambió sustituye también ese módulo.
 
 ## Errores de compilación
 
@@ -28,13 +28,14 @@ La VM construye la tabla de accesores con los nombres `Clase::get:x` / `Clase::s
 - Los objetos que cruzan al anfitrión llevan solo sus campos propios, y los accesores no se ejecutan.
 - Una clase que extiende una base genérica con argumentos (`extends G<number>`) o una expresión de clase por su variable (`extends K`) no hereda sus accesores.
 - Cuando varios módulos declaran un mismo nombre con accesores (solo posible para las clases que el enlazador separa por sus tablas de prueba), los accesores declarados con ese nombre no se ejecutan por nombre ni sustituyen a los de la base.
-- Una clase con un nombre así, y sus subclases, no heredan por nombre los accesores de las bases que quedan por encima de ese nombre.
-- La unicidad de nombres se comprueba al compilar fuentes: al combinar imágenes compiladas por separado, una clase homónima puede ejecutar accesores de la otra o de la base de la otra.
+- Si alguna declaración de ese nombre tiene accesores propios, las clases con ese nombre y sus subclases no heredan por nombre los accesores de las bases que quedan por encima de él.
+- Si ninguna los tiene, esas clases solo heredan accesores por nombre cuando la compilación emite la tabla de linaje por otra razón, como un `instanceof`.
+- La unicidad de nombres se comprueba al compilar fuentes: al combinar imágenes compiladas por separado, o cuando una recarga deja pendiente un módulo cuya fuente también cambió, una clase homónima puede ejecutar accesores de la otra o de la base de la otra.
 - Una plantilla etiquetada en un sitio con prueba de miembros lanza `TypeError` si el objeto no es el de la asignación que la prueba nombra.
 - En `o.f(args)` con `f` accesor, los argumentos se evalúan antes que el getter.
 - `Object.assign`, la clave computada con resto, las plantillas etiquetadas y `o.f()` ejecutan el accesor como re-entrada nativa ([`call-depth.md`](call-depth.md)).
 - Una imagen compilada antes de esta función no ejecuta ningún accesor por nombre ni sustituye accesores en accesos tipados hasta recompilarse.
 - Una VM anterior que lee la versión de una imagen nueva la carga, no ejecuta accesores por nombre y no avisa.
 - Tras una recarga en caliente, un objeto creado antes de que su clase tuviera accesores no los obtiene.
-- Una recarga no sustituye un módulo pendiente de linaje cuya fuente también cambió; devuelve `true` y lo notifica por `ReloadError` después de `ModuleReloaded`.
-- `ModuleReloaded` no se emite por los módulos que la recarga sustituye por su linaje.
+- Una recarga no sustituye un módulo con linaje o marcas pendientes cuya fuente también cambió; devuelve `true` y lo notifica por `ReloadError` después de `ModuleReloaded`.
+- `ModuleReloaded` no se emite por los módulos que la recarga sustituye por su linaje o sus marcas.
