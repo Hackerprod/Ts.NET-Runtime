@@ -27,7 +27,7 @@ Las demás fuentes (arreglos y tuplas tipados, cadenas, `Map`, `Set`, `Uint8Arra
 - **Un tipo del usuario llamado `Generator`, `Iterable`, `IterableIterator` o `Iterator`** (clase o interfaz) también toma la ruta perezosa (la regla es por nombre): un objeto no iterable da el mismo `TypeError` de RT-61 en `open`.
 - **Un generador pasado por un molde a una fuente tipada** (`g() as unknown as number[]`) sigue lanzando el error de RT-61 desde `IterableValues` (`for...of over a generator is not supported yet; ...`): es lo único que queda en ese camino.
 - **D-52-4 (desviación fijada)**: si el cuerpo lanza y además el `finally` del generador lanza al cerrarse, esta VM informa del error de `return()` (`fin`) y JS conserva el del cuerpo (`body`). Corregirlo exigiría un `catch` por bucle (unos 74 bytes y un segundo par de manejadores en cada bucle). Con `break`/`return` y un `finally` que lanza, el resultado coincide con JS. Fijado en `ThrowFromReturnReplacesTheBodyExceptionKnownDeviation`.
-- **Profundidad**: la VM no tiene guarda de profundidad de llamadas; una recursión profunda mata el proceso anfitrión (unos 35 niveles en Debug, unos 150 en Release en el hilo del arnés de pruebas). Los recorridos recursivos de árboles con `for (const x of walk(hijo))` son alcanzables desde RT-52 y tienen el mismo límite que cualquier recursión (también una cadena manual de `it.next()` en la base). Ticket aparte: RT-76.
+- **Profundidad**: los recorridos recursivos con `for (const x of walk(hijo))` pasan por la re-entrada nativa y se limitan como cualquier recursión: `RangeError` capturable, ver [`call-depth.md`](call-depth.md).
 - Presupuesto de instrucciones: el bucle perezoso sobre un arreglo `any` consume el presupuesto más despacio que antes (construir y recorrer 200 000 elementos llegaba a `Execution limit exceeded` en la base y ahora pasa); un generador infinito con `break` termina. `outer: for (a of cnt(200000)) for (b of cnt(2)) continue outer` agota el presupuesto por defecto (10 millones), no es capturable.
 - Fuera de alcance: iterables del usuario (`[Symbol.iterator]`; el dialecto no tiene `Symbol` ni claves calculadas en clases), `yield*`, `for await`, `*método()` en clases.
 
@@ -36,7 +36,6 @@ Las demás fuentes (arreglos y tuplas tipados, cadenas, `Map`, `Set`, `Uint8Arra
 - `for (const v of a)` con `a: any[]`, una cadena literal (`for (const c of 'abc')`) o una tupla es un error de compilación (`for...of requires an iterable value, got 'any[]'`): la comprobación toma el arreglo de `any` por no iterable. Ticket RT-75.
 - `Float32Array` y `Float64Array` no son iterables en ejecución (`Uint8Array` sí). Ticket RT-75.
 - `str + any + str + any(undefined)` devuelve `0` y `30 + undefined` devuelve `30` (reproducible en la base con `it.next()` sin `for...of`). Ticket RT-77.
-- No hay guarda de profundidad de llamadas: RT-76.
 
 ## Imagen de bytecode v23
 
