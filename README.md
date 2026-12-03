@@ -328,14 +328,13 @@ The embedding host controls the execution environment:
 - Maximum frames nested on the host stack (`MaximumNativeReentryDepth`, default 1,024).
 - Execution timeout.
 
-Runaway recursion is a catchable script `RangeError: Maximum call stack size exceeded`, never a host stack
-overflow: it reaches the host as a `TypeSharpScriptException` with `ScriptClassName == "RangeError"`.
+Runaway recursion is a catchable script `RangeError: Maximum call stack size exceeded` (a
+`TypeSharpScriptException` with `ScriptClassName == "RangeError"` on the host), never a host stack overflow.
 `MaximumCallStackDepth(int)` (or `ConfigureLimits(l => l.MaximumRecursionDepth = n)`) sets the total number of live
-frames and rejects values below 1. Plain script-to-script calls cost heap only, about 2.5 KB per frame, which is
-charged against `MaximumMemoryBytes`; a host that raises the depth must size the memory limit to match. Frames entered
-from native code (array callbacks, constructors, generators) are bounded by `MaximumNativeReentryDepth`
-(`HostStackSafetyFrameLimit` is its obsolete alias) and by the real remaining stack, so the depth they reach depends on
-the thread's stack size. See [docs/call-depth.md](docs/call-depth.md).
+frames and rejects values below 1; each frame is charged against `MaximumMemoryBytes`, so a host that raises the depth
+must size the memory limit to match. Frames entered from native code (array callbacks, constructors, generators) are
+also bounded by `MaximumNativeReentryDepth` (`HostStackSafetyFrameLimit` is its obsolete alias) and by the real
+remaining stack. See [docs/call-depth.md](docs/call-depth.md).
 
 Scripts should communicate with external systems through explicit host services.
 The VM does not provide unrestricted filesystem, network, process, or package
