@@ -8,9 +8,13 @@
 - En un objeto con `length`, la longitud se convierte como en el constructor y los índices se leen en vivo.
 - Cada elemento se mapea y se convierte a byte antes de mapear el siguiente.
 - Los dos estáticos existen solo en `Uint8Array` y en una variable local que reciba el constructor, no en las instancias; admiten spread, `?.()` y uso como valor.
+- `new` sobre `Int8Array`, `Uint16Array`, `Int16Array`, `Uint32Array`, `Int32Array`, `Float16Array`, `Float32Array`, `Float64Array`, `BigInt64Array` o `BigUint64Array` es un error de compilación (`<nombre> is not supported yet: Uint8Array is the only typed array`) cuando no hay una declaración del usuario con ese nombre.
 
 ## Límites
 
+- Ese error cubre solo `new`: las anotaciones, interfaces, alias, `| null`, `as` y restricciones genéricas con esos nombres compilan como tipos opacos sin miembros.
+- Los usos como valor de esos nombres (`Int32Array.of`, `Float32Array.BYTES_PER_ELEMENT`) dan el error de símbolo no definido.
+- `instanceof` con esos nombres da el error genérico de `instanceof` sin clase.
 - Un estático guardado como valor (`const f = Uint8Array.from`) se ejecuta, mientras que JavaScript lanza `TypeError` al llamarlo sin receptor.
 - Si el constructor llega como parámetro o propiedad, `of` y `from` no existen en él.
 - Un array-like cuya `length` no cabe en la memoria restante lanza un `RangeError` capturable antes de asignar.
@@ -22,5 +26,6 @@
 
 ## Para el anfitrión
 
+- Un script que construye uno de los otros tipos de array con `new` no compila.
 - No hay opcodes ni versión de imagen nuevos: son llamadas con los nombres `Uint8Array::<of>` y `Uint8Array::<from>`, incluidos en `Interpreter.HigherOrderIntrinsicNames`.
 - Una VM anterior carga una imagen con esas llamadas y falla al ejecutarlas con un error no capturable.

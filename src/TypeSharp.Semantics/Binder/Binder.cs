@@ -7608,6 +7608,17 @@ public sealed partial class Binder
                     : BindExpression(argument)).ToList()
             : BindCallArguments(newExpr.Arguments, ctorParams, builtinContext: ctorParams == null ? NewArgumentContext(type) : null);
 
+        // Only Uint8Array is a real typed array. Constructing another one used to yield an empty object; the names
+        // stay usable as opaque annotations, and a user declaration of any of them takes precedence.
+        if (!ordinaryClassBranch && newExpr.Type is NamedTypeSyntax missing && IsUndeclaredTypedArray(missing.Name, type))
+        {
+            var message = $"{missing.Name} is not supported yet: Uint8Array is the only typed array";
+            // An expression can be bound more than once; report each site once.
+            if (!_diagnostics.All.Any(d => d.Message == message && d.Location.Equals(newExpr.Range.Start)))
+                _diagnostics.Error(message, newExpr.Range.Start);
+            return new BoundLiteralExpression(null, TsType.Any);
+        }
+
         // `new Array(n)` builds a real array value, not a class instance.
         if (type is TsArrayType arrayNew)
             return new BoundArrayConstructionExpression(args, arrayNew)
@@ -7662,6 +7673,14 @@ public sealed partial class Binder
             _uint8LengthAllocations.Add((result, localType));
         return result;
     }
+
+    private bool IsUndeclaredTypedArray(string name, TsType resolved) =>
+        name is "Int8Array" or "Uint16Array" or "Int16Array" or "Uint32Array" or "Int32Array" or
+            "Float16Array" or "Float32Array" or "Float64Array" or "BigInt64Array" or "BigUint64Array" &&
+        resolved is TsClassType shell && shell.Name == name &&
+        _symbolTable.Lookup(name) == null && !_classTypes.ContainsKey(name) && !_interfaceTypes.ContainsKey(name) &&
+        !_enumTypes.ContainsKey(name) && !_typeAliases.ContainsKey(name) && !_typeAliasDeclarations.ContainsKey(name) &&
+        LookupTypeParameter(name) == null && !_typeValueScopes.Any(scope => scope.ContainsKey(name));
 
     private BoundArrayLiteralExpression BindMapEntryLiteral(ArrayLiteralExpressionSyntax outer, TsMapType map)
     {

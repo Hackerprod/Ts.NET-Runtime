@@ -28,7 +28,7 @@ Las demás fuentes (arreglos y tuplas tipados, cadenas, `Map`, `Set`, `Uint8Arra
 - Los recorridos recursivos con `for (const x of walk(hijo))` pasan por la re-entrada nativa y se limitan como cualquier recursión: `RangeError` capturable ([`call-depth.md`](call-depth.md)).
 - Un `for...of` perezoso gasta presupuesto de instrucciones más despacio que la bajada a instantánea; un generador infinito con `break` termina; `outer: for (a of cnt(200000)) for (b of cnt(2)) continue outer` agota el presupuesto por defecto (10 millones), error no capturable.
 - No se soportan iterables del usuario (`[Symbol.iterator]`; el dialecto no tiene `Symbol` ni claves calculadas en clases), `yield*`, `for await` ni `*método()` en clases.
-- `for (const v of a)` con `a: any[]`, una cadena literal (`for (const c of 'abc')`) o una tupla es un error de compilación (`for...of requires an iterable value, got 'any[]'`). `Float32Array` y `Float64Array` no son iterables en ejecución (`Uint8Array` sí).
+- `for (const v of a)` con `a: any[]`, una cadena literal (`for (const c of 'abc')`) o una tupla es un error de compilación (`for...of requires an iterable value, got 'any[]'`). `Float32Array` y `Float64Array` no existen en ejecución y `new` sobre ellos es un error de compilación (`Uint8Array` sí es iterable).
 - `str + any + str + any(undefined)` devuelve `0` y `30 + undefined` devuelve `30` (reproducible con `it.next()` sin `for...of`).
 
 ## Imagen de bytecode v23

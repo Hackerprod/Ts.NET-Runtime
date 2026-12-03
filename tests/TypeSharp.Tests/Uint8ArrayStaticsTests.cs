@@ -1,3 +1,4 @@
+using TypeSharp.Hosting;
 using Xunit;
 
 namespace TypeSharp.Tests;
@@ -149,6 +150,75 @@ public sealed class Uint8ArrayStaticsTests
             }
             export function main(): string { return Uint8Array.of(1) + "|" + Uint8Array.from(2); }
             """));
+}
+
+// Only construction of the other typed arrays is rejected: the names keep working as annotations and as user types.
+public sealed class UnsupportedTypedArrayTests
+{
+    [Theory]
+    [InlineData("Int8Array")]
+    [InlineData("Uint16Array")]
+    [InlineData("Int16Array")]
+    [InlineData("Uint32Array")]
+    [InlineData("Int32Array")]
+    [InlineData("Float16Array")]
+    [InlineData("Float32Array")]
+    [InlineData("Float64Array")]
+    [InlineData("BigInt64Array")]
+    [InlineData("BigUint64Array")]
+    public void ConstructionIsReportedOncePerSite(string name)
+    {
+        var error = Assert.Single(Rt08Harness.Errors(
+            $"export function main(): number {{ const a: {name} = new {name}(2); return 0; }}"));
+        Assert.Equal($"{name} is not supported yet: Uint8Array is the only typed array", error);
+    }
+
+    [Theory]
+    [InlineData("function unused(a: Float32Array): number { return 0; }")]
+    [InlineData("type V = Float32Array | number[];")]
+    [InlineData("const x: Int32Array | null = null;")]
+    [InlineData("function cast(x: any): number { const y = x as Uint16Array; return 0; }")]
+    [InlineData("function generic<T extends Float32Array>(x: T): number { return 0; }")]
+    public async Task AnnotationsStillCompileAndRun(string declaration) =>
+        Assert.Equal("1", await Rt08Harness.Run<string>(declaration + "\nexport function main(): string { return \"1\"; }"));
+
+    [Fact]
+    public async Task AnInterfaceWithAnOptionalTypedArrayStillRuns() =>
+        Assert.Equal("1", await Rt08Harness.Run<string>("""
+            interface Mesh { verts?: Float32Array; n: number }
+            export function main(): string { const m: Mesh = { n: 1 }; return "" + m.n; }
+            """));
+
+    [Theory]
+    [InlineData("class Int8Array { n = 3; }\nexport function main(): string { return \"\" + new Int8Array().n; }")]
+    [InlineData("export function main(): string { return \"\" + new Int8Array().n; }\nclass Int8Array { n = 3; }")]
+    [InlineData("export function main(): string { class Int8Array { n = 3; } return \"\" + new Int8Array().n; }")]
+    public async Task UserClassesWithTheseNamesStillWork(string source) =>
+        Assert.Equal("3", await Rt08Harness.Run<string>(source));
+
+    // The library file sorts after the importer in the second row.
+    [Theory]
+    [InlineData("lib", "export class Int8Array { n = 7; }",
+        "import { Int8Array } from \"./lib\"; export function main(): string { return \"\" + new Int8Array().n; }", "7")]
+    [InlineData("zlib", "export class Float64Array { n = 9; }",
+        "import { Float64Array } from \"./zlib\"; export function main(): string { return \"\" + new Float64Array().n; }", "9")]
+    [InlineData("lib", "export type Float32Array = number[];",
+        "import { Float32Array } from \"./lib\"; export function main(): string { const a: Float32Array = [1]; return \"\" + a.length; }", "1")]
+    public async Task ImportedTypesWithTheseNamesStillWork(string module, string library, string app, string expected)
+    {
+        var directory = Directory.CreateTempSubdirectory("ts-rt78-");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory.FullName, module + ".ts"), library);
+            File.WriteAllText(Path.Combine(directory.FullName, "app.ts"), app);
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(directory.FullName).BuildAsync();
+            Assert.Equal(expected, await runtime.InvokeAsync<string>("app", "main"));
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }
 
 // Allocation is measured process wide, so these run alone. Every length here is small on purpose.
