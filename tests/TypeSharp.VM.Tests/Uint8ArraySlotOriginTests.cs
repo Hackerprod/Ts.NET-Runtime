@@ -40,7 +40,7 @@ public sealed class Uint8ArraySlotOriginTests
         var ownOnly = Compile("class Derived { valueOf: any = () => 1; }\n" + Methods);
         using var stream = new MemoryStream();
         var modules = new[] { legacy, slots, length, both, ownOnly, legacy };
-        int[] versions = [2, 9, 8, 9, 9, 2];
+        int[] versions = [2, 9, 20, 20, 9, 2]; // RT-87: an inherited accessor adds a lineage table
         var ends = new List<long>();
         for (int i = 0; i < modules.Length; i++)
         {

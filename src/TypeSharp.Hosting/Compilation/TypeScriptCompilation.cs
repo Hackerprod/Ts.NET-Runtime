@@ -594,7 +594,7 @@ public sealed class TypeScriptCompilation
         if (_diagnostics.HasErrors)
             return _compiledModules;
 
-        ValidateAccessorClassIdentity(boundFiles);
+        var sharedAccessorClasses = ValidateAccessorClassIdentity(boundFiles);
 
         if (_diagnostics.HasErrors)
             return _compiledModules;
@@ -606,7 +606,12 @@ public sealed class TypeScriptCompilation
                 continue;
             try
             {
-                var irGen = new IRGenerator { ForceClassLineage = lineage, EmitNullishReceiverGuards = EmitNullishReceiverGuards };
+                var irGen = new IRGenerator
+                {
+                    ForceClassLineage = lineage,
+                    EmitNullishReceiverGuards = EmitNullishReceiverGuards,
+                    SharedAccessorClasses = sharedAccessorClasses,
+                };
                 var moduleIR = irGen.Generate(boundTree);
 
                 var pipeline = new TypeSharp.IR.Optimizations.IRPipeline();

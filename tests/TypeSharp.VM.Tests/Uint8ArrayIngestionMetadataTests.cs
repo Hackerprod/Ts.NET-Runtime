@@ -41,7 +41,7 @@ public sealed class Uint8ArrayIngestionMetadataTests
         using var stream = new MemoryStream();
         BytecodeSerializer.Serialize(stream, original);
         long second = stream.Position;
-        Assert.Equal(8, BitConverter.ToInt32(stream.ToArray(), 4));
+        Assert.Equal(20, BitConverter.ToInt32(stream.ToArray(), 4)); // RT-87: a class inherits the accessor
         BytecodeSerializer.Serialize(stream, oldFormat);
         long third = stream.Position;
         Assert.Equal(2, BitConverter.ToInt32(stream.ToArray(), (int)second + 4));

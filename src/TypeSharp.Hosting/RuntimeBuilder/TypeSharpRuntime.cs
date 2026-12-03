@@ -1138,7 +1138,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             try
             {
                 // Candidate is never registered or visible until all gates pass.
-                var (compiledReplacement, compiledOrder) = CompileWithRuntimeContext(filePath, genId, previous);
+                var (compiledReplacement, compiledOrder, rebuilt) = CompileWithRuntimeContext(filePath, genId, previous);
                 var existing = previous?.Modules.Values.FirstOrDefault(module =>
                     string.Equals(Path.GetFullPath(module.FilePath), Path.GetFullPath(filePath), StringComparison.OrdinalIgnoreCase));
                 var replacement = existing == null
@@ -1147,6 +1147,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var newModules = previous?.Modules.ToDictionary(pair => pair.Key, pair => pair.Value)
                     ?? new Dictionary<string, TsModule>();
                 newModules[replacement.Name] = replacement;
+                var outdated = previous == null
+                    ? new List<string>()
+                    : await RefreshClassLineageAsync(newModules, replacement.Name, rebuilt, genId, cancellationToken);
                 // The full recompile re-derived the dependency order; modules it did not
                 // cover keep their previous position after it.
                 var candidateOrder = compiledOrder
@@ -1179,6 +1182,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
                 ModuleReloaded?.Invoke(this, new ModuleReloadedEventArgs(
                     replacement.Name, genId));
+                foreach (var name in outdated)
+                    ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
+                        $"The reload of '{replacement.Name}' changes the class lineage of '{name}', whose source has " +
+                        "also changed; reload it too, until then its classes keep their previous lineage"));
 
                 Debug.WriteLine($"[HotReload] Reloaded {Path.GetFileName(filePath)} (gen {genId})");
                 return true;
@@ -1201,8 +1208,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     // Reload compiles must see the same world the original build saw: host
     // global symbols plus every sibling module, so imports and host calls
     // keep binding after a file changes.
-    private (TsModule Module, IReadOnlyList<string> ModuleOrder) CompileWithRuntimeContext(
-        string filePath, int generationId, RuntimeGeneration? previous)
+    private (TsModule Module, IReadOnlyList<string> ModuleOrder, IReadOnlyList<CompiledModule> Rebuilt)
+        CompileWithRuntimeContext(string filePath, int generationId, RuntimeGeneration? previous)
     {
         var fullPath = Path.GetFullPath(filePath);
         var files = new List<string> { fullPath };
@@ -1236,7 +1243,36 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             string.Equals(Path.GetFullPath(module.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase))
             ?? throw new InvalidOperationException($"Reload did not produce a module for '{filePath}'");
 
-        return (new TsModule(target.ModuleId, fullPath, target.Bytecode, generationId), compilation.ModuleOrder.ToArray());
+        return (new TsModule(target.ModuleId, fullPath, target.Bytecode, generationId), compilation.ModuleOrder.ToArray(),
+            compiled.Values.ToArray());
+    }
+
+    // RT-87: a reload can give classes of other modules new lineage rows (their base gained an
+    // accessor). Such a module is replaced by its recompilation when its source is unchanged;
+    // otherwise it is left alone and its name returned.
+    private async Task<List<string>> RefreshClassLineageAsync(Dictionary<string, TsModule> modules, string reloaded,
+        IReadOnlyList<CompiledModule> rebuilt, int generationId, CancellationToken cancellationToken)
+    {
+        var outdated = new List<string>();
+        foreach (var module in modules.Values.ToArray())
+        {
+            if (module.Name == reloaded)
+                continue;
+            var fullPath = Path.GetFullPath(module.FilePath);
+            var recompiled = rebuilt.FirstOrDefault(candidate =>
+                string.Equals(Path.GetFullPath(candidate.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase));
+            if (recompiled?.Bytecode.ClassLineage is not { } lineage)
+                continue;
+            var known = new HashSet<ClassBaseRow>(module.Bytecode.ClassLineage?.Rows ?? []);
+            if (lineage.Rows.All(known.Contains))
+                continue;
+            var source = await ReadSourceSafelyAsync(module.FilePath, cancellationToken);
+            if (_hotReloadManager!.HasChanges(module.FilePath, source))
+                outdated.Add(module.Name);
+            else
+                modules[module.Name] = new TsModule(module.Name, module.FilePath, recompiled.Bytecode, generationId);
+        }
+        return outdated;
     }
 
     public Task<bool> RollbackAsync()

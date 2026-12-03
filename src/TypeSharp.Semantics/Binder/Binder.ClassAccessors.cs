@@ -22,9 +22,8 @@ public sealed partial class Binder
     {
         var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
         for (var current = type; current != null && seen.Add(current); current = current.BaseType)
-            foreach (var property in current.Properties.Values)
-                if ((property.HasGetter || property.HasSetter) && !property.IsStatic && !property.IsPrivateName)
-                    return true;
+            if (DeclaresInstanceAccessors(current))
+                return true;
         return false;
     }
 
@@ -49,6 +48,21 @@ public sealed partial class Binder
             ? numbered + "_" + digest[..16]
             : numbered;
     }
+
+    // True when objects of the class dispatch some instance accessor by name: its own or an
+    // inherited one, declared by a class whose name is not in `shared` (names declared by several
+    // modules, which stay out of dynamic dispatch).
+    internal static bool HasDispatchedAccessors(TsClassType type, IReadOnlySet<string> shared)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = type; current != null && seen.Add(current); current = current.BaseType)
+            if (!shared.Contains(current.Name) && DeclaresInstanceAccessors(current))
+                return true;
+        return false;
+    }
+
+    private static bool DeclaresInstanceAccessors(TsClassType type) =>
+        type.Properties.Values.Any(p => (p.HasGetter || p.HasSetter) && !p.IsStatic && !p.IsPrivateName);
 
     private enum ClassMemberKind { Field, Accessor, Method }
 

@@ -245,8 +245,15 @@ public static class BytecodeSerializer
         if (count is < 0 or > ClassLineage.MaxRows)
             throw new BytecodeVerificationException("Invalid class lineage row count");
         var rows = new ClassBaseRow[count];
-        for (int i = 0; i < count; i++)
-            rows[i] = new ClassBaseRow(reader.ReadString(), reader.ReadString());
+        try
+        {
+            for (int i = 0; i < count; i++)
+                rows[i] = new ClassBaseRow(reader.ReadString(), reader.ReadString());
+        }
+        catch (EndOfStreamException)
+        {
+            throw new BytecodeVerificationException("Truncated class lineage section");
+        }
         return new ClassLineage(rows);
     }
 

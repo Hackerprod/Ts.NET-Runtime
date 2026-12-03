@@ -1,3 +1,4 @@
+using TypeSharp.Hosting;
 using TypeSharp.VM.Bytecode;
 using Xunit;
 using static TypeSharp.Tests.ErrorTestSupport;
@@ -27,6 +28,63 @@ public sealed class ClassAccessorImageTests
         Assert.Contains("S::sset:x", names);
         Assert.Contains("S::get:y", names);
         Assert.DoesNotContain("S::get:x", names);
+    }
+
+    [Fact]
+    public async Task OnlyClassesThatInheritAccessorsGetLineageRows()
+    {
+        await using var runtime = await BuildAsync(
+            ("base.ts", "export class B { get x(): number { return 1; } } export class Plain {}"),
+            ("child.ts", "import { B, Plain } from \"./base\"; export class C extends B {} export class P extends Plain {}"),
+            ("other.ts", "class Q {} class R extends Q {} export function r(): void { new R(); }"),
+            ("app.ts", "export function run(): string { return \"\"; }"));
+        var modules = runtime.ActiveGeneration!.Modules;
+        Assert.Equal("C:B", Rows(modules["child"].Bytecode));
+        Assert.Equal("", Rows(modules["base"].Bytecode));
+        Assert.Equal("", Rows(modules["other"].Bytecode));
+        Assert.Equal(20, Version(modules["child"].Bytecode));
+        Assert.NotEqual(20, Version(modules["other"].Bytecode));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReloadingABaseThatGainsAnAccessorRefreshesUnchangedSubclasses(bool childAlsoChanged)
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt87-");
+        try
+        {
+            void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
+            Write("base", "export class B {}");
+            Write("child", "import { B } from \"./base\"; export class C extends B {}");
+            Write("app", "import { C } from \"./child\"; export function run(): string { const c: any = new C(); return \"\" + (c !== null); }");
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            var errors = new List<string>();
+            runtime.ReloadError += (_, e) => errors.Add(e.ModuleName);
+            var before = runtime.ActiveGeneration!.Modules["child"];
+            Assert.Equal("", Rows(before.Bytecode));
+
+            if (childAlsoChanged)
+                Write("child", "import { B } from \"./base\"; export class C extends B { n: number = 1; }");
+            Write("base", "export class B { get x(): number { return 7; } }");
+            Assert.True(await runtime.ReloadAsync(Path.Combine(dir.FullName, "base.ts")));
+
+            var after = runtime.ActiveGeneration!.Modules["child"];
+            Assert.Equal(childAlsoChanged ? "" : "C:B", Rows(after.Bytecode));
+            Assert.Equal(childAlsoChanged ? new[] { "child" } : Array.Empty<string>(), errors);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    private static string Rows(BytecodeModule image) =>
+        string.Join(",", (image.ClassLineage?.Rows ?? []).Select(r => r.Name + ":" + r.Base));
+
+    private static int Version(BytecodeModule image)
+    {
+        using var stream = new MemoryStream();
+        BytecodeSerializer.Serialize(stream, image);
+        return BitConverter.ToInt32(stream.ToArray(), 4);
     }
 
     private static string[] Functions(BytecodeModule image) => image.Functions.Select(f => f.Name).ToArray();

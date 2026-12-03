@@ -109,7 +109,7 @@ public sealed class NativeStringOperandTests
             Assert.NotEmpty(tables.Sites);
             Assert.All(tables.Groups, group => Assert.Empty(group.LinkPrefix));
         }
-        var beforeLength = Reload(Compile(length), 8);
+        var beforeLength = Reload(Compile(length), 20); // RT-87: Derived inherits an accessor, so a lineage table
         var oldLiteral = Compile(legacy);
         // Construct the standard v2 unmarked representation of the same
         // allocation. The only replaced constant is the operand of NEW_OBJECT.

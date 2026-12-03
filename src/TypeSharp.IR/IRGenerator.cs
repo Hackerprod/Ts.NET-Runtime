@@ -68,6 +68,10 @@ public sealed partial class IRGenerator
     // GC-15 key classes: the runtime knows those are Error subclasses), and whether a general
     // `instanceof` was emitted. Either one makes the module carry a class lineage table.
     private readonly Dictionary<string, string> _classBases = new(StringComparer.Ordinal);
+    // RT-87: base of every class that inherits from another and dispatches accessors by name.
+    private readonly Dictionary<string, string> _accessorClassBases = new(StringComparer.Ordinal);
+    // RT-87: accessor class names declared by several modules; kept out of dynamic dispatch.
+    public IReadOnlySet<string> SharedAccessorClasses { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     private readonly Dictionary<ClassSymbol, string> _laneKeys = new(ReferenceEqualityComparer.Instance);
     private bool _usesClassLineage;
     // The compilation as a whole needs lineage tables: every module that declares classes carries one.
@@ -86,6 +90,7 @@ public sealed partial class IRGenerator
     {
         var module = new ModuleIR(sourceFile.FileName);
         _classBases.Clear();
+        _accessorClassBases.Clear();
         _laneKeys.Clear();
         _usesClassLineage = false;
         foreach (var laneClass in sourceFile.Members.OfType<BoundClassDeclaration>())
@@ -169,7 +174,10 @@ public sealed partial class IRGenerator
         AttachUint8LengthProofs(module);
         AttachUint8SlotProofs(module);
         if (_usesClassLineage || ForceClassLineage && _classBases.Count != 0)
-            module.ClassBases = _classBases.Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
+            module.ClassBases = _classBases.Concat(_accessorClassBases.Where(pair => !_classBases.ContainsKey(pair.Key)))
+                .Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
+        else if (_accessorClassBases.Count != 0)
+            module.ClassBases = _accessorClassBases.Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
         if (_declaredClassRows.Count != 0)
             module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
                 new DeclaredClassIR(symbol.Name, _declaredClassConstructors.GetValueOrDefault(symbol))).ToArray();
@@ -970,6 +978,10 @@ public sealed partial class IRGenerator
         if (cls.OrdinaryErrorConstruction == null &&
             !cls.Symbol.ClassType.Name.StartsWith("$class_expr_", StringComparison.Ordinal))
             _classBases.TryAdd(cls.Symbol.ClassType.Name, cls.LineageBase);
+        if (cls.OrdinaryErrorConstruction == null && cls.LineageBase.Length != 0 &&
+            !SharedAccessorClasses.Contains(cls.Symbol.ClassType.Name) &&
+            Binder.HasDispatchedAccessors(cls.Symbol.ClassType, SharedAccessorClasses))
+            _accessorClassBases.TryAdd(cls.Symbol.ClassType.Name, cls.LineageBase);
         FunctionIR? mathValueOf = null, mathToString = null, uint8LengthGetter = null;
         foreach (var member in cls.Members)
         {
