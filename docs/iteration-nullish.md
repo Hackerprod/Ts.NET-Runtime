@@ -26,9 +26,9 @@ Se itera como en JS, en spread y resto: cadenas (por punto de código: `"a😀b"
 - `"x" in <primitivo o nulo>` lanza en lugar de devolver un valor.
 - Se ejecuta un generador en spread, resto y `Array.from` (capacidad nueva).
 
-## `for...of` sobre un generador: error claro, no iteración eager
+## `for...of` sobre un generador: perezoso desde RT-52
 
-`for (const v of gen())` lanza `TypeError: for...of over a generator is not supported yet; use [...generator] or Array.from(generator)`, capturable. No se hace eager a propósito: vaciar el generador antes de la primera vuelta cambiaría el orden de los efectos (`a[1]b[2]c` pasaría a `abc[1][2]`), nunca llamaría a `return()` ni a los `finally` al hacer `break`, y un generador infinito con `break` agotaría el límite de ejecución. La iteración perezosa con el protocolo `next()`/`return()` es un ticket aparte: **RT-64**. Spread, resto y `Array.from` consumen todo, de modo que vaciar es correcto.
+`for (const v of gen())` ya no lanza el `TypeError` de RT-61 ("for...of over a generator is not supported yet"): desde RT-52 itera de forma perezosa con el protocolo `next()`/`return()` y ejecuta el `finally` del generador al salir con `break`, `return`, `continue` con etiqueta o `throw`. Ver [`lazy-for-of.md`](lazy-for-of.md) (reglas, límites e imagen v23). Esa prueba de laziness es la misma razón por la que no se vació el generador antes: eso habría dado `abc[1][2]` en vez de `a[1]b[2]c`. Un generador pasado por un molde a una fuente tipada (`as unknown as number[]`) sigue lanzando el error de RT-61. Spread, resto y `Array.from` consumen todo, de modo que vaciar es correcto.
 
 Un generador infinito en spread, resto o `Array.from` se detiene en los límites de instrucciones y memoria (`Execution limit exceeded`, no capturable), como el constructor de `Set`. Con `Array.from(gen, f)` el generador se vacía antes de llamar a `f` (JS intercala ambos).
 

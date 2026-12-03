@@ -2639,8 +2639,9 @@ public sealed partial class Interpreter
                 case Opcodes.IterableValues:
                 {
                     var source = frame.Pop();
-                    // RT-61: for...of over a generator stays an error until lazy iteration exists (RT-64). Draining it here
-                    // would run the whole generator before the first body iteration and never call return() on break.
+                    // RT-52: a for...of over an `any` (or Generator/Iterable-annotated) source never reaches this opcode (it uses IterOp).
+                    // A generator that still arrives here (typed source smuggled through a cast) is refused rather than drained:
+                    // draining would run it before the first body iteration and never call return() on break.
                     if (source is TsGeneratorValue)
                         throw Builtins.ArrayScriptError("TypeError",
                             "for...of over a generator is not supported yet; use [...generator] or Array.from(generator)");

@@ -16,6 +16,7 @@ public sealed partial class IRGenerator
         static bool Iteration(BoundNode node) => node switch
         {
             BoundForStatement or BoundWhileStatement or BoundDoWhileStatement => true,
+            BoundBlockStatement { IsLoopWrapper: true } => true,
             BoundLabelledStatement label => Iteration(label.Statement),
             _ => false
         };
@@ -47,7 +48,7 @@ public sealed partial class IRGenerator
                     try { return branch.Clauses.Any(c => c.Statements.Any(s => Visit(s, depth))); }
                     finally { breaks.Pop(); }
                 case BoundLabelledStatement label:
-                    labels.Add(label.Label, (depth, Iteration(label.Statement)));
+                    labels.Add(label.Label, (depth + (label.Statement is BoundBlockStatement { IsLoopWrapper: true } ? 1 : 0), Iteration(label.Statement)));
                     try { return Visit(label.Statement, depth); }
                     finally { labels.Remove(label.Label); }
                 case BoundBreakStatement leave:

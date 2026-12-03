@@ -1741,7 +1741,7 @@ public sealed partial class IRGenerator
 
     private void GenerateLabelled(BoundLabelledStatement labelled)
     {
-        if (labelled.Statement is not (BoundWhileStatement or BoundDoWhileStatement or BoundForStatement or BoundSwitchStatement or BoundLabelledStatement))
+        if (labelled.Statement is not (BoundWhileStatement or BoundDoWhileStatement or BoundForStatement or BoundSwitchStatement or BoundLabelledStatement or BoundBlockStatement { IsLoopWrapper: true }))
         {
             var after = _currentFunction!.CreateBlock();
             _labelTargets[labelled.Label] = (after.Id, null);
@@ -2159,6 +2159,10 @@ public sealed partial class IRGenerator
                         _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadConst_String, 0, 0, key));
                     _currentBlock!.Instructions.Add(new Instruction(Opcode.ObjectRest, rest.ExcludedKeys.Count));
                 }
+                break;
+            case BoundIterOpExpression iterOp:
+                GenerateExpression(iterOp.Operand);
+                _currentBlock!.Instructions.Add(new Instruction(IterIROpcodes.Op, iterOp.Op));
                 break;
             case BoundIterableValuesExpression iterable:
                 GenerateExpression(iterable.Source);

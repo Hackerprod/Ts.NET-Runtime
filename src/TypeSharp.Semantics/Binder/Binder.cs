@@ -8189,6 +8189,11 @@ public sealed partial class Binder
         return operand;
     }
 
+    // RT-52: annotations such as `Generator<number>` / `Iterable<number>` resolve to opaque named class/interface
+    // types, not to any; a value of such a type can be a generator. Typed arrays (also class types) do not qualify.
+    private static bool IsGeneratorLikeType(TsType type) =>
+        type is TsClassType or TsInterfaceType && type.Name is "Generator" or "Iterable" or "IterableIterator" or "Iterator";
+
     private BoundNode BindForOf(ForOfStatementSyntax forOf)
     {
         // Desugars to an index-based loop over a VM-materialized iterable.
@@ -8213,6 +8218,34 @@ public sealed partial class Binder
         using var promiseMask = new PromiseValueMask(this,
             forOf.VariableName == PromiseValueName || OwnsPromiseValue(forOf.Body));
         int id = _forOfCounter++;
+
+        // RT-52: an `any` source may be a generator (generator calls are typed any). Iterate it lazily with the
+        // next()/return() protocol: it = open(src); try { while (step(it)) { x = value(it); body } } finally { close(it) }.
+        // Arrays, strings, Map, Set, typed arrays and other statically typed sources keep the snapshot lowering below.
+        if (iterable.Type is TsAnyType || IsGeneratorLikeType(iterable.Type))
+        {
+            var itSym = new LocalSymbol($"$of_it_{id}", TsType.Any, forOf.Range, isConst: true);
+            DefineWithDepth(itSym);
+            BoundNode ItRef() => new BoundVariableExpression(itSym);
+            var itDecl = new BoundVariableDeclaration(itSym, new BoundIterOpExpression(0, iterable, TsType.Any));
+            var lazyElement = new LocalSymbol(forOf.VariableName, TsType.Any, forOf.Range, forOf.IsConst);
+            DefineWithDepth(lazyElement);
+            var lazyElementDecl = new BoundVariableDeclaration(lazyElement, new BoundIterOpExpression(2, ItRef(), TsType.Any));
+            _loopDepth++;
+            _breakableDepth++;
+            BoundNode lazyBody;
+            try { lazyBody = BindStatement(forOf.Body); }
+            finally { _loopDepth--; _breakableDepth--; }
+            var lazyLoop = new BoundForStatement(null, new BoundIterOpExpression(1, ItRef(), TsType.Bool), null,
+                new BoundBlockStatement(new List<BoundNode> { lazyElementDecl, lazyBody }));
+            var guarded = new BoundTryStatement(new BoundBlockStatement(new List<BoundNode> { lazyLoop }), null, null,
+                new BoundBlockStatement(new List<BoundNode>
+                {
+                    new BoundExpressionStatement(new BoundIterOpExpression(3, ItRef(), TsType.Void))
+                }));
+            _symbolTable.PopScope();
+            return new BoundBlockStatement(new List<BoundNode> { itDecl, guarded }) { IsLoopWrapper = true };
+        }
 
         var arrSym = new LocalSymbol($"$of_arr_{id}", new TsArrayType(elementType), forOf.Range, isConst: true);
         var idxSym = new LocalSymbol($"$of_idx_{id}", TsType.Int32, forOf.Range);

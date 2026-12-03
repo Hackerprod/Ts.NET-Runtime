@@ -142,6 +142,8 @@ public enum BoundNodeKind
     LoadObjectRestKeyExpression,
     // RT-51: comma operator.
     SequenceExpression,
+    // RT-52: lazy for...of protocol step.
+    IterOpExpression,
 }
 
 // Bound expressions
@@ -836,6 +838,20 @@ public sealed class BoundContinueStatement : BoundNode
     }
 }
 
+/// <summary>RT-52: lazy iteration protocol step (0 open, 1 step, 2 value, 3 close) over an iterator cursor.</summary>
+public sealed class BoundIterOpExpression : BoundNode
+{
+    public int Op { get; }
+    public BoundNode Operand { get; }
+
+    public BoundIterOpExpression(int op, BoundNode operand, TsType type)
+        : base(BoundNodeKind.IterOpExpression, type)
+    {
+        Op = op;
+        Operand = operand;
+    }
+}
+
 public sealed class BoundIterableValuesExpression : BoundNode
 {
     public BoundNode Source { get; }
@@ -863,6 +879,9 @@ public sealed class BoundLabelledStatement : BoundNode
 public sealed class BoundBlockStatement : BoundNode
 {
     public List<BoundNode> Statements { get; }
+    // RT-52: block that stands for a lazy for...of (iterator decl + try/finally around the real loop); labels
+    // and continue/break targets resolve to the inner loop.
+    internal bool IsLoopWrapper { get; init; }
 
     public BoundBlockStatement(List<BoundNode> statements)
         : base(BoundNodeKind.BlockStatement, TsType.Void)

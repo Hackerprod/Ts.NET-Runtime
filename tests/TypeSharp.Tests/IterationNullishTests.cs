@@ -5,8 +5,8 @@ namespace TypeSharp.Tests;
 
 // RT-61: nullish and non-iterable sources in array spread, call spread, for...of and array rest throw a catchable
 // script TypeError (both ThrowOnNullishMemberRead modes); strings (by code point), Set, Map and generators iterate
-// in spread and rest; `"x" in <nullish or primitive>` is a TypeError. for...of over a generator stays a clear,
-// catchable error until lazy iteration exists (RT-64). Messages have no source text (V8 prints `x is not iterable`).
+// in spread and rest; `"x" in <nullish or primitive>` is a TypeError. for...of over a generator is lazy since
+// RT-52 (LazyForOfTests); until then it was a clear, catchable error. Messages have no source text (V8 prints `x is not iterable`).
 public sealed class IterationNullishTests
 {
     public static IEnumerable<object[]> Modes() => [[true], [false]];
@@ -184,15 +184,13 @@ public sealed class IterationNullishTests
         Assert.Contains("Execution limit exceeded", ex.Message, StringComparison.Ordinal);
     }
 
-    // ---- for...of over a generator: clear, catchable, documented (RT-64) ----
+    // ---- for...of over a generator is lazy since RT-52 (was a catchable TypeError, RT-61); see LazyForOfTests ----
 
     [Theory]
     [MemberData(nameof(Modes))]
-    public async Task ForOfOverAGeneratorIsAClearCatchableTypeError(bool mode)
+    public async Task ForOfOverAGeneratorRunsLazilyAndReturnsFromTheBody(bool mode)
     {
-        var result = await Run(Catching("for (const v of gen()) { return \"body\"; }"), mode);
-        Assert.StartsWith("TypeError:for...of over a generator is not supported yet", result);
-        Assert.Contains("[...generator]", result);
+        Assert.Equal("body", await Run(Catching("for (const v of gen()) { return \"body\"; }"), mode));
     }
 
     // ---- Array.from and the other builtins ----
