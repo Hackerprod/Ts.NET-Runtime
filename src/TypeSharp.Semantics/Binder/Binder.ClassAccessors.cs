@@ -64,6 +64,34 @@ public sealed partial class Binder
     private static bool DeclaresInstanceAccessors(TsClassType type) =>
         type.Properties.Values.Any(p => (p.HasGetter || p.HasSetter) && !p.IsStatic && !p.IsPrivateName);
 
+    // `S["lit"]` on a class name, where "lit" is a static member the class declares or inherits, is
+    // the same expression as `S.lit` (the runtime holds no class object to index). Any other key
+    // stays an element access.
+    private MemberAccessExpressionSyntax? StaticBracket(ExpressionSyntax expression)
+    {
+        if (expression is not IndexExpressionSyntax
+                { Object: IdentifierExpressionSyntax id, Index: LiteralExpressionSyntax { Token.Value: string key } index } access ||
+            index.Token.Kind != TokenKind.StringLiteral || key.StartsWith('#') ||
+            _symbolTable.Lookup(id.Name) is not ClassSymbol symbol || !DeclaresStatic(symbol.ClassType, key))
+            return null;
+        return new MemberAccessExpressionSyntax(id, key, access.IsNullConditional, access.Range)
+        {
+            ContinuesChain = access.ContinuesChain,
+            IsChainRoot = access.IsChainRoot
+        };
+    }
+
+    private static bool DeclaresStatic(TsClassType type, string name)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = type; current is { IsSourceClass: true } && seen.Add(current); current = current.BaseType)
+            if (current.Fields.TryGetValue(name, out var field) && field.IsStatic ||
+                current.Properties.TryGetValue(name, out var property) && property.IsStatic ||
+                current.Methods.TryGetValue(name, out var method) && method.IsStatic)
+                return true;
+        return false;
+    }
+
     private enum ClassMemberKind { Field, Accessor, Method }
 
     // TS2300 / TS2423 / TS2610 / TS2611: an accessor cannot share its name with a field or method,

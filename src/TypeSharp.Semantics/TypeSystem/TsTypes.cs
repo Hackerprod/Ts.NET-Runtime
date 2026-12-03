@@ -587,6 +587,8 @@ public sealed class TsClassType : TsType
     public bool IsAbstract { get; set; }
     /// <summary>RT-12: one of the compiler-provided Error family classes (Error, TypeError, ...), not a source declaration.</summary>
     public bool IsBuiltinError { get; init; }
+    /// <summary>RT-87: declared by a script class declaration, not a compiler-provided namespace.</summary>
+    internal bool IsSourceClass { get; set; }
 
     public TsClassType(string name)
     {

@@ -254,6 +254,11 @@ public sealed class ClassAccessorDispatchTests
             class C extends B { n: number = -1; get x(): number { return this.n; } set x(v: number) { this.n = v; } }
             export function run(): string { return "" + new C().bump(); }
             """, "100" },
+        { "static_bracket", """
+            class S { static f: number = 4; static n: number = 0; static get x(): number { return 3; } static set y(v: number) { S.n = v; } static get y(): number { return S.n; } static m(a: number): number { return a + S.f; } private static p: number = 9; static q(): number { return S["p"]; } }
+            class T extends S {}
+            export function run(): string { const a = S["x"] + T["x"] + S["f"]; S["y"] = 5; S["y"] += 2; S["y"]++; T["y"] ||= 40; S["f"] = 10; ++S["f"]; return a + " " + S.n + " " + S.f + " " + S["m"](1) + " " + T["m"](2) + " " + S.q() + " " + S?.["f"]; }
+            """, "10 8 11 12 13 9 11" },
     };
 
     [Theory, MemberData(nameof(Routes))]
@@ -280,6 +285,13 @@ public sealed class ClassAccessorDispatchTests
                 Assert.Equal("1,3,2f", Run(image));
             Assert.Equal("1,3,2f", Run(RoundTrip(image)));
         }
+    }
+
+    [Fact]
+    public void BracketAccessOfAnUndeclaredStaticKeyStaysUndefined()
+    {
+        var image = Compile("class S { static f: number = 4; } export function run(): string { const v: any = S[\"nope\"]; return String(v === undefined); }");
+        Assert.Equal("true", Run(image));
     }
 
     [Theory]

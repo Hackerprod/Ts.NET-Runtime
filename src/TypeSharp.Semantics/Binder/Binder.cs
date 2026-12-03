@@ -1645,6 +1645,7 @@ public sealed partial class Binder
         IReadOnlyList<SyntaxNode> classMembers)
     {
         classType.IndexSignatures.Clear();
+        classType.IsSourceClass = true;
         // Keep this nomination independent of ordinary type/accessor state, which
         // is updated in two passes and can merge a setter with its getter.
         if (classType.TypeParameters.Count == 0 && !_typedDotDeclarations.ContainsKey(classType))
@@ -2376,6 +2377,7 @@ public sealed partial class Binder
         if (baseTypeSyntax != null && (classType.BaseType == null || _hasPreparedErrorOwner))
             TrySetBaseType(classType, baseTypeSyntax, preserveExisting: classType.BaseType != null);
 
+        classType.IsSourceClass = true;
         var sym = new ClassSymbol(name, classType, range)
         {
             IsExported = isExported,
@@ -5129,7 +5131,9 @@ public sealed partial class Binder
             AwaitExpressionSyntax awaitExpr => BindAwait(awaitExpr),
             ObjectLiteralExpressionSyntax objLit => BindObjectLiteral(objLit),
             ArrayLiteralExpressionSyntax arrLit => BindArrayLiteral(arrLit),
-            IndexExpressionSyntax indexExpr => BindIndexExpression(indexExpr),
+            IndexExpressionSyntax indexExpr => StaticBracket(indexExpr) is { } named
+                ? BindMemberAccess(named)
+                : BindIndexExpression(indexExpr),
             LambdaExpressionSyntax lambda => BindInlineLambda(lambda),
             ClassExpressionSyntax classExpression => BindClassExpression(classExpression),
             AsExpressionSyntax asExpr => BindAsExpression(asExpr),
@@ -5660,9 +5664,10 @@ public sealed partial class Binder
         int firstCallDiagnostic = _diagnostics.All.Count;
         if (!tagged && TryBindHasOwnProperty(call) is { } hasOwnProperty)
             return hasOwnProperty;
-        var callee = call.Callee is not MemberAccessExpressionSyntax && IsDirectEnumReference(call.Callee)
-            ? RejectEnumReference(call.Callee, NumberConstantUse.Call)
-            : call.Callee is MemberAccessExpressionSyntax member
+        var calleeSyntax = StaticBracket(call.Callee) ?? call.Callee;
+        var callee = calleeSyntax is not MemberAccessExpressionSyntax && IsDirectEnumReference(calleeSyntax)
+            ? RejectEnumReference(calleeSyntax, NumberConstantUse.Call)
+            : calleeSyntax is MemberAccessExpressionSyntax member
             ? BindMemberAccess(member,
                 allowBuiltinNumberStaticCall: !tagged && !call.IsNullConditional && !member.IsNullConditional
                     && call.TypeArguments.Count == 0
@@ -6511,7 +6516,7 @@ public sealed partial class Binder
         return new BoundLiteralExpression(null, TsType.Any);
     }
 
-    private BoundNode BindWriteTarget(ExpressionSyntax target) => target is MemberAccessExpressionSyntax member
+    private BoundNode BindWriteTarget(ExpressionSyntax target) => (StaticBracket(target) ?? target) is MemberAccessExpressionSyntax member
         ? BindMemberAccess(member, constantUse: NumberConstantUse.Write)
         : IsDirectEnumReference(target)
             ? RejectEnumReference(target, NumberConstantUse.Write)
