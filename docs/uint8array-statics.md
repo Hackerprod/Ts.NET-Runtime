@@ -18,6 +18,7 @@
 - `instanceof` con esos nombres da el error genérico de `instanceof` sin clase.
 - Un estático guardado como valor (`const f = Uint8Array.from`) se ejecuta, mientras que JavaScript lanza `TypeError` al llamarlo sin receptor.
 - Si el constructor llega por una variable `let` o `var`, un parámetro o una propiedad, `of` y `from` no existen en él.
+- Un alias `const` importado de otro módulo, o inicializado con una expresión distinta del constructor o de otro alias (`Uint8Array as any`, un ternario), no tiene `of` ni `from`.
 - Los argumentos con spread se materializan antes de llegar a `of` o `from`, sin las cuotas anteriores.
 - Una función como fuente de `from` da un resultado vacío, mientras que JavaScript da tantos ceros como su aridad.
 - `Uint8Array["of"]` y `Uint8Array["from"]` son error de compilación (`Index must be numeric`), y `Array["from"]` compila pero da `undefined`.
