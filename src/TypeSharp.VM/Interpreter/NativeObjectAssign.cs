@@ -17,7 +17,9 @@ internal static partial class NativeObjectKeys
     private static bool IsTrackedFor(TsObject target, ExecutionContext context) =>
         target.OrdinaryObjectKeys is { } view && view.IsCurrent(context);
 
-    internal static TsValue InvokeAssign(TsValue[] args, ExecutionContext context)
+    // `targetSetter` (RT-87) runs a setter of the target's class for a key and reports whether it did.
+    internal static TsValue InvokeAssign(TsValue[] args, ExecutionContext context,
+        Func<string, TsValue, bool>? targetSetter = null)
     {
         context.CheckCancellation();
         if (args.Length == 0 || args[0] is TsNull or TsVoid) throw NullOrUndefined();
@@ -45,7 +47,7 @@ internal static partial class NativeObjectKeys
                     Key[] keys = CollectKeys(source, context, withValues: true);
                     Sort(keys, context);
                     foreach (var key in keys)
-                        Store(target, key.Text, key.Value ?? TsValue.Void, context);
+                        Store(target, key.Text, key.Value ?? TsValue.Void, context, targetSetter);
                 }
                 else
                 {
@@ -56,7 +58,7 @@ internal static partial class NativeObjectKeys
                         TsValue item = source.Array != null
                             ? source.Array.Get(i)
                             : TsValue.FromString(source.Text![i].ToString());
-                        Store(target, i.ToString(CultureInfo.InvariantCulture), item, context);
+                        Store(target, i.ToString(CultureInfo.InvariantCulture), item, context, targetSetter);
                     }
                 }
             }
@@ -68,12 +70,14 @@ internal static partial class NativeObjectKeys
         return args[0];
     }
 
-    private static void Store(TsObject target, string key, TsValue value, ExecutionContext context)
+    private static void Store(TsObject target, string key, TsValue value, ExecutionContext context,
+        Func<string, TsValue, bool>? targetSetter)
     {
         // A tracked target debits its own hash work inside SetField.
         if (!IsTrackedFor(target, context)) Debit(context, 1L + key.Length);
         else Debit(context, 1);
-        target.SetField(key, value, context);
+        if (targetSetter?.Invoke(key, value) != true)
+            target.SetField(key, value, context);
     }
 
     internal static TsValue InvokeHasOwn(TsValue[] args, ExecutionContext context)

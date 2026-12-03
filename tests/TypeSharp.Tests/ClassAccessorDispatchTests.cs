@@ -193,6 +193,33 @@ public sealed class ClassAccessorDispatchTests
             class D extends B { get length(): number { return 2; } }
             export function run(): string { const d: B = new D(); const u = new Uint8Array(new D()); return u.length + " " + d.length; }
             """, "2 2" },
+        { "object_assign_target", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); const r: any = Object.assign(a, { x: 3, z: 1 }, { x: 4 }); return a.n + " " + a.x + " " + a.z + " " + String(r === a) + " " + a.log; }
+            """, "4 4 1 true s3;s4;g;" },
+        { "object_assign_getter_only", """
+            class C { get x(): number { return 1; } }
+            export function run(): string { const a: any = new C(); try { Object.assign(a, { y: 2, x: 3 }); } catch (e: any) { return e.message + " " + a.y; } return "no"; }
+            """, "Cannot set property x of #<C> which has only a getter 2" },
+        { "computed_rest", """
+            class C { n: number = 1; log: string = ""; get x(): number { this.log += "g;"; return this.n; } set x(v: number) { this.log += "s" + v + ";"; this.n = v; } }
+            export function run(): string { const a: any = new C(); const k: string = "x"; const { [k]: v, ...rest } = a; return v + " " + JSON.stringify(Object.keys(rest)) + " " + a.log; }
+            """, "1 [\"n\",\"log\"] g;" },
+        { "call_getter_result", """
+            class C { n: number = 5; get f(): any { return (v: number) => v + this.n; } get g(): any { return 3; } }
+            interface I { f(v: number): number }
+            function h(i: I): number { return i.f(1); }
+            export function run(): string { const a: any = new C(); const c = new C(); let r = String(a.f(2)) + " " + String(c.f(3)) + " " + String(a["f"](4)); try { a.g(); } catch (e: any) { r += " " + String(e instanceof TypeError); } return r; }
+            """, "7 8 9 true" },
+        { "call_getter_result_override", """
+            class B { get f(): any { return (s: string) => "B" + s; } call(): string { return this.f("!"); } }
+            class D extends B { get f(): any { return (s: string) => "D" + s; } }
+            export function run(): string { const b: B = new D(); return b.f("?") + b.call(); }
+            """, "D?D!" },
+        { "tag_through_getter", """
+            class C { get t(): any { return (s: any, v: any) => "t" + v; } }
+            export function run(): string { const a: any = new C(); const k: string = "t"; const c = new C(); const d: C = c; return a.t`q${1}` + a[k]`q${2}` + d.t`q${3}` + d["t"]`q${4}`; }
+            """, "t1t2t3t4" },
     };
 
     [Theory, MemberData(nameof(Routes))]
@@ -276,6 +303,28 @@ public sealed class ClassAccessorDispatchTests
             ("base.ts", "export class B { n: number = 0; get x(): number { return 1; } set v(k: number) { this.n = k; } read(): number { const self: any = this; return self.x; } }"),
             ("child.ts", "import { B } from \"./base\"; export class C extends B { }"),
             ("app.ts", "import { C } from \"./child\"; class S extends C { read(): number { const self: any = this; return self.x; } } export function run(): string { " + body + " }")));
+    }
+
+    // These sites run the accessor from native code: the recursion is bounded by the native re-entry
+    // limit and by the real stack of the host thread.
+    [Theory]
+    [InlineData("set x(v: any) { Object.assign(this, { x: v }); }", "Object.assign(a, { x: 1 });")]
+    [InlineData("get x(): any { const k: string = \"x\"; const { [k]: v, ...r } = this as any; return v; }", "a.x;")]
+    [InlineData("get x(): any { return (this as any).x(); }", "a.x();")]
+    [InlineData("get x(): any { return (this as any).x`q`; }", "a.x`q`;")]
+    public void NativeReentryRecursionIsACatchableRangeError(string member, string use)
+    {
+        var image = Compile("class C { " + member + " } export function run(): string { const a: any = new C(); try { " + use +
+            " } catch (e: any) { return \"\" + (e instanceof RangeError); } return \"no\"; }");
+        Assert.Equal("true", Run(image));
+        foreach (int stack in new[] { 256 * 1024, 1024 * 1024 })
+        {
+            string? result = null;
+            var thread = new Thread(() => result = Run(image), stack);
+            thread.Start();
+            thread.Join();
+            Assert.Equal("true", result);
+        }
     }
 
     [Fact]

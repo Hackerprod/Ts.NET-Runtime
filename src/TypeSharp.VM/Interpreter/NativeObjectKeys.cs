@@ -32,12 +32,13 @@ internal static partial class NativeObjectKeys
     internal static Func<TsValue[], TsValue> StandaloneFor(string function) => _ =>
         throw Builtins.ArrayScriptError("TypeError", $"Object.{function} requires a live execution");
 
-    internal static TsValue InvokeNamed(string name, TsValue[] args, ExecutionContext context) => name switch
+    internal static TsValue InvokeNamed(string name, TsValue[] args, ExecutionContext context,
+        Func<string, TsValue, bool>? targetSetter = null) => name switch
     {
         Name => Invoke(args, context),
         ValuesName => InvokeValues(args, context),
         EntriesName => InvokeEntries(args, context),
-        AssignName => InvokeAssign(args, context),
+        AssignName => InvokeAssign(args, context, targetSetter),
         HasOwnName => InvokeHasOwn(args, context),
         FromEntriesName => InvokeFromEntries(args, context),
         _ => throw new InvalidOperationException($"Unknown object native '{name}'")

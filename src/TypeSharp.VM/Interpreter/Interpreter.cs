@@ -560,6 +560,10 @@ public sealed partial class Interpreter
                                     };
                                 }
                             }
+                            // RT-87: a getter read at a site without member proofs. A proved site keeps
+                            // refusing objects other than the allocation it names.
+                            else if (lookup == null && TryClassAccessor(receiver, key, module, out var tagAccessor))
+                                selected = ReadThroughGetter(tagAccessor, receiver, module, ctx, frame);
                             else selected = TsValue.Null;
                         }
                     }
@@ -1006,7 +1010,9 @@ public sealed partial class Interpreter
                     var restReceiver = frame.Pop();
                     if (restReceiver is TsVoid && ctx.ThrowOnNullishRead)
                         throw NullishReadError(restReceiver, raw);
-                    frame.Push(ReadObjectRestKey(restReceiver, raw, normalized));
+                    frame.Push(TryElementAccessor(restReceiver, raw, module, out _, out var restAccessor)
+                        ? ReadThroughGetter(restAccessor, restReceiver, module, ctx, frame)
+                        : ReadObjectRestKey(restReceiver, raw, normalized));
                     break;
                 }
 
@@ -2446,6 +2452,13 @@ public sealed partial class Interpreter
                     // RT-55 stage 2: a member call on a null/undefined receiver is a script TypeError.
                     if (callArgs.Length > 0 && callArgs[0] is TsNull or TsVoid)
                         throw NullishCallError(callArgs[0], calleeName);
+                    // RT-87: `o.f(...)` where `f` is an accessor of the receiver's class calls the getter's result.
+                    if (callArgs.Length > 0 && callArgs[0] is TsObjectValue { Value.HasClassAccessors: true } accessorReceiver &&
+                        TryClassAccessor(accessorReceiver, MemberSelector(calleeName), module, out var calledAccessor))
+                    {
+                        frame.Push(CallAccessorResult(calledAccessor, MemberSelector(calleeName), callArgs, module, ctx, frame));
+                        break;
+                    }
                     // A bare native Array call must not read or write the managed inline cache.
                     if (callArgs.Length > 0 && callArgs[0] is TsArrayValue &&
                         ResolveArrayRelative(operand, direct: false) is { } arrayRelative)
@@ -4782,7 +4795,7 @@ public sealed partial class Interpreter
             return NativeJsonParse.Parse(args, context, context.CanSelectObjectKeys(module));
         if (NativeObjectKeys.IsName(name))
             return context.CanSelectObjectKeys(module)
-                ? NativeObjectKeys.InvokeNamed(name, args, context)
+                ? NativeObjectKeys.InvokeNamed(name, args, context, AssignmentSetters(name, args, module, context, caller))
                 : NativeObjectKeys.StandaloneFor(name[NativeObjectKeys.Prefix.Length..])(args);
 
         if (name == NativeRegex.TestName)

@@ -39,6 +39,55 @@ public sealed partial class Interpreter
         return false;
     }
 
+    // The sites below run an accessor from native code, so each one is a native re-entry.
+    private TsValue InvokeAccessor(int ordinal, TsValue[] args, BytecodeModule module, ExecutionContext ctx, CallFrame caller)
+    {
+        var function = module.Functions[ordinal];
+        _profile.RecordCall(module.Name, function.Name);
+        return ExecuteManagedFrame(function, CreateCallFrame(function, caller, args, ctx), module, ctx);
+    }
+
+    private TsValue ReadThroughGetter(AccessorPair pair, TsValue receiver, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller) =>
+        pair.Getter < 0 ? TsValue.Void : InvokeAccessor(pair.Getter, [receiver], module, ctx, caller);
+
+    // "I::f" and "f" name the same member of the receiver.
+    private static string MemberSelector(string callee)
+    {
+        int at = callee.LastIndexOf("::", StringComparison.Ordinal);
+        return at < 0 ? callee : callee[(at + 2)..];
+    }
+
+    // The value the getter returns is called like a function held in a field.
+    private TsValue CallAccessorResult(AccessorPair pair, string name, TsValue[] args, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller)
+    {
+        if (ReadThroughGetter(pair, args[0], module, ctx, caller) is not TsFunctionValue callable)
+            throw Builtins.ArrayScriptError("TypeError", $"{name} is not a function");
+        var receiver = NativeDate.GetIntrinsicMethod(callable) is not null || NativeMap.IsIntrinsicReference(callable)
+            ? args[0] : null;
+        return TryInvokeStringCallable(callable, args.AsSpan(1), module, ctx, caller, out var text)
+            ? text : InvokeCallable(callable, args[1..], module, ctx, caller, receiver);
+    }
+
+    // Object.assign onto a class instance calls its setters; null when the target has no accessors.
+    private Func<string, TsValue, bool>? AssignmentSetters(string name, TsValue[] args, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller)
+    {
+        if (name != NativeObjectKeys.AssignName || args.Length == 0 ||
+            args[0] is not TsObjectValue { Value.HasClassAccessors: true } target)
+            return null;
+        return (key, value) =>
+        {
+            if (!TryClassAccessor(target, key, module, out var pair))
+                return false;
+            if (pair.Setter < 0)
+                throw GetterOnlyError(target, key);
+            InvokeAccessor(pair.Setter, [target, value], module, ctx, caller);
+            return true;
+        };
+    }
+
     // A typed access calls the accessor of the static class; the receiver's class may redeclare it.
     // The typed template tag lane holds the function itself instead of a call by name.
     private static bool TryOverriddenBody(BytecodeFunction body, TsValue receiver, BytecodeModule module, out int target)
