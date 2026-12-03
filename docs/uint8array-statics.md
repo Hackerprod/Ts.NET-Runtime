@@ -13,6 +13,7 @@
 ## Límites
 
 - Ese error cubre solo `new`: las anotaciones, interfaces, alias, `| null`, `as` y restricciones genéricas con esos nombres compilan como tipos opacos sin miembros.
+- `new` a través de un alias (`type X = Int8Array; new X()`) o de una subclase (`class V extends Float32Array {}; new V()`) sigue compilando.
 - Los usos como valor de esos nombres (`Int32Array.of`, `Float32Array.BYTES_PER_ELEMENT`) dan el error de símbolo no definido.
 - `instanceof` con esos nombres da el error genérico de `instanceof` sin clase.
 - Un estático guardado como valor (`const f = Uint8Array.from`) se ejecuta, mientras que JavaScript lanza `TypeError` al llamarlo sin receptor.
