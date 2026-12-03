@@ -459,8 +459,8 @@ public static class BytecodeCompiler
         var writer = new BytecodeWriter();
 
         var stringConstants = CollectStringConstants(function);
-        if (function.IsDispatchedAccessor)
-            stringConstants = [.. stringConstants, AccessorOperand.Dispatched];
+        if (function.AccessorMark is { } mark)
+            stringConstants = [.. stringConstants, mark];
         var intConstants = Array.Empty<long>();
         var doubleConstants = Array.Empty<double>();
         var decimalConstants = CollectDecimalConstants(function);

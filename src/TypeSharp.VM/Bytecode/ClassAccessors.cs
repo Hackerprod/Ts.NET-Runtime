@@ -15,6 +15,8 @@ internal sealed class ClassAccessors
 {
     private readonly BytecodeModule _module;
     private readonly Dictionary<string, Dictionary<string, AccessorPair>> _own = new(StringComparer.Ordinal);
+    // Names several modules declare with accessors of their own: one name, different classes.
+    private readonly HashSet<string> _shared = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, Dictionary<string, AccessorPair>?> _merged = new(StringComparer.Ordinal);
 
     internal ClassAccessors(BytecodeModule module)
@@ -23,9 +25,15 @@ internal sealed class ClassAccessors
         for (int i = 0; i < module.Functions.Length; i++)
         {
             var function = module.Functions[i];
-            if (Array.IndexOf(function.StringConstants, AccessorOperand.Dispatched) < 0)
-                continue;
             var name = function.Name;
+            if (Array.IndexOf(function.StringConstants, AccessorOperand.Dispatched) < 0)
+            {
+                if (name.Contains("::get:", StringComparison.Ordinal) || name.Contains("::set:", StringComparison.Ordinal))
+                    foreach (var constant in function.StringConstants)
+                        if (constant.StartsWith(AccessorOperand.SharedPrefix, StringComparison.Ordinal))
+                            _shared.Add(constant[AccessorOperand.SharedPrefix.Length..]);
+                continue;
+            }
             int at = name.IndexOf("::get:", StringComparison.Ordinal);
             bool getter = at >= 0;
             if (!getter)
@@ -105,7 +113,7 @@ internal sealed class ClassAccessors
         Dictionary<string, AccessorPair>? result = null;
         var current = typeName;
         int rows = _module.ClassLineage?.Rows.Count ?? 0;
-        for (int steps = 0; current.Length != 0 && steps <= rows; steps++)
+        for (int steps = 0; current.Length != 0 && steps <= rows && !_shared.Contains(current); steps++)
         {
             if (_own.TryGetValue(current, out var map))
             {

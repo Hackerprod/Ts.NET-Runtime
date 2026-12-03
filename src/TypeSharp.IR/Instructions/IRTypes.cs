@@ -37,6 +37,9 @@ internal static class TdzOperand
 internal static class AccessorOperand
 {
     internal const string Dispatched = "\u0001TSNET.RT87/accessor";
+    // Followed by the class name, on the accessors of a name that several modules declare: the table
+    // neither dispatches that name nor inherits through it (the lineage row stays for `instanceof`).
+    internal const string SharedPrefix = "\u0001TSNET.RT87/shared/";
 }
 
 // Internal value operand, outside the script identifier grammar. Not a
@@ -435,8 +438,8 @@ public sealed class FunctionIR
     public int LocalCount { get; set; }
     public bool IsAsync { get; set; }
     public bool IsGenerator { get; set; }
-    // RT-87: an instance accessor that objects of its class select by name at run time.
-    internal bool IsDispatchedAccessor { get; set; }
+    // RT-87: the AccessorOperand mark of an instance accessor; null for every other function.
+    internal string? AccessorMark { get; set; }
     internal bool UsesGeneratorRegions { get; set; }
     // Contains an optional chain guard: the bytecode compiler checks its stack joins (ChainDepthVerifier).
     internal bool HasOptionalChain { get; set; }
