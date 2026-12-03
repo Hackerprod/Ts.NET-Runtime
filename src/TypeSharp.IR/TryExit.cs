@@ -21,6 +21,8 @@ internal sealed class TryExitContext
     public bool HasFinally;
     public BasicBlock? Finally;
     public TryPhase Phase;
+    // try/catch/finally: a second handler covers the catch block, so a throw there still runs the finally.
+    public bool CatchProtected;
     // Completion record (kind + value slots), used when an exit leaves the try or catch block: the finally is
     // emitted once and dispatches on how it was entered.
     public bool UsesCompletion;
@@ -29,5 +31,5 @@ internal sealed class TryExitContext
     public readonly List<PendingExit> Exits = new();
 
     /// <summary>Handlers of this statement still installed at the current point.</summary>
-    public int ActiveHandlers => Phase == TryPhase.Body ? 1 : 0;
+    public int ActiveHandlers => (Phase == TryPhase.Body ? 1 : 0) + (CatchProtected ? 1 : 0);
 }

@@ -1834,20 +1834,26 @@ public sealed partial class IRGenerator
         var exitBlock = finallyBlock ?? afterBlock;
 
         // RT-73: return/break/continue leaving this statement go through the context: they pop the handlers
-        // still installed and, when there is a finally, run it with a completion record. Only a try/finally
-        // with such an exit in its try or catch block needs the record; any other keeps the legacy layout.
+        // still installed and, when there is a finally, run it with a completion record. A try/catch/finally
+        // always has one (a second handler covers the catch block, so a throw there still runs the finally); a
+        // try/finally without catch only when an exit leaves its try block, otherwise it keeps the legacy layout.
+        bool protectCatch = finallyBlock != null && tryStmt.CatchBlock != null;
         bool completion = finallyBlock != null
-            && (FinallyJumps.Leaves(tryStmt.TryBlock) || FinallyJumps.Leaves(tryStmt.CatchBlock));
+            && (protectCatch || FinallyJumps.Leaves(tryStmt.TryBlock));
         var ctx = new TryExitContext
         {
             HasCatch = tryStmt.CatchBlock != null,
             HasFinally = finallyBlock != null,
             Finally = finallyBlock,
-            UsesCompletion = completion
+            UsesCompletion = completion,
+            CatchProtected = protectCatch
         };
         if (completion)
             EnsureCompletionSlots(ctx);
         func.TryStack.Add(ctx);
+        var finallyHandler = protectCatch ? func.CreateBlock() : null;
+        if (finallyHandler != null)
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.EnterTry, finallyHandler.Id));
 
         // Protected region: the VM dispatches thrown values to handlerBlock
         // with the exception value pushed on a stack reset to EnterTry depth.
@@ -1856,6 +1862,8 @@ public sealed partial class IRGenerator
         if (!_currentBlock.EndsInBranch)
         {
             _currentBlock.Instructions.Add(new Instruction(Opcode.LeaveTry));
+            if (finallyHandler != null)
+                _currentBlock.Instructions.Add(new Instruction(Opcode.LeaveTry));
             EmitFinallyCompletion(ctx, ExitKinds.Normal);
             EmitBranch(exitBlock.Id);
         }
@@ -1885,8 +1893,17 @@ public sealed partial class IRGenerator
             GenerateStatement(tryStmt.CatchBlock);
             if (!_currentBlock.EndsInBranch)
             {
+                if (finallyHandler != null)
+                    _currentBlock.Instructions.Add(new Instruction(Opcode.LeaveTry));
                 EmitFinallyCompletion(ctx, ExitKinds.Normal);
                 EmitBranch(exitBlock.Id);
+            }
+            if (finallyHandler != null)
+            {
+                // A throw from the catch block lands here, with the finally handler popped by the dispatch.
+                _currentBlock = finallyHandler;
+                EmitFinallyCompletion(ctx, ExitKinds.Throw, storeExceptionOnStack: true);
+                EmitBranch(finallyBlock!.Id);
             }
         }
         else if (completion)
@@ -2026,14 +2043,11 @@ public sealed partial class IRGenerator
             _currentBlock = next;
         }
 
-        if (!ctx.HasCatch)
+        Test(ExitKinds.Throw, () =>
         {
-            Test(ExitKinds.Throw, () =>
-            {
-                EmitLoadLocal(ctx.ValueSlot);
-                EmitThrow();
-            });
-        }
+            EmitLoadLocal(ctx.ValueSlot);
+            EmitThrow();
+        });
         for (int i = 0; i < ctx.Exits.Count; i++)
         {
             var exit = ctx.Exits[i];
