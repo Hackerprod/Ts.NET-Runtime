@@ -35,7 +35,8 @@ Un patrón de arreglo (`const [a, b] = x`, `[a, b] = x`, patrones anidados y par
 
 - Desestructuración sin resto de una fuente `any` o de un generador: `const [a, b] = gen()` da `undefined` en los elementos simples (son lecturas por índice), mientras que el elemento resto sí itera (`[x, ...r]` da `r` correcto); lo mismo vale para un `Set`, un `Map` o una cadena de tipo `any`, una unión o un parámetro de callback sin tipo.
 - Con una fuente `Set`, `Map` o cadena de tipo estático, los valores por defecto y los destinos del patrón se evalúan después de tomar todos los elementos, y `const [a] = s` copia toda la colección antes de leer.
-- Una fuente `null` o `undefined` de tipo `Set`, `Map` o cadena lanza `null is not iterable` en lugar de `Cannot read properties of null (reading '0')`.
+- Una fuente `null` o `undefined` de tipo `Set`, `Map` o cadena lanza `TypeError` con el texto de la tabla (`null is not iterable`, `undefined is not iterable (...)`), también con `ThrowOnNullishMemberRead(false)` y con el patrón vacío `[]`.
+- Un patrón de arreglo que es propiedad de un patrón de objeto (`const { x: [a, b] } = o`, también en parámetros) o que está anidado en la cabecera de `for...of` se lee por índice: con un `Set` da `undefined` y con una cadena da unidades UTF-16.
 - `const [a, ...r] = null` con un elemento previo falla antes con `Cannot read properties of null (reading '0')` en vez de `null is not iterable`; sigue siendo `TypeError`. Con solo resto (`const [...r] = null`) el texto es el de la tabla.
 - `new P(...x)` con `x` igual a `null` no lanza.
 - `a.push(...iterable)`, `splice(i, n, ...iterable)` y `unshift(...iterable)` sobre un arreglo fallan con un error del anfitrión (`Receiver is not an array`) para cualquier iterable; `Math.max(...)`, `String.fromCharCode(...)` y las funciones del script sí funcionan.
