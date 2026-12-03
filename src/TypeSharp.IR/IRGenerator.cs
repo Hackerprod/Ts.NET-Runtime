@@ -1833,8 +1833,20 @@ public sealed partial class IRGenerator
         var afterBlock = func.CreateBlock();
         var exitBlock = finallyBlock ?? afterBlock;
 
-        // RT-73: break/continue leaving this statement pop the handlers still installed.
-        var ctx = new TryExitContext { HasCatch = tryStmt.CatchBlock != null, HasFinally = finallyBlock != null };
+        // RT-73: return/break/continue leaving this statement go through the context: they pop the handlers
+        // still installed and, when there is a finally, run it with a completion record. Only a try/finally
+        // with such an exit in its try or catch block needs the record; any other keeps the legacy layout.
+        bool completion = finallyBlock != null
+            && (FinallyJumps.Leaves(tryStmt.TryBlock) || FinallyJumps.Leaves(tryStmt.CatchBlock));
+        var ctx = new TryExitContext
+        {
+            HasCatch = tryStmt.CatchBlock != null,
+            HasFinally = finallyBlock != null,
+            Finally = finallyBlock,
+            UsesCompletion = completion
+        };
+        if (completion)
+            EnsureCompletionSlots(ctx);
         func.TryStack.Add(ctx);
 
         // Protected region: the VM dispatches thrown values to handlerBlock
@@ -1844,6 +1856,7 @@ public sealed partial class IRGenerator
         if (!_currentBlock.EndsInBranch)
         {
             _currentBlock.Instructions.Add(new Instruction(Opcode.LeaveTry));
+            EmitFinallyCompletion(ctx, ExitKinds.Normal);
             EmitBranch(exitBlock.Id);
         }
 
@@ -1871,11 +1884,22 @@ public sealed partial class IRGenerator
                 _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
             GenerateStatement(tryStmt.CatchBlock);
             if (!_currentBlock.EndsInBranch)
+            {
+                EmitFinallyCompletion(ctx, ExitKinds.Normal);
                 EmitBranch(exitBlock.Id);
+            }
+        }
+        else if (completion)
+        {
+            // try/finally without catch, completion shape: record the exception and go to the single finally.
+            EmitFinallyCompletion(ctx, ExitKinds.Throw, storeExceptionOnStack: true);
+            EmitBranch(finallyBlock!.Id);
         }
         else
         {
-            // try/finally without catch: run finally, then rethrow the value.
+            // try/finally without catch: run finally, then rethrow the value. This copy belongs to
+            // the exception path: its own return/break/continue leave through the enclosing statements.
+            func.TryStack.RemoveAt(func.TryStack.Count - 1);
             // A finally that can jump out of itself (return/break/continue) must not run with the
             // exception on the operand stack: the jump would unbalance it (TS4001), so it is spilled.
             if (FinallyJumps.Leaves(tryStmt.FinallyBlock))
@@ -1896,41 +1920,130 @@ public sealed partial class IRGenerator
                 EmitThrow();
             }
         }
-        func.TryStack.RemoveAt(func.TryStack.Count - 1);
+        if (func.TryStack.Count > 0 && ReferenceEquals(func.TryStack[^1], ctx))
+            func.TryStack.RemoveAt(func.TryStack.Count - 1);
 
         if (finallyBlock != null)
         {
+            // The finally body runs with this statement already popped: its own exits go to the outer ones
+            // and override the pending completion.
             _currentBlock = finallyBlock;
             GenerateStatement(tryStmt.FinallyBlock!);
             if (!_currentBlock.EndsInBranch)
-                EmitBranch(afterBlock.Id);
+            {
+                if (completion)
+                    EmitFinallyDispatch(ctx, func.TryStack.Count, afterBlock);
+                else
+                    EmitBranch(afterBlock.Id);
+            }
         }
 
         _currentBlock = afterBlock;
     }
 
-    /// <summary>
-    /// RT-73: leave the enclosing statements up to the target of a return/break/continue. A break or continue
-    /// that crosses try bodies pops their handlers (LeaveTry) so none stays installed on the frame.
-    /// </summary>
+    // ---- RT-73: structured exits (return / break / continue) out of try statements ----
+
+    private void EmitFinallyCompletion(TryExitContext ctx, int kind, bool storeExceptionOnStack = false)
+    {
+        if (!ctx.UsesCompletion)
+            return;
+        if (storeExceptionOnStack)
+            EmitStoreLocal(ctx.ValueSlot);
+        EmitLoadConst(kind);
+        EmitStoreLocal(ctx.KindSlot);
+    }
+
+    private void EnsureCompletionSlots(TryExitContext ctx)
+    {
+        if (ctx.KindSlot >= 0) return;
+        ctx.KindSlot = _tempCounter++;
+        ctx.ValueSlot = _tempCounter++;
+    }
+
     private void EmitExit(ExitKind kind, int target)
     {
-        if (kind is ExitKind.Return)
-        {
-            EmitReturn();
-            return;
-        }
-        if (kind is ExitKind.ReturnVoid)
-        {
-            EmitReturnVoid();
-            return;
-        }
         var func = _currentFunction!;
-        int floor = func.TargetTryDepth.GetValueOrDefault(target, 0);
-        for (int i = func.TryStack.Count - 1; i >= floor; i--)
-            for (int k = 0; k < func.TryStack[i].ActiveHandlers; k++)
+        EmitExit(kind, target, func.TryStack.Count - 1);
+    }
+
+    /// <summary>
+    /// Leave the try statements with index &lt;= <paramref name="from"/> up to the target of a return/break/continue
+    /// (a return leaves them all; for a return the value is on the stack). Handlers still installed are popped with
+    /// LeaveTry; at the first statement with a finally the exit is recorded in its completion record and branches
+    /// to the finally, which resumes it (through the same routine, one level further out) when it ends.
+    /// </summary>
+    private void EmitExit(ExitKind kind, int target, int from)
+    {
+        var func = _currentFunction!;
+        var stack = func.TryStack;
+        bool isReturn = kind is ExitKind.Return or ExitKind.ReturnVoid;
+        int floor = isReturn ? 0 : func.TargetTryDepth.GetValueOrDefault(target, 0);
+        int pops = 0;
+        for (int i = from; i >= floor; i--)
+        {
+            var ctx = stack[i];
+            pops += ctx.ActiveHandlers;
+            if (!ctx.HasFinally) continue;
+            if (!ctx.UsesCompletion)
+                throw new InvalidOperationException("RT-73: an exit crosses a try/finally that was not given a completion record");
+
+            int id = ctx.Exits.FindIndex(e => e.Kind == kind && e.Target == target);
+            if (id < 0) { ctx.Exits.Add(new PendingExit(kind, target)); id = ctx.Exits.Count - 1; }
+            if (kind == ExitKind.Return) EmitStoreLocal(ctx.ValueSlot);
+            for (int k = 0; k < pops; k++)
                 _currentBlock!.Instructions.Add(new Instruction(Opcode.LeaveTry));
+            EmitLoadConst(id + ExitKinds.FirstExit);
+            EmitStoreLocal(ctx.KindSlot);
+            EmitBranch(ctx.Finally!.Id);
+            return;
+        }
+
+        if (isReturn)
+        {
+            if (kind == ExitKind.Return) EmitReturn(); else EmitReturnVoid();
+            return;
+        }
+        for (int k = 0; k < pops; k++)
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LeaveTry));
         EmitBranch(target);
+    }
+
+    // End of a finally block entered through the completion shape: resume the recorded completion.
+    private void EmitFinallyDispatch(TryExitContext ctx, int outerDepth, BasicBlock afterBlock)
+    {
+        var func = _currentFunction!;
+        void Test(int kindId, Action arm)
+        {
+            var hit = func.CreateBlock();
+            var next = func.CreateBlock();
+            EmitLoadLocal(ctx.KindSlot);
+            EmitLoadConst(kindId);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.CmpEq_I32));
+            EmitBranchTrue(hit.Id);
+            EmitBranch(next.Id);
+            _currentBlock = hit;
+            arm();
+            _currentBlock = next;
+        }
+
+        if (!ctx.HasCatch)
+        {
+            Test(ExitKinds.Throw, () =>
+            {
+                EmitLoadLocal(ctx.ValueSlot);
+                EmitThrow();
+            });
+        }
+        for (int i = 0; i < ctx.Exits.Count; i++)
+        {
+            var exit = ctx.Exits[i];
+            Test(i + ExitKinds.FirstExit, () =>
+            {
+                if (exit.Kind == ExitKind.Return) EmitLoadLocal(ctx.ValueSlot);
+                EmitExit(exit.Kind, exit.Target, outerDepth - 1);
+            });
+        }
+        EmitBranch(afterBlock.Id);
     }
 
     private void GenerateExpression(BoundNode expr)

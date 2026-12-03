@@ -19,5 +19,15 @@ public sealed class TryBytecodeShapeTests
     [InlineData("class C { async m(x: number): Promise<number> { try { const v = await Promise.resolve(x); return v; } catch (e: any) { return -1; } } }\nexport async function main(): Promise<string> { return String(await new C().m(1)); }", "89B20F4C684B4309")]
     // generator with try/finally keeps its region mechanism
     [InlineData("function* g(): any { try { yield 1; yield 2; } finally { yield 3; } }\nexport function main(): string { const a: any[] = Array.from(g()); return a.join(','); }", "F8807E91A9CDEF6F")]
+    // exit-free try/catch/finally: both paths keep the legacy two-copy layout
+    [InlineData("export function main(): string { let s = ''; try { s += 'a'; } catch (e: any) { s += 'c'; } finally { s += 'f'; } return s; }", "8DB21CEA0652B21F")]
     public void ExitFreeCodeKeepsItsBytes(string source, string pin) => Assert.Equal(pin, TryScript.Hash(source));
+
+    // Size of the generated code (all functions, bytes). The completion shape emits the finally once and adds a
+    // short dispatch per distinct exit. Before RT-73 these two programs were 96 and 523 bytes (with the wrong
+    // semantics: the finally never ran on return): +71 bytes for one try/finally, about +122% for eight nested.
+    [Theory]
+    [InlineData("let n = 0;\nfunction f(): number { try { return 1; } finally { n++; } }\nexport function main(): string { return String(f()); }", 167)]
+    [InlineData("let n = 0;\nfunction f(): number { try { try { try { try { try { try { try { try { return 1; } finally { n++; } } finally { n++; } } finally { n++; } } finally { n++; } } finally { n++; } } finally { n++; } } finally { n++; } } finally { n++; } }\nexport function main(): string { return String(f()); }", 1161)]
+    public void CompletionShapeCodeSize(string source, int size) => Assert.Equal(size, TryScript.CodeSize(source));
 }
