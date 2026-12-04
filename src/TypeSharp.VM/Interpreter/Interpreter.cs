@@ -2261,6 +2261,11 @@ public sealed partial class Interpreter
                             superArgs[i] = frame.Pop();
                         frame.Push(InvokeSuperWithoutFunction(calleeName, superArgs, module));
                     }
+                    else if (IsSuperOfClassesWithoutConstructor(calleeName, module))
+                    {
+                        for (int i = 0; i < argCount; i++) frame.Pop();
+                        frame.Push(TsValue.Void);
+                    }
                     else
                     {
                         throw new InvalidOperationException($"Function '{calleeName}' not found");
@@ -6338,7 +6343,8 @@ public sealed partial class Interpreter
         if (cache.TryGetValue(instructionOffset, out calleeIndex))
             return true;
         if (!module.FunctionIndex.TryGetValue(calleeName, out calleeIndex) &&
-            !TryResolveSuperCallee(calleeName, module, out calleeIndex))
+            !TryResolveSuperCallee(calleeName, module, out calleeIndex) &&
+            !TryResolveInheritedConstructor(calleeName, module, out calleeIndex))
             return false;
         cache.TryAdd(instructionOffset, calleeIndex);
         return true;
@@ -6353,6 +6359,22 @@ public sealed partial class Interpreter
         calleeIndex = module.Methods.ResolveSuper(find, type, member);
         return calleeIndex >= 0;
     }
+
+    // RT-97: only `super()` calls a "Class::.ctor" by name. When Class declares none, the call is the
+    // one of its nearest ancestor with a constructor, and nothing when the whole chain has none.
+    private static bool TryResolveInheritedConstructor(string operand, BytecodeModule module, out int calleeIndex)
+    {
+        calleeIndex = ResolveMissingConstructor(operand, module);
+        return calleeIndex >= 0;
+    }
+
+    private static bool IsSuperOfClassesWithoutConstructor(string operand, BytecodeModule module) =>
+        ResolveMissingConstructor(operand, module) == ClassMethods.NoConstructor;
+
+    private static int ResolveMissingConstructor(string operand, BytecodeModule module) =>
+        operand.EndsWith(ClassMethods.ConstructorSuffix, StringComparison.Ordinal)
+            ? module.Methods.ResolveConstructor(operand[..^ClassMethods.ConstructorSuffix.Length])
+            : ClassMethods.UnknownConstructor;
 
     // A spread `super` call passes the receiver and one array with the rest of the arguments.
     private TsValue[] SpreadSuperArguments(string operand, TsValue[] args) =>

@@ -18,6 +18,16 @@ El binder sintetiza `constructor(...parámetros de la base) { super(...); <inici
 
 También funciona con la base declarada después, entre módulos y con `new f(3)` sobre un valor de clase. Orden de ejecución, como en JavaScript: inicializadores de A, cuerpo del constructor de A, inicializadores de B, inicializadores de C. Los parámetros reenviados conservan nombre, tipo, valor por defecto y opcionalidad de la base, así que los diagnósticos dicen `parameter 'x'`.
 
+## `super()` hacia una base sin constructor
+
+Una base sin constructor propio ni heredado y sin inicializadores de instancia no tiene función `A::.ctor`, y `super(...)` hacia ella evalúa sus argumentos y no ejecuta nada.
+
+La VM lo decide en cada llamada con las listas de clases de la imagen (ver [`member-calls.md`](member-calls.md)): sube por la cadena desde la base escrita, ejecuta el primer constructor que encuentre y no hace nada cuando la cadena termina en una clase que no extiende nada, así que el bytecode del `super()` no depende de que la base tenga constructor.
+
+Una recarga que cambia los constructores de un módulo cuya fuente no cambió, sus parámetros o los constructores base a los que llaman, sustituye también ese módulo.
+
+Mientras algún módulo tiene cambios pendientes, una recarga notifica por `ReloadError` cada módulo con clases que heredan de otro módulo cuyos constructores no coinciden con la compilación de las fuentes en ejecución, o, si estas ya no compilan juntas, cada uno de esos módulos que está pendiente o hereda de uno que lo está.
+
 ## Diseño
 
 Sin cambios en el IR ni en la VM. `Binder.PreDeclareImplicitConstructors` registra, tras la predeclaración de miembros y antes de ligar cuerpos, el constructor implícito de cada clase sin constructor propio (primero la base, de modo recursivo), de modo que `new B(..)` y una clase derivada declarada antes que su base ven el mismo constructor sea cual sea el orden de declaración. El ligado del cuerpo añade después la función `B::.ctor` real con los mismos parámetros. `BindNew` toma tipos esperados y aridad de `InheritedConstructor`, no solo de `Constructor`.
@@ -40,3 +50,8 @@ El bytecode es idéntico cuando ninguna clase derivada sin constructor tiene un 
 - Bases genéricas: los tipos reenviados son los `T` sin sustituir (`new B<string>(5)` se acepta); `class B extends A<string> {}` tiene problemas de acceso a miembros.
 - Los constructores `protected`/`private` y los decoradores de la base no tienen tratamiento especial. Los constructores de clases del anfitrión no se tocan (solo ancestros de script).
 - `super(...xs)` con spread no está soportado.
+- `super()` hacia una base sin constructor lanza `Function 'A::.ctor' not found` cuando el nombre de la base o de un antecesor sin constructor se declara más de una vez en la compilación.
+- `super()` hacia una base sin constructor lanza ese mismo error cuando la cadena pasa por una base genérica con argumentos.
+- `super()` hacia una base sin constructor de una imagen anterior a las listas de clases lanza ese mismo error.
+- Una clase que extiende otra declarada más abajo en el archivo no lanza `ReferenceError` en su `super()` como en node.
+- Un módulo notificado por cambios pendientes conserva sus constructores, así que hasta recargar los pendientes `new` puede no ejecutar el constructor de una base.

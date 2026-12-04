@@ -1166,7 +1166,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 DuplicateClassValidator.Validate(newModules.Values.Select(
                     module => new DuplicateClassValidator.ModuleImage(module.Name, module.FilePath, module.Bytecode)));
                 var unmatched = previous == null
-                    ? (Names: new List<string>(), Pending: "")
+                    ? (Supers: new List<string>(), Constructors: new List<string>(), Pending: "")
                     : await UnmatchedSuperCallsAsync(newModules, cancellationToken);
                 var candidate = new RuntimeGeneration(genId, newModules, candidateOrder);
 
@@ -1196,11 +1196,16 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
                         $"Module '{name}' has pending source changes and its class lineage or member marks differ from " +
                         "the running ones; reload it, until then its classes keep the running ones"));
-                foreach (var name in unmatched.Names.Except(outdated))
+                foreach (var name in unmatched.Supers.Except(outdated))
                     ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
                         $"Module '{name}' has 'super' calls that cannot be matched to the running modules while " +
                         $"source changes are pending in {unmatched.Pending}; reload them, until then those calls " +
                         "may not run the method their source names"));
+                foreach (var name in unmatched.Constructors.Except(outdated).Except(unmatched.Supers))
+                    ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
+                        $"Module '{name}' has class constructors that cannot be matched to the running modules while " +
+                        $"source changes are pending in {unmatched.Pending}; reload them, until then `new` may not " +
+                        "run the base constructors as their source implies"));
 
                 Debug.WriteLine($"[HotReload] Reloaded {Path.GetFileName(filePath)} (gen {genId})");
                 return true;
@@ -1293,6 +1298,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 ClassAccessors.Marks(module.Bytecode).SetEquals(ClassAccessors.Marks(recompiled.Bytecode)) &&
                 !SharedNameMarksDiffer(module.Bytecode, recompiled.Bytecode) &&
                 SuperSites(module.Bytecode).SequenceEqual(SuperSites(recompiled.Bytecode)) &&
+                Constructors(module.Bytecode).SequenceEqual(Constructors(recompiled.Bytecode)) &&
                 module.Bytecode.Methods.Classes.Count == recompiled.Bytecode.Methods.Classes.Count &&
                 !module.Bytecode.Methods.Classes.Except(recompiled.Bytecode.Methods.Classes).Any())
                 continue;
@@ -1318,17 +1324,52 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             function.StringConstants.Where(MethodOperand.IsSuper).Order(StringComparer.Ordinal)))
         .Order(StringComparer.Ordinal);
 
+    // RT-97: the constructors of a module and the base constructors each calls. With the same source
+    // they differ only because a class of another module gained, lost or changed its constructor.
+    private static IEnumerable<string> Constructors(BytecodeModule module) => module.Functions
+        .Where(function => function.Name.EndsWith(ClassMethods.ConstructorSuffix, StringComparison.Ordinal))
+        .Select(function => $"{function.Name}\0{function.ParameterCount}\0{function.RestParameterIndex}\0" +
+            string.Join("\0", function.StringConstants
+                .Where(constant => constant.EndsWith(ClassMethods.ConstructorSuffix, StringComparison.Ordinal))
+                .Order(StringComparer.Ordinal)))
+        .Order(StringComparer.Ordinal);
+
+    // A class of the module extends one the module does not declare, or a repeated name hides which.
+    private static bool InheritsAcrossModules(BytecodeModule module) => module.Methods.Classes.Any(entry =>
+        entry.Value == MethodOperand.SharedClass || entry.Value == MethodOperand.DerivedClass &&
+        !module.Methods.Classes.ContainsKey(module.ClassLineage?.BaseOf(entry.Key) ?? ""));
+
+    // The module and every module declaring a base, direct or not, of one of its classes.
+    private static IEnumerable<string> InheritanceModules(TsModule module, Dictionary<string, TsModule> modules)
+    {
+        var found = new HashSet<string>(StringComparer.Ordinal);
+        var next = new Queue<TsModule>([module]);
+        while (next.TryDequeue(out var current))
+        {
+            if (!found.Add(current.Name))
+                continue;
+            foreach (var row in current.Bytecode.ClassLineage?.Rows ?? [])
+                foreach (var other in modules.Values)
+                    if (other.Bytecode.Methods.Classes.ContainsKey(row.Base))
+                        next.Enqueue(other);
+        }
+        return found;
+    }
+
     // RT-97: while a module runs an image of a source other than the one on disk, a reload compiles
-    // against a source that is not running. The `super` calls of a generation are right when compiling
-    // the sources its images come from yields them; returns the modules for which that does not hold,
-    // all of those with `super` calls when these sources no longer compile together.
-    private async Task<(List<string> Names, string Pending)> UnmatchedSuperCallsAsync(
+    // against a source that is not running. The `super` calls and constructors of a generation are
+    // right when compiling the sources its images come from yields them; returns the modules for which
+    // that does not hold, all of those with `super` calls or classes inheriting across modules when
+    // these sources no longer compile together.
+    private async Task<(List<string> Supers, List<string> Constructors, string Pending)> UnmatchedSuperCallsAsync(
         Dictionary<string, TsModule> modules, CancellationToken cancellationToken)
     {
-        var unmatched = new List<string>();
-        var users = modules.Values.Where(module => SuperSites(module.Bytecode).Any()).ToArray();
+        var supers = new List<string>();
+        var constructors = new List<string>();
+        var users = modules.Values.Where(module =>
+            SuperSites(module.Bytecode).Any() || InheritsAcrossModules(module.Bytecode)).ToArray();
         if (users.Length == 0)
-            return (unmatched, "");
+            return (supers, constructors, "");
         var running = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var pending = new List<string>();
         foreach (var module in modules.Values)
@@ -1340,7 +1381,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 pending.Add(module.Name);
         }
         if (pending.Count == 0)
-            return (unmatched, "");
+            return (supers, constructors, "");
         var compilation = CreateCompilation(
             modules.Values.Select(module => Path.GetFullPath(module.FilePath)).ToArray(), running);
         var compiled = compilation.Compile();
@@ -1349,10 +1390,15 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             var fullPath = Path.GetFullPath(module.FilePath);
             var expected = compilation.Diagnostics.HasErrors ? null : compiled.Values.FirstOrDefault(candidate =>
                 string.Equals(Path.GetFullPath(candidate.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase));
-            if (expected == null || !SuperSites(module.Bytecode).SequenceEqual(SuperSites(expected.Bytecode)))
-                unmatched.Add(module.Name);
+            if (SuperSites(module.Bytecode).Any() &&
+                (expected == null || !SuperSites(module.Bytecode).SequenceEqual(SuperSites(expected.Bytecode))))
+                supers.Add(module.Name);
+            if (InheritsAcrossModules(module.Bytecode) && (expected == null
+                    ? InheritanceModules(module, modules).Any(name => pending.Contains(name))
+                    : !Constructors(module.Bytecode).SequenceEqual(Constructors(expected.Bytecode))))
+                constructors.Add(module.Name);
         }
-        return (unmatched, string.Join(", ", pending.Order(StringComparer.Ordinal).Select(name => $"'{name}'")));
+        return (supers, constructors, string.Join(", ", pending.Order(StringComparer.Ordinal).Select(name => $"'{name}'")));
     }
 
     // Only functions both images have: methods a pending edit adds or removes are not a difference.

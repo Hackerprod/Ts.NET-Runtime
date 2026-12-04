@@ -110,6 +110,36 @@ internal sealed class ClassMethods
         return NoSuperMethod;
     }
 
+    // Results of ResolveConstructor that are not a function ordinal: the chain has no constructor, or
+    // the image cannot tell.
+    internal const int NoConstructor = -1, UnknownConstructor = -2;
+
+    // RT-97: the constructor a `super()` naming `type` runs when no function "type::.ctor" exists: a
+    // class without a constructor passes the call to its base. Only classes the image can vouch for
+    // are followed.
+    internal int ResolveConstructor(string type)
+    {
+        var current = type;
+        for (int steps = 0; steps <= _classes.Count; steps++)
+        {
+            if (!_classes.TryGetValue(current, out var kind) || kind == MethodOperand.SharedClass)
+                break;
+            if (_module.FunctionIndex.TryGetValue(current + ConstructorSuffix, out int ordinal))
+                return ordinal;
+            if (kind == MethodOperand.RootClass)
+                return NoConstructor;
+            if (kind == MethodOperand.DerivedClass)
+                current = _module.ClassLineage?.BaseOf(current) ?? "";
+            else if (MethodOperand.ErrorNamedBaseOf(kind) is { } named)
+                current = named;
+            else
+                break;
+        }
+        return UnknownConstructor;
+    }
+
+    internal const string ConstructorSuffix = "::.ctor";
+
     // The function of that name unless it is a static method.
     private int Unmarked(string name) =>
         _module.FunctionIndex.TryGetValue(name, out int ordinal) && !_module.Functions[ordinal].IsMarkedStaticMethod
