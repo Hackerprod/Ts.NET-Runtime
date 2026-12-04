@@ -289,6 +289,7 @@ public sealed partial class Interpreter
         var ctx = context ?? CreateContext();
         var previousKeysImage = ctx.ObjectKeysImage;
         ctx.ObjectKeysImage = selectsObjectKeys ? module : null;
+        ctx.Heap.EnterExecution();
         try
         {
             if (!module.FunctionIndex.TryGetValue(entryPoint, out int funcIdx))
@@ -320,6 +321,7 @@ public sealed partial class Interpreter
         }
         finally
         {
+            ctx.Heap.LeaveExecution();
             ctx.ObjectKeysImage = previousKeysImage;
             if (ownsContext)
                 ctx.Dispose();
@@ -1898,6 +1900,7 @@ public sealed partial class Interpreter
                         int i = idx.Value;
                         if (i >= 0 && i < arrVal.Value.Count && !arrVal.Value.IsHole(i))
                         {
+                            arrVal.Value.ChargeGrowthTo(ctx.Heap);
                             arrVal.Value.DeleteAt(i);
                             deleted = true;
                         }
@@ -2916,7 +2919,7 @@ public sealed partial class Interpreter
                     int capacity = ReadInt32(bytecode, ref frame.InstructionPointer);
                     var arr = ctx.Heap.AllocateArray(capacity);
                     for (int i = capacity - 1; i >= 0; i--)
-                        arr.Set(i, frame.Pop());
+                        arr.SetLiteralSlot(i, frame.Pop());
                     frame.Push(new TsArrayValue(arr));
                     break;
                 }
@@ -2927,6 +2930,7 @@ public sealed partial class Interpreter
                     var target = frame.Pop();
                     if (target is not TsArrayValue arrayValue)
                         throw new InvalidOperationException("Array append requires an array target");
+                    arrayValue.Value.ChargeGrowthTo(ctx.Heap);
                     arrayValue.Value.Add(value);
                     ctx.CheckMemory();
                     break;
@@ -2938,6 +2942,7 @@ public sealed partial class Interpreter
                     var target = frame.Pop();
                     if (target is not TsArrayValue arrayValue)
                         throw new InvalidOperationException("Array spread requires an array target");
+                    arrayValue.Value.ChargeGrowthTo(ctx.Heap);
                     AppendSpread(arrayValue.Value, MaterializeIterable(source, module, ctx, frame));
                     ctx.CheckMemory();
                     break;
@@ -3065,7 +3070,10 @@ public sealed partial class Interpreter
                         break;
                     }
                     if (target is TsArrayValue arrVal)
+                    {
+                        arrVal.Value.ChargeGrowthTo(ctx.Heap);
                         JsArrayIndex.Write(arrVal.Value, index, value);
+                    }
                     else if (target is TsUint8ArrayValue bytesVal)
                         Uint8ArrayOperations.WriteElement(bytesVal, index, value, Uint8ArrayConversion(module, ctx, frame));
                     else if (target is TsMapValue map)
@@ -3847,6 +3855,7 @@ public sealed partial class Interpreter
         }
         var arr = receiver.Value;
         var callback = args.Length > 1 ? args[1] : null;
+        if (name == "Array::sort") arr.ChargeGrowthTo(ctx.Heap); // its write-back may extend a shortened array
 
         // Array element callbacks have three positional arguments and an independent thisArg.
         TsValue InvokeElement(TsValue value, int index)
@@ -4074,7 +4083,7 @@ public sealed partial class Interpreter
 
                         // A comparator that throws must not unwind through the BCL sort (it wraps and rethrows at
                         // every nesting level, which costs C# stack): record it, finish the sort, rethrow after.
-                        TsThrownException? comparatorThrew = null;
+                        Exception? comparatorThrew = null;
                         defined.Sort((a, b) =>
                         {
                             if (comparatorThrew != null) return 0;
@@ -4084,7 +4093,7 @@ public sealed partial class Interpreter
                                 var order = double.IsNaN(result) ? 0 : Math.Sign(result);
                                 return order != 0 ? order : a.Index.CompareTo(b.Index);
                             }
-                            catch (TsThrownException thrown) { comparatorThrew = thrown; return 0; }
+                            catch (Exception thrown) when (LeavesTheSortUnwrapped(thrown)) { comparatorThrew = thrown; return 0; }
                         });
                         if (comparatorThrew != null)
                             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(comparatorThrew).Throw();
@@ -4110,7 +4119,7 @@ public sealed partial class Interpreter
                 {
                     try
                     {
-                        TsThrownException? comparatorThrew = null;
+                        Exception? comparatorThrew = null;
                         Array.Sort(items, (a, b) =>
                         {
                             if (comparatorThrew != null) return 0;
@@ -4124,7 +4133,7 @@ public sealed partial class Interpreter
                                 var result = AsFloat64(Invoke(callback, a, b));
                                 return double.IsNaN(result) ? 0 : Math.Sign(result);
                             }
-                            catch (TsThrownException thrown) { comparatorThrew = thrown; return 0; }
+                            catch (Exception thrown) when (LeavesTheSortUnwrapped(thrown)) { comparatorThrew = thrown; return 0; }
                         });
                         if (comparatorThrew != null)
                             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(comparatorThrew).Throw();
@@ -4190,6 +4199,12 @@ public sealed partial class Interpreter
                 throw new InvalidOperationException($"Unknown intrinsic '{name}'");
         }
     }
+
+    // A script throw and a refused allocation reach the caller of sort as themselves; the CLR would wrap
+    // either in its own "Failed to compare two elements" exception.
+    private static bool LeavesTheSortUnwrapped(Exception thrown) =>
+        thrown is TsThrownException ||
+        thrown is InvalidOperationException && thrown.Message.StartsWith("Memory limit exceeded", StringComparison.Ordinal);
 
     private static bool TrySortDefaultPrimitives(TsArray array)
     {
@@ -4897,6 +4912,10 @@ public sealed partial class Interpreter
     private TsValue InvokeSelectedBuiltin(string name, Func<TsValue[], TsValue> builtin, TsValue[] args,
         BytecodeModule module, ExecutionContext context, CallFrame caller, bool typedOperands = false)
     {
+        // Array builtins mutate their first operand (push, unshift, splice and fill among them).
+        if (args.Length > 0 && args[0] is TsArrayValue receiver)
+            receiver.Value.ChargeGrowthTo(context.Heap);
+
         if (name == "BigInt")
             return InvokeBigInt(NativeBigInt.Root, args, module, context, caller);
 

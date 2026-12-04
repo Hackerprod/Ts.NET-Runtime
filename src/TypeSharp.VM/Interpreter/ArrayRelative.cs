@@ -21,6 +21,7 @@ public sealed partial class Interpreter
             throw Builtins.ArrayScriptError("TypeError", "Array relative method requires a native Array receiver");
 
         var array = receiver.Value;
+        array.ChargeGrowthTo(context.Heap); // copyWithin may extend a shortened array
         int length = array.Count;
         double first = AbsolutePosition(ArrayCopyArg(args, 1));
         if (operation == ArrayRelativeKind.At)

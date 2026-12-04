@@ -23,17 +23,25 @@ public sealed partial class TsArray
     // Allocation provenance must survive legacy growth clearing BufferCharge.
     // Subsequent initialization or range mutation must never mint it.
     private readonly BufferCharge _ordinaryAllocation;
+    // The ledger that pays for growth: the allocating heap, or the one whose script last mutated the array.
+    private TsHeap? _growthHeap;
 
     internal TsArray(int capacity, TsHeap owner) : this(capacity)
     {
         _ordinaryAllocation = _elementCharge = new BufferCharge(owner);
+        _growthHeap = owner;
     }
+
+    // An array that a script is about to mutate is charged to that script's ledger from now on, whoever
+    // created it. This grants no ordinary provenance.
+    internal void ChargeGrowthTo(TsHeap heap) => _growthHeap = heap;
 
     private TsArray(TsValue[] elements, bool[]? presence, int count, TsHeap owner, bool ordinaryAllocation = true)
     {
         _elements = elements;
         _presence = presence;
         _count = count;
+        _growthHeap = owner;
         _elementCharge = new BufferCharge(owner);
         if (ordinaryAllocation) _ordinaryAllocation = _elementCharge;
         if (presence != null) _presenceCharge = new BufferCharge(owner);
@@ -246,6 +254,7 @@ public sealed partial class TsArray
             _presenceCharge = new BufferCharge(heap);
         }
         _count = newCount;
+        _growthHeap = heap;
         if (delta != 0) heap.AccountArrayBuffers(delta);
 
         // Once Count publishes a shrink, these slots are dead. Finish bounded

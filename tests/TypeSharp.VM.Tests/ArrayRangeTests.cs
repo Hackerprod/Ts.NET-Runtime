@@ -426,8 +426,8 @@ public sealed class ArrayRangeTests(ITestOutputHelper output)
         var vm = NewVm();
         using var ctx = vm.CreateContext();
         var a = Dense(512, backing: ctx.Heap.AllocateArray(512));
-        a.Value.DeleteAt(5); // Legacy-created bitmap was not charged.
-        Assert.Equal(4160,ctx.Heap.LogicalBytes);
+        a.Value.DeleteAt(5); // RT-85: the bitmap of an owned array is paid when it is created.
+        Assert.Equal(4160 + 512,ctx.Heap.LogicalBytes);
         vm.Execute(image,"grow",[a,TsValue.FromInt32(512)],ctx);
         Assert.Equal(9376,ctx.Heap.LogicalBytes);
         Assert.Equal(2,ctx.Heap.ArraysCreated); // initial plus removed empty array
@@ -446,7 +446,7 @@ public sealed class ArrayRangeTests(ITestOutputHelper output)
         while (a.Value.Count < 2048) a.Value.Add(TsValue.Void);
         vm.Execute(image,"grow",[a,TsValue.FromInt32(2048)],next);
         Assert.Equal(96 + (8 + 1) * 4096,next.Heap.LogicalBytes); // no stale credit after reset
-        output.WriteLine($"Retained accounting: 4160 -> 9376 -> 9376 -> 9526 -> 18838; reset and growth -> {next.Heap.LogicalBytes}.");
+        output.WriteLine($"Retained accounting: 4672 -> 9376 -> 9376 -> 9526 -> 18838; reset and growth -> {next.Heap.LogicalBytes}.");
     }
 
     [Fact]

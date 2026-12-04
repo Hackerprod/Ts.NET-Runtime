@@ -634,7 +634,7 @@ public sealed partial class TsArray
     {
         CheckTemplateWrite();
         if (index < 0) return;
-        EnsureCapacity(index + 1);
+        EnsureCapacity(index + 1L, needsPresence: index >= _count);
         if (index >= _count)
         {
             var presence = EnsurePresence();
@@ -654,7 +654,7 @@ public sealed partial class TsArray
     public void Add(TsValue value)
     {
         CheckTemplateWrite();
-        EnsureCapacity(_count + 1);
+        EnsureCapacity(_count + 1L);
         if (_presence != null) _presence[_count] = true;
         _elements[_count++] = value;
     }
@@ -683,7 +683,7 @@ public sealed partial class TsArray
         CheckTemplateWrite();
         if (index < 0) index = 0;
         if (index > _count) index = _count;
-        EnsureCapacity(_count + 1);
+        EnsureCapacity(_count + 1L);
         Array.Copy(_elements, index, _elements, index + 1, _count - index);
         _elements[index] = value;
         if (_presence != null)
@@ -711,7 +711,7 @@ public sealed partial class TsArray
     {
         CheckTemplateWrite();
         if (index < 0) return;
-        EnsureCapacity(index + 1);
+        EnsureCapacity(index + 1L, needsPresence: true);
         var presence = EnsurePresence();
 
         if (index >= _count)
@@ -737,33 +737,97 @@ public sealed partial class TsArray
         if (_presence != null) Array.Reverse(_presence, 0, _count);
     }
 
-    private void EnsureCapacity(int required)
+    private void EnsureCapacity(long required, bool needsPresence = false)
     {
-        if (required <= _elements.Length) return;
-        int newCapacity = Math.Max(_elements.Length * 2, required);
-        var newElements = new TsValue[newCapacity];
-        Array.Copy(_elements, newElements, _count);
-        _elements = newElements;
-        _elementCharge = default; // Legacy growth does not charge its replacement.
-        if (_presence != null)
+        if (required > _elements.Length) Grow(required, needsPresence);
+    }
+
+    // RT-85: an array with a growth heap pays for its replacement buffers before they exist. Both are
+    // allocated before either is published, so a refusal leaves the array as it was.
+    private void Grow(long required, bool needsPresence)
+    {
+        if (required > Array.MaxLength)
+            throw new InvalidOperationException("Array length exceeds the supported range");
+
+        var heap = _growthHeap;
+        bool withPresence = _presence != null || needsPresence;
+        int capacity;
+        long delta = 0;
+        if (heap == null)
         {
-            var newPresence = new bool[newCapacity];
-            Array.Copy(_presence, newPresence, _count);
-            _presence = newPresence;
-            _presenceCharge = default;
+            capacity = (int)Math.Min(Array.MaxLength, Math.Max(2L * _elements.Length, required));
         }
+        else
+        {
+            long perSlot = ElementBytes + (withPresence ? 1 : 0);
+            long held = (_elementCharge.IsCurrent(heap) ? ElementBytes * _elements.Length : 0) +
+                (_presenceCharge.IsCurrent(heap) ? _presence?.LongLength ?? 0 : 0);
+            capacity = PlanCapacity(_elements.Length, required, perSlot, held, heap.ArrayHeadroom);
+            delta = checked(perSlot * capacity - held);
+        }
+
+        var elements = new TsValue[capacity];
+        Array.Copy(_elements, elements, _count);
+        bool[]? presence = null;
+        if (withPresence)
+        {
+            presence = new bool[capacity];
+            if (_presence != null) Array.Copy(_presence, presence, _count);
+            else Array.Fill(presence, true, 0, _count);
+        }
+
+        _elements = elements;
+        _presence = presence;
+        _elementCharge = heap == null ? default : new BufferCharge(heap);
+        _presenceCharge = heap == null || presence == null ? default : new BufferCharge(heap);
+        heap?.AccountArrayBuffers(delta);
+    }
+
+    /// <summary>
+    /// The capacity a charged array grows to: double, or an eighth more when the quota cannot take the
+    /// double, and never less than <paramref name="required"/>. Only the bytes above <paramref name="held"/>,
+    /// which the array has already paid for, have to fit in <paramref name="headroom"/>.
+    /// </summary>
+    internal static int PlanCapacity(int current, long required, long perSlot, long held, long headroom)
+    {
+        if (required > Array.MaxLength)
+            throw new InvalidOperationException("Array length exceeds the supported range");
+        long affordable = headroom > long.MaxValue - held ? long.MaxValue : (headroom + held) / perSlot;
+        long capacity = Math.Min(Array.MaxLength, Math.Max(2L * current, required));
+        if (capacity > affordable)
+            capacity = Math.Min(Array.MaxLength, Math.Max(current + Math.Max(1L, current / 8), required));
+        if (capacity > affordable)
+            throw new InvalidOperationException("Memory limit exceeded while growing an Array");
+        return (int)capacity;
     }
 
     private bool[] EnsurePresence()
     {
         if (_presence == null)
         {
-            _presence = new bool[_elements.Length];
-            for (int i = 0; i < _count; i++)
-                _presence[i] = true;
+            var heap = _growthHeap;
+            heap?.EnsureArrayAllocatable(_elements.Length);
+            var presence = new bool[_elements.Length];
+            Array.Fill(presence, true, 0, _count);
+            _presence = presence;
+            if (heap != null)
+            {
+                _presenceCharge = new BufferCharge(heap);
+                heap.AccountArrayBuffers(presence.Length);
+            }
         }
 
         return _presence;
+    }
+
+    // An array literal fills its exact capacity from the last slot down. Its bitmap is part of the
+    // literal's allocation and stays outside the ledger, as it always has.
+    internal void SetLiteralSlot(int index, TsValue value)
+    {
+        _presence ??= new bool[_elements.Length];
+        _elements[index] = value;
+        _presence[index] = true;
+        if (index >= _count) _count = index + 1;
     }
 }
 
@@ -1376,9 +1440,27 @@ public sealed class TsHeap
 
     public TsArray AllocateArray(int initialCapacity = 4)
     {
-        Interlocked.Add(ref _logicalBytes, 64 + (long)initialCapacity * 8);
+        long bytes = 64 + (long)initialCapacity * 8;
+        EnsureArrayAllocatable(bytes);
+        var array = new TsArray(initialCapacity, this);
+        Interlocked.Add(ref _logicalBytes, bytes);
         Interlocked.Increment(ref _arraysCreated);
-        return new TsArray(initialCapacity, this);
+        return array;
+    }
+
+    private int _activeExecutions;
+
+    internal void EnterExecution() => Interlocked.Increment(ref _activeExecutions);
+    internal void LeaveExecution() => Interlocked.Decrement(ref _activeExecutions);
+
+    // RT-85: the bytes an array may still take. Only running script is refused: the host may append to a
+    // script array between calls, where the ledger belongs to a finished call and the next one resets it.
+    internal long ArrayHeadroom => Volatile.Read(ref _activeExecutions) == 0 ? long.MaxValue : _maxBytes - LogicalBytes;
+
+    internal void EnsureArrayAllocatable(long bytes)
+    {
+        if (bytes > ArrayHeadroom)
+            throw new InvalidOperationException("Memory limit exceeded while allocating an Array");
     }
 
     public TsMap AllocateMap()
