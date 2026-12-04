@@ -274,10 +274,14 @@ public sealed partial class Binder
     }
 
     // The binder merges the classes of a module that share a name, also with an imported one, into
-    // one type, so along such a chain an inherited field may belong to another class.
+    // one type, so along such a chain an inherited field may belong to another class. A class named
+    // like an import binding merges into a type called by the exported name, which no chain lookup
+    // finds, so the whole module counts as repeating.
     private bool ChainRepeatsAName(TsClassType type, string owner)
     {
-        _repeatedClassNames ??= RepeatedClassNames(_source);
+        _repeatedClassNames ??= RepeatedClassNames(_source, out _classShadowsImport);
+        if (_classShadowsImport)
+            return true;
         var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
         for (var current = type; current != null && seen.Add(current); current = current.BaseType)
         {
@@ -291,9 +295,12 @@ public sealed partial class Binder
 
     private SourceFileSyntax? _source;
     private HashSet<string>? _repeatedClassNames;
+    private bool _classShadowsImport;
 
-    private static HashSet<string> RepeatedClassNames(SyntaxNode? source)
+    private static HashSet<string> RepeatedClassNames(SyntaxNode? source, out bool classShadowsImport)
     {
+        var classes = new HashSet<string>(StringComparer.Ordinal);
+        var imports = new HashSet<string>(StringComparer.Ordinal);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var repeated = new HashSet<string>(StringComparer.Ordinal);
         var pending = new Stack<SyntaxNode>();
@@ -308,12 +315,20 @@ public sealed partial class Binder
                 ImportDeclarationSyntax import => import.NamedImports.Select(n => n.Alias ?? n.Name),
                 _ => []
             };
+            if (node is ImportDeclarationSyntax { DefaultImport: { } binding })
+                imports.Add(binding);
             foreach (var name in declared)
-                if (name != null && !seen.Add(name))
+            {
+                if (name == null)
+                    continue;
+                (node is ImportDeclarationSyntax ? imports : classes).Add(name);
+                if (!seen.Add(name))
                     repeated.Add(name);
+            }
             foreach (var child in node.GetChildren())
                 pending.Push(child);
         }
+        classShadowsImport = classes.Overlaps(imports);
         return repeated;
     }
 

@@ -254,6 +254,28 @@ public sealed class MemberCallFieldTests
     }
 
     [Fact]
+    public async Task AClassNamedLikeAnImportAliasKeepsAMethodOverTheImportedMethod() =>
+        Assert.Equal("mine3", await RunAsync(
+            ("base.ts", """export class Handler { name(): string { return "base"; } }"""),
+            ("app.ts", """
+                import { Handler as Base } from "./base";
+                function helper(): number { class Base { name: number = 3; } return 3; }
+                class Mine extends Base { name(): string { return "mine"; } }
+                export function run(): string { return new Mine().name() + helper(); }
+                """)));
+
+    [Fact]
+    public async Task AClassNamedLikeADefaultImportKeepsAMethodOverTheImportedMethod() =>
+        Assert.Equal("D", await RunAsync(
+            ("base.ts", """export default class B { m(): string { return "B"; } }"""),
+            ("app.ts", """
+                import P from "./base";
+                function f(): void { class P { m: string = "x"; } }
+                class D extends P { m(): string { return "D"; } }
+                export function run(): string { return new D().m(); }
+                """)));
+
+    [Fact]
     public async Task AcrossModules() =>
         Assert.Equal("DDPA", await RunAsync(
             ("base.ts", """

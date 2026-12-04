@@ -59,7 +59,7 @@ Declarar como método un campo heredado que no es `abstract` es un error de comp
 - Un campo de una clase que extiende una base genérica con argumentos no sustituye al método de esa base.
 - Un nombre que repite una imagen anterior a las listas de clases no se detecta, y una instancia de la clase homónima puede ejecutar el campo de la otra.
 - Declarar como método un campo heredado no es un error cuando un nombre de la cadena entre las dos clases se declara o importa más de una vez en el módulo.
-- Una clase local con el nombre del alias de una importación se funde con la clase importada, y declarar un método sobre el que hereda de ella puede ser `TS2425`.
+- Una clase local con el nombre de una importación del módulo se funde con la clase importada, declarar un método sobre el que hereda de ella puede ser `TS2425`, y en ese módulo un método sobre un campo heredado no es error.
 - El tipo de un campo que redeclara un método con cuerpo no se comprueba contra la firma del método.
 - Un campo no implementa un método de una interfaz ni un método `abstract`, aunque `tsc` lo admita.
 - Una clase concreta debe declarar ella misma cada método `abstract` de sus antecesores, aunque uno intermedio ya lo implemente y `tsc` lo admita.
