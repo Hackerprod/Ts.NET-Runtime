@@ -23,16 +23,13 @@ public sealed class BytecodeFunction
     public double[] DoubleConstants { get; }
     public decimal[] DecimalConstants { get; }
     public int OperandStackCapacity { get; internal set; }
-    private int _staticMethod; // 0 unknown, 1 marked, -1 not marked
-    internal bool IsMarkedStaticMethod
-    {
-        get
-        {
-            if (_staticMethod == 0)
-                _staticMethod = Array.IndexOf(StringConstants, TypeSharp.IR.StaticMethodOperand.Mark) >= 0 ? 1 : -1;
-            return _staticMethod > 0;
-        }
-    }
+    // RT-97 method marks, read once: 0 means not read yet; bit 1 means read, bits 2 and 4 the marks.
+    private int _methodMarks;
+    internal bool IsMarkedStaticMethod => (MethodMarks & 2) != 0;
+    internal bool IsMarkedSharedNameMethod => (MethodMarks & 4) != 0;
+    private int MethodMarks => _methodMarks != 0 ? _methodMarks : _methodMarks = 1 |
+        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.Static) >= 0 ? 2 : 0) |
+        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.SharedName) >= 0 ? 4 : 0);
 
     public BytecodeFunction(string name, byte[] instructions, int parameterCount, int localCount,
         bool isAsync, string[] stringConstants, long[] integerConstants, double[] doubleConstants,
@@ -472,7 +469,9 @@ public static class BytecodeCompiler
         if (function.AccessorMark is { } mark)
             stringConstants = [.. stringConstants, mark];
         if (function.IsStaticMethod)
-            stringConstants = [.. stringConstants, StaticMethodOperand.Mark];
+            stringConstants = [.. stringConstants, MethodOperand.Static];
+        if (function.IsSharedNameMethod)
+            stringConstants = [.. stringConstants, MethodOperand.SharedName];
         var intConstants = Array.Empty<long>();
         var doubleConstants = Array.Empty<double>();
         var decimalConstants = CollectDecimalConstants(function);

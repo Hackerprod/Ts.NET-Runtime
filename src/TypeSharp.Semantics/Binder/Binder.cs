@@ -2587,7 +2587,7 @@ public sealed partial class Binder
             declaration.Decorators.AddRange(decorators.Select(decorator => BindExpression(decorator.Expression)));
         ValidateAbstractImplementation(classType, range.Start);
         ValidateAccessorRedeclarations(classType, classMembers);
-        RecordClassDeclaration(name, classType, range);
+        RecordClassDeclaration(name, classType, range, baseTypeSyntax != null);
         if (defineSymbol && sym.IsExported)
             _exports[exportName ?? name] = sym;
         return declaration;

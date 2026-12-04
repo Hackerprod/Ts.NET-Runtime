@@ -10,12 +10,21 @@ Los literales de objeto, arreglos, primitivos y objetos builtin no reutilizan la
 
 Los métodos estáticos llevan en la imagen una cadena constante sin uso, y un estático de la clase del receptor no sustituye a la función que el sitio resolvió antes.
 
+Cuando varias declaraciones de la compilación comparten un nombre de clase y alguna tiene `extends`, incluidas las expresiones de clase anónimas, que se numeran por módulo, los métodos de ese nombre llevan otra cadena constante, y un sitio que ya resolvió una función la conserva para sus instancias.
+
+Una recarga que cambia esas cadenas en un módulo cuya fuente no cambió sustituye también ese módulo.
+
 ## Límites
 
 - Un método heredado llamado por nombre lanza `TypeError: m is not a function` si el sitio no ejecutó antes una clase que lo declare.
 - Una instancia cuya clase no tiene ni hereda `m` ejecuta la función `m` que el sitio resolvió antes, aunque las clases no tengan relación.
 - Con varios niveles de redefinición, una clase que hereda `m` ejecuta la primera que el sitio resolvió, que puede no ser la de su base.
 - Un estático llamado desde una instancia por nombre se ejecuta cuando el sitio no resolvió antes otra función.
-- Entre clases homónimas, `Clase::m` puede ser el método de la otra declaración, también para una instancia que debía heredar `m`.
+- En un nombre de clase compartido con alguna declaración con `extends`, un sitio que ya resolvió otra función la ejecuta también para una instancia que declara su propio `m`.
+- Un sitio que no resolvió antes ninguna función puede ejecutar `Clase::m` de otra declaración homónima.
+- La repetición de un nombre solo se comprueba al compilar fuentes, no al combinar imágenes compiladas por separado.
+- Una recarga no sustituye un módulo con cambios pendientes cuyas marcas de nombre compartido cambian; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva las anteriores.
+- En una imagen compilada antes de esta marca, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
+- Una instancia de una clase del usuario llamada como un builtin, por ejemplo `EvalError` o `URLSearchParams`, que hereda `m` lanza `TypeError`.
 - En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.
 - Los métodos no son virtuales en las llamadas tipadas: `b.m()` con `b: Base` ejecuta `Base::m`.

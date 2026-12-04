@@ -6348,14 +6348,19 @@ public sealed partial class Interpreter
         }
         if (module.FunctionIndex.TryGetValue(resolvedName, out calleeIndex))
         {
-            // A static method named after the receiver's class does not replace an inherited method.
-            // With nothing resolved before, it still runs, and the site does not keep it.
-            if (!ReferenceEquals(resolvedName, selector) && module.Functions[calleeIndex].IsMarkedStaticMethod &&
-                IsClassInstanceReceiver(args))
+            if (!ReferenceEquals(resolvedName, selector) && IsClassInstanceReceiver(args))
             {
-                if (seen)
-                    calleeIndex = first;
-                return true;
+                var found = module.Functions[calleeIndex];
+                // A static method named after the receiver's class does not replace an inherited
+                // method. With nothing resolved before, it still runs, and the site does not keep it.
+                // Under a shared class name the function may be another class's: the site's first
+                // resolution wins too.
+                if (found.IsMarkedStaticMethod || seen && found.IsMarkedSharedNameMethod)
+                {
+                    if (seen)
+                        calleeIndex = first;
+                    return true;
+                }
             }
             if (!seen)
                 cache.TryAdd(instructionOffset, calleeIndex);

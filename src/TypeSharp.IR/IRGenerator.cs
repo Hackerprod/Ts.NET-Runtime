@@ -72,6 +72,8 @@ public sealed partial class IRGenerator
     private readonly Dictionary<string, string> _accessorClassBases = new(StringComparer.Ordinal);
     // RT-87: accessor class names declared by several modules; kept out of dynamic dispatch.
     public IReadOnlySet<string> SharedAccessorClasses { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    // RT-97: class names several declarations share, at least one of them with `extends`.
+    public IReadOnlySet<string> SharedMethodClasses { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     private readonly Dictionary<ClassSymbol, string> _laneKeys = new(ReferenceEqualityComparer.Instance);
     private bool _usesClassLineage;
     // The compilation as a whole needs lineage tables: every module that declares classes carries one.
@@ -1020,6 +1022,7 @@ public sealed partial class IRGenerator
                         cls.Symbol.Name, method.Symbol.RuntimeName ?? method.Symbol.Name, method.Symbol.Type,
                         method.Symbol.Parameters, method.Body, method.Receiver, method.Symbol.IsAsync);
                     funcIR.IsStaticMethod = method.Symbol.IsStatic;
+                    funcIR.IsSharedNameMethod = SharedMethodClasses.Contains(cls.Symbol.ClassType.Name);
                     module.AddFunction(funcIR);
                     if (!method.Symbol.IsStatic && !method.Symbol.IsPrivateName && method.Symbol.HasManagedBody &&
                         cls.Symbol.ClassType.Methods.TryGetValue(method.Symbol.Name, out var definition) &&

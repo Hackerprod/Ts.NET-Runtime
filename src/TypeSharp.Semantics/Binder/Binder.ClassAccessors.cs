@@ -8,14 +8,15 @@ namespace TypeSharp.Semantics.Binder;
 
 // RT-87: one class declaration of a source unit, for the compilation-wide identity check of
 // classes with instance accessors (the runtime finds accessors by the plain class name).
-internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location);
+// RT-97 also uses it to find shared names; `Extends` is the presence of the clause in the source.
+internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location, bool Extends);
 
 public sealed partial class Binder
 {
     private readonly Dictionary<(string Name, int Line, int Column), ClassDeclarationRecord> _classDeclarations = new();
 
-    private void RecordClassDeclaration(string name, TsClassType type, SourceRange range) =>
-        _classDeclarations.TryAdd((name, range.Start.Line, range.Start.Column), new(name, type, range.Start));
+    private void RecordClassDeclaration(string name, TsClassType type, SourceRange range, bool extends) =>
+        _classDeclarations.TryAdd((name, range.Start.Line, range.Start.Column), new(name, type, range.Start, extends));
 
     // Own or inherited public/protected/`private` instance accessor ("#name" ones are static dispatch only).
     internal static bool HasInstanceAccessors(TsClassType type)

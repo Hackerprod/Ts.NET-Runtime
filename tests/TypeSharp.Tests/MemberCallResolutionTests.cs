@@ -142,6 +142,20 @@ public sealed class MemberCallResolutionTests
             function f(x: any): string { return x.m(); }
             export function run(): string { return f(new B()) + f(new F()) + f(new E()); }
             """, "BBB" },
+        { "same_name_local_classes", """
+            class B { m(): string { return "B"; } }
+            function f(x: any): string { return x.m(); }
+            function g(): string { class C { m(): string { return "g"; } } return new C().m(); }
+            function h(): string { class C extends B {} return f(new B()) + f(new C()); }
+            export function run(): string { return g() + h(); }
+            """, "gBB" },
+        { "same_name_local_classes_generic_base", """
+            class G<T> { m(): string { return "G"; } }
+            function f(x: any): string { return x.m(); }
+            function g(): string { class C { m(): string { return "g"; } } return new C().m(); }
+            function h(): string { class C extends G<number> {} return f(new G<number>()) + f(new C()); }
+            export function run(): string { return g() + h(); }
+            """, "gGG" },
     };
 
     // What still differs from Node.
@@ -160,14 +174,14 @@ public sealed class MemberCallResolutionTests
             function f(x: any): string { try { return x.m(); } catch (e) { return "!"; } }
             export function run(): string { return f(new A()) + f(new Z()); }
             """, "AA" },
-        // Node: "gBB"
-        { "same_name_local_classes", """
+        // Node: "Bc"
+        { "same_name_override", """
             class B { m(): string { return "B"; } }
             function f(x: any): string { return x.m(); }
-            function g(): string { class C { m(): string { return "g"; } } return new C().m(); }
-            function h(): string { class C extends B {} return f(new B()) + f(new C()); }
+            function g(): string { class C {} return ""; }
+            function h(): string { class C extends B { m(): string { return "c"; } } return f(new B()) + f(new C()); }
             export function run(): string { return g() + h(); }
-            """, "gBg" },
+            """, "BB" },
         // Node: "BB"
         { "static_before_any_other_receiver", """
             class B { m(): string { return "B"; } }
@@ -206,10 +220,10 @@ public sealed class MemberCallResolutionTests
             var (source, expected) = ((string)row[1], (string)row[2]);
             if ((string)row[0] == "static_in_a_grandchild")
                 expected = "BSB";
-            Assert.Equal(expected, Run(await ImageAsync(source, withoutStaticMark: true)));
+            Assert.Equal(expected, Run(await ImageAsync(source, withoutMark: StaticMark)));
         }
         var unrelated = ByReceiver.First(row => (string)row[0] == "unrelated_classes");
-        Assert.Equal("43", Run(await ImageAsync((string)unrelated[1], withoutStaticMark: true)));
+        Assert.Equal("43", Run(await ImageAsync((string)unrelated[1], withoutMark: StaticMark)));
     }
 
     [Fact]
@@ -229,14 +243,129 @@ public sealed class MemberCallResolutionTests
         Assert.Equal("434", await RunAsync(("shapes.ts", shapes), ("app.ts", app)));
     }
 
-    private static async Task<byte[]> ImageAsync(string source, bool withoutStaticMark = false)
+    [Fact]
+    public async Task PrivateClassesOfUnrelatedModulesThatShareAName()
+    {
+        const string zzz = """
+            class Item { describe(): string { return "ZZZ"; } }
+            export function z(): string { return new Item().describe(); }
+            """;
+        const string two = """
+            class Shape { describe(): string { return "shape"; } }
+            class Item extends Shape {}
+            function show(x: any): string { return x.describe() + ";"; }
+            export function two(): string { return show(new Shape()) + show(new Item()); }
+            """;
+        const string app = """
+            import { z } from "./zzz";
+            import { two } from "./two";
+            export function run(): string { return two() + z(); }
+            """;
+        Assert.Equal("shape;shape;ZZZ", await RunAsync(("zzz.ts", zzz), ("two.ts", two), ("app.ts", app)));
+    }
+
+    // Anonymous class expressions are numbered per module, so their names repeat.
+    [Fact]
+    public async Task AnonymousClassExpressionsOfTwoModules()
+    {
+        const string one = """
+            class Base { run(): string { return "base"; } }
+            const K = class extends Base {};
+            function f(x: any): string { return x.run(); }
+            export function one(): string { return f(new Base()) + "," + f(new K()); }
+            """;
+        const string two = """
+            const M = class { run(): string { return "OTHER"; } };
+            export function two(): string { return new M().run(); }
+            """;
+        const string app = """
+            import { one } from "./one";
+            import { two } from "./two";
+            export function run(): string { return one() + "," + two(); }
+            """;
+        Assert.Equal("base,base,OTHER", await RunAsync(("one.ts", one), ("two.ts", two), ("app.ts", app)));
+    }
+
+    private const string OtherHandler = """
+        class Handler { run(): string { return "OTHER"; } }
+        export function make(): any { return new Handler(); }
+        """;
+
+    private const string AppAlone = """
+        import { make } from "./other";
+        class Base { run(): string { return "base"; } }
+        function f(x: any): string { return x.run(); }
+        export function run(): string { return f(new Base()) + "," + f(make()); }
+        """;
+
+    private const string AppWithHandler = """
+        import { make } from "./other";
+        class Base { run(): string { return "base"; } }
+        class Handler extends Base {}
+        function f(x: any): string { return x.run(); }
+        export function run(): string { make(); return f(new Base()) + "," + f(new Handler()); }
+        """;
+
+    // A reload that makes a name repeated, or unique again, replaces the unchanged module that
+    // declares it. A module with pending changes keeps its marks and is reported.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReloadingChangesWhetherAClassNameIsShared(bool otherPending)
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt97-");
+        try
+        {
+            void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
+            Write("other", OtherHandler);
+            Write("app", AppAlone);
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            var errors = new List<string>();
+            runtime.ReloadError += (_, e) => errors.Add(e.ModuleName);
+            Task<bool> Reload(string name) => runtime.ReloadAsync(Path.Combine(dir.FullName, name + ".ts"));
+            Assert.Equal("base,OTHER", await runtime.InvokeAsync<string>("app", "run"));
+
+            if (otherPending)
+                Write("other", OtherHandler + "\nexport const edited: number = 1;");
+            Write("app", AppWithHandler);
+            Assert.True(await Reload("app"));
+            Assert.Equal(otherPending ? "base,OTHER" : "base,base", await runtime.InvokeAsync<string>("app", "run"));
+            Assert.Equal(otherPending ? new[] { "other" } : Array.Empty<string>(), errors);
+            if (otherPending)
+            {
+                Assert.True(await Reload("other"));
+                Assert.Equal("base,base", await runtime.InvokeAsync<string>("app", "run"));
+            }
+
+            errors.Clear();
+            Write("app", AppAlone);
+            Assert.True(await Reload("app"));
+            Assert.Equal("base,OTHER", await runtime.InvokeAsync<string>("app", "run"));
+            Assert.Empty(errors);
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
+    // An image compiled before either mark existed: another class of the same name supplies the method.
+    [Fact]
+    public async Task ImagesWithoutTheSharedNameMark()
+    {
+        var row = Inherited.First(r => (string)r[0] == "same_name_local_classes");
+        Assert.Equal("gBg", Run(await ImageAsync((string)row[1], withoutMark: SharedMark)));
+    }
+
+    private const string StaticMark = "\u0001TSNET.RT97/static";
+    private const string SharedMark = "\u0001TSNET.RT97/shared";
+
+    private static async Task<byte[]> ImageAsync(string source, string? withoutMark = null)
     {
         await using var runtime = await BuildAsync(("app.ts", source));
         var module = runtime.ActiveGeneration!.Modules["app"].Bytecode;
-        if (withoutStaticMark)
+        if (withoutMark != null)
             foreach (var function in module.Functions)
                 for (int i = 0; i < function.StringConstants.Length; i++)
-                    if (function.StringConstants[i] == "\u0001TSNET.RT97/static")
+                    if (function.StringConstants[i] == withoutMark)
                         function.StringConstants[i] = "unused";
         using var stream = new MemoryStream();
         BytecodeSerializer.Serialize(stream, module);
