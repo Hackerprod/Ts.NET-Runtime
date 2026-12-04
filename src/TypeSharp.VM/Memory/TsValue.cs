@@ -251,18 +251,56 @@ public sealed class TsUint8ArrayValue : TsValue
     internal void CopyTo(TsUint8ArrayValue target, int start) =>
         Window.CopyTo(target.Window.Slice(start, Length)); // Overlap-safe in both directions.
 
+    /// <summary>The bytes in decimal, joined by commas.</summary>
+    /// <exception cref="InvalidOperationException">A running script has no quota left for the text.</exception>
     public override string ToString()
     {
-        if (Length == 0) return string.Empty;
-        var text = new System.Text.StringBuilder();
-        var bytes = Window;
-        for (int i = 0; i < bytes.Length; i++)
-        {
-            if (i > 0) text.Append(',');
-            text.Append(bytes[i]);
-        }
-        return text.ToString();
+        // RT-85: up to four characters a byte, so a running script must have room for them first.
+        Interpreter.ExecutionContext.AdmitText(TextLength);
+        return FormatText();
     }
+
+    internal long TextLength
+    {
+        get
+        {
+            long units = Math.Max(0, Length - 1);
+            foreach (byte value in Window) units += value >= 100 ? 3 : value >= 10 ? 2 : 1;
+            return units;
+        }
+    }
+
+    // For a caller that has made room for TextLength characters.
+    internal string FormatText()
+    {
+        long units = TextLength;
+        if (units == 0) return string.Empty;
+        if (units > MaxTextLength)
+            throw new InvalidOperationException("Memory limit exceeded while converting a Uint8Array to text");
+        return string.Create((int)units, this, static (text, source) =>
+        {
+            var bytes = source.Window;
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if (i > 0)
+                {
+                    text[0] = ',';
+                    text = text[1..];
+                }
+                bytes[i].TryFormat(text, out int written, provider: System.Globalization.CultureInfo.InvariantCulture);
+                text = text[written..];
+            }
+        });
+    }
+
+    private const int MaxTextLength = 0x3FFFFFDF; // the longest CLR string
+
+    // The text for an exception message or snapshot: the leading bytes of a long array.
+    internal string DiagnosticText() => Length <= DiagnosticBytes
+        ? FormatText()
+        : new TsUint8ArrayValue(_backing, _offset, DiagnosticBytes).FormatText() + ",...";
+
+    private const int DiagnosticBytes = 1 << 14;
 }
 
 // First-class function reference: names a function in the executing module.
@@ -1259,6 +1297,7 @@ public sealed class TsThrownException : InvalidOperationException
     {
         TsStringValue s => s.Value,
         TsObjectValue o when o.Value.GetField("message") is TsStringValue msg => msg.Value,
+        TsUint8ArrayValue bytes => bytes.DiagnosticText(),
         _ => value.ToString() ?? "error"
     };
 }

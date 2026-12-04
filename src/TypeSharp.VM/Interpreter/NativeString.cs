@@ -551,6 +551,11 @@ internal static partial class NativeString
         private string ScalarText(TsValue value, bool admittedPair = false)
         {
             Charge(1);
+            if (!raw && value is TsUint8ArrayValue bytes)
+            {
+                Reserve(256 + 2 * bytes.TextLength);
+                return bytes.FormatText();
+            }
             if (value is TsObjectValue receiver && isProven(receiver, admittedPair))
             {
                 value = convertObject(receiver, true);
@@ -793,9 +798,22 @@ internal static partial class NativeString
         _ => value.ToString(),
     };
 
+    // RT-85: shared references expand, so a running script admits the text as it grows and pays an
+    // instruction for each character, as the contextual conversion does.
     private static string ArrayText(TsArray array)
     {
+        var running = ExecutionContext.Running;
+        long allowance = running?.TextAllowance() ?? long.MaxValue;
+        long visited = 0;
         var buffer = new StringBuilder();
+
+        void Admit(int units)
+        {
+            if (units > allowance - buffer.Length)
+                throw new InvalidOperationException("Memory limit exceeded while converting an Array to text");
+            if ((visited++ & 1023) == 0) running?.CheckCancellation();
+        }
+
         // Stack traversal preserves join semantics without reentering CLR or script
         // conversions. On a back-edge the nested array contributes an empty field.
         var active = new HashSet<TsArray>(ReferenceEqualityComparer.Instance) { array };
@@ -805,7 +823,11 @@ internal static partial class NativeString
         {
             for (int i = frame.Next; i < frame.Array.Count; i++)
             {
-                if (i > 0) buffer.Append(',');
+                if (i > 0)
+                {
+                    Admit(1);
+                    buffer.Append(',');
+                }
                 if (frame.Array.IsHole(i)) continue;
                 var value = frame.Array.Get(i);
                 if (value is TsNull or TsVoid) continue;
@@ -817,10 +839,13 @@ internal static partial class NativeString
                     i = -1;
                     continue;
                 }
-                buffer.Append(Text(value));
+                string text = Text(value);
+                Admit(text.Length);
+                buffer.Append(text);
             }
             active.Remove(frame.Array);
         }
+        running?.Debit(buffer.Length);
         return buffer.ToString();
     }
 

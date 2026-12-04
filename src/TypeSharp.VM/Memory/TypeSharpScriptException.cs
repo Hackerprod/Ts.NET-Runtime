@@ -84,6 +84,7 @@ public sealed class TypeSharpScriptException : InvalidOperationException
         switch (value)
         {
             case TsNull or TsVoid: return null;
+            case TsUint8ArrayValue bytes: return bytes.DiagnosticText();
             case TsObjectValue o:
                 return depth >= MaxDepth ? o.Value.ToString() : SnapshotFields(o.Value, depth, ref budget);
             case TsArrayValue a:

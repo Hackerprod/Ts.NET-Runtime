@@ -43,6 +43,20 @@ internal static class ErrorMembers
     // "Name: message", only "Name" when the message is empty (Error.prototype.toString).
     internal static string Display(TsObject obj, string? ancestor = null)
     {
+        // RT-85: a name or message may lead back to its own error, which would recurse until the CLR stack ends.
+        var shown = _shown ??= [];
+        if (shown.Count >= MaxNestedErrors || shown.Contains(obj)) return "";
+        shown.Add(obj);
+        try { return Format(obj, ancestor); }
+        finally { shown.RemoveAt(shown.Count - 1); }
+    }
+
+    private const int MaxNestedErrors = 32;
+
+    [ThreadStatic] private static List<TsObject>? _shown;
+
+    private static string Format(TsObject obj, string? ancestor)
+    {
         ancestor ??= BuiltinAncestor(obj) ?? "Error";
         string name = obj.Fields.TryGetValue("name", out var n) && n is not TsVoid ? TextOf(n) : ancestor;
         string message = obj.Fields.TryGetValue("message", out var m) && m is not TsVoid ? TextOf(m) : "";

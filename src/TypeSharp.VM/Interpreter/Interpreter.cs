@@ -189,6 +189,18 @@ public sealed class ExecutionContext : IDisposable
         CancellationToken.ThrowIfCancellationRequested();
     }
 
+    // RT-85: conversions with no context of their own still answer to the script running on this thread.
+    [ThreadStatic] private static ExecutionContext? _running;
+
+    internal static ExecutionContext? Running
+    {
+        get => _running;
+        set => _running = value;
+    }
+
+    // Admits a text of `units` characters built for the running script; the host outside a call is free.
+    internal static void AdmitText(long units) => _running?.EnsureAllocatable(checked(2 * units));
+
     // RT-85: whether `bytes` more fit in the quota, asked before allocating them.
     internal void EnsureAllocatable(long bytes)
     {
@@ -198,6 +210,9 @@ public sealed class ExecutionContext : IDisposable
         if (used > limit || pending > limit - used || bytes > limit - used - pending)
             throw new InvalidOperationException("Memory limit exceeded while materializing values");
     }
+
+    internal long TextAllowance() => Math.Max(0, Math.Min(Heap.MaxBytes, Limits.MaximumMemoryBytes) - Heap.LogicalBytes -
+        PendingNativeStringBytes - PendingBigIntBytes - PendingUint8ArrayBytes) / 2;
 
     internal void Charge(long bytes)
     {
@@ -315,6 +330,8 @@ public sealed partial class Interpreter
         var previousKeysImage = ctx.ObjectKeysImage;
         ctx.ObjectKeysImage = selectsObjectKeys ? module : null;
         ctx.Heap.EnterExecution();
+        var previousRunning = ExecutionContext.Running;
+        ExecutionContext.Running = ctx;
         try
         {
             if (!module.FunctionIndex.TryGetValue(entryPoint, out int funcIdx))
@@ -346,6 +363,7 @@ public sealed partial class Interpreter
         }
         finally
         {
+            ExecutionContext.Running = previousRunning;
             ctx.Heap.LeaveExecution();
             ctx.ObjectKeysImage = previousKeysImage;
             if (ownsContext)
@@ -3128,7 +3146,7 @@ public sealed partial class Interpreter
                     else if (target is TsObjectValue objectTarget)
                         objectTarget.Value.SetField(ToPropertyKey(index), value, ctx);
                     else if (target is TsNull or TsVoid)
-                        throw NullishStoreError(target, ToPropertyKey(index));
+                        throw NullishStoreError(target, NullishStoreKeyText(index));
                     break;
                 }
 
@@ -4520,14 +4538,54 @@ public sealed partial class Interpreter
 
     // Message-only key text: never leaks a CLR type name (`undefined[{}]` reads '[object Object]' like V8,
     // an array key joins its elements with commas). Property keys themselves still go through ToPropertyKey.
-    private static string NullishKeyText(TsValue key) => key switch
+    // RT-85: the TypeError is catchable, so its key is cut: a shared array would otherwise expand without bound.
+    private const int NullishKeyLimit = 1024;
+
+    private static string NullishKeyText(TsValue key)
     {
-        TsArrayValue array => string.Join(",", Enumerable.Range(0, array.Value.Count)
-            .Select(i => array.Value.Get(i) is TsNull or TsVoid ? string.Empty : NullishKeyText(array.Value.Get(i)))),
-        TsObjectValue or TsMapValue or TsSetValue or TsRegexValue or TsGeneratorValue or TsUint8ArrayValue => "[object Object]",
-        TsFunctionValue => "function",
-        _ => ToPropertyKey(key),
-    };
+        var text = new System.Text.StringBuilder();
+        var active = new HashSet<TsArray>(ReferenceEqualityComparer.Instance);
+        var pending = new Stack<(TsArray Array, int Next)>();
+        Visit(key);
+        while (text.Length <= NullishKeyLimit && pending.TryPop(out var frame))
+        {
+            if (frame.Next >= frame.Array.Count)
+            {
+                active.Remove(frame.Array);
+                continue;
+            }
+            pending.Push((frame.Array, frame.Next + 1));
+            if (frame.Next > 0) text.Append(',');
+            if (frame.Array.Get(frame.Next) is var element and not (TsNull or TsVoid))
+                Visit(element);
+        }
+        if (text.Length <= NullishKeyLimit) return text.ToString();
+        text.Length = NullishKeyLimit;
+        return text.Append("...").ToString();
+
+        void Visit(TsValue value)
+        {
+            if (value is TsArrayValue array)
+            {
+                if (active.Add(array.Value)) pending.Push((array.Value, 0)); // a cycle joins as nothing
+                return;
+            }
+            string leaf = value switch
+            {
+                TsObjectValue or TsMapValue or TsSetValue or TsRegexValue or TsGeneratorValue or TsUint8ArrayValue => "[object Object]",
+                TsFunctionValue => "function",
+                _ => ToPropertyKey(value),
+            };
+            text.Append(leaf, 0, Math.Min(leaf.Length, NullishKeyLimit + 1));
+        }
+    }
+
+    // A store names its key as the property would be named, cut the same way.
+    private static string NullishStoreKeyText(TsValue key)
+    {
+        string text = key is TsUint8ArrayValue bytes ? bytes.DiagnosticText() : ToPropertyKey(key);
+        return text.Length <= NullishKeyLimit ? text : string.Concat(text.AsSpan(0, NullishKeyLimit), "...");
+    }
 
     private static TsValue ReadElementValue(TsValue target, TsValue index) => target switch
     {

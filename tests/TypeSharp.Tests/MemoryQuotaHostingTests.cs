@@ -163,6 +163,36 @@ public sealed class MemoryQuotaHostingTests
         }
         """));
 
+    private const string Subclasses = """
+        class Plain extends Error {}
+        class Forwarding extends Error { constructor(m: any) { super(m); } }
+        class Spreading extends Error { constructor(m: any) { super(...m); } }
+        """;
+
+    // The shared array has 2^16 leaves, 131,071 characters of text.
+    [Theory]
+    [InlineData("new Plain(a)")]
+    [InlineData("new Forwarding(a)")]
+    [InlineData("new Spreading([a])")]
+    public async Task AnErrorSubclassCannotExpandASharedArray(string construction)
+    {
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => Rt08Harness.Run<double>($$"""
+            {{Subclasses}}
+            export function main(): number { let a: any = [1, 1]; for (let i = 0; i < 15; i++) a = [a, a];
+                try { return {{construction}}.message.length; } catch (e: any) { return 0; } }
+            """, Small));
+        Assert.StartsWith("Memory limit exceeded", refused.Message);
+    }
+
+    [Fact]
+    public async Task AnErrorSubclassKeepsASmallArrayMessage() => Assert.Equal("1,2|1,2|1,2", await Rt08Harness.Run<string>($$"""
+        {{Subclasses}}
+        export function main(): string { const x: any[] = [1, [2]]; return new Plain(x).message + '|' + new Forwarding(x).message + '|' + new Spreading([x]).message; }
+        """, Small));
+
+    private static void Small(TypeSharpRuntimeBuilder builder) =>
+        builder.ConfigureLimits(limits => { limits.MaximumMemoryBytes = 100_000; limits.MaximumInstructions = 5_000_000; });
+
     private static string TypeSharpScriptMessage(Exception exception) =>
         exception.GetType().GetProperty("Value")?.GetValue(exception) is TsObjectValue { Value: var error }
             ? error.GetField("message").ToString()! : exception.Message;

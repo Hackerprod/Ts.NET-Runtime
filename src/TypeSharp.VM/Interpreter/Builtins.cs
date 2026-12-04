@@ -503,6 +503,7 @@ public static class Builtins
             {
                 var arr = Arr(args[0]);
                 string sep = args.Length > 1 && args[1] is not TsVoid ? S(args[1]) : ",";
+                AdmitByteArrayJoin(arr, sep);
                 return TsValue.FromString(string.Join(sep, Enumerable.Range(0, arr.Count).Select(i =>
                 {
                     var element = arr.Get(i);
@@ -798,6 +799,28 @@ public static class Builtins
             out var parsed) => parsed,
         _ => double.NaN
     };
+
+    // RT-85: each byte array in a join becomes up to four characters a byte, as often as it is repeated.
+    private static void AdmitByteArrayJoin(TsArray array, string separator)
+    {
+        long units = 0;
+        bool bytes = false;
+        for (int i = 0; i < array.Count; i++)
+        {
+            switch (array.Get(i))
+            {
+                case TsUint8ArrayValue element:
+                    bytes = true;
+                    units += element.TextLength;
+                    ExecutionContext.AdmitText(units); // stop measuring once it cannot fit
+                    break;
+                case TsStringValue element:
+                    units += element.Value.Length;
+                    break;
+            }
+        }
+        if (bytes) ExecutionContext.AdmitText(units + (long)separator.Length * (array.Count - 1));
+    }
 
     private static bool TryFormatNestedArrayJoin(TsArray array, out string result)
     {
