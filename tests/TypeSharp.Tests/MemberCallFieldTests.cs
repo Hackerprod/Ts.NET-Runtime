@@ -114,7 +114,7 @@ public sealed class MemberCallFieldTests
             """, "AAPPYYCCFF" },
         { "abstract_never_assigned", """
             abstract class S { abstract m(): string; go(): string { try { return this.m(); } catch (e: any) { return "" + (e instanceof TypeError); } } }
-            class D extends S { m!: () => string; }
+            class D extends S { declare m: () => string; }
             export function run(): string { return new D().go(); }
             """, "true" },
         { "abstract_implemented_between", """
@@ -145,9 +145,9 @@ public sealed class MemberCallFieldTests
             """, "trueClass constructor K cannot be invoked without 'new'true" },
         { "interface_implemented_by_fields", """
             interface J { m(): string; }
-            interface I<T> extends J { v(x: T): string; w?(): string; }
-            class D implements I<number> { m = (): string => "m"; constructor(public v: (x: number) => string) {} }
-            function f(i: I<number>): string { const j: J = i; return i.m() + j.m() + i.v(2) + (i.w?.() ?? "-"); }
+            interface I extends J { v(x: number): string; w?(): string; }
+            class D implements I { m = (): string => "m"; constructor(public v: (x: number) => string) {} }
+            function f(i: I): string { const j: J = i; return i.m() + j.m() + i.v(2) + (i.w?.() ?? "-"); }
             export function run(): string { return f(new D(x => "v" + x)); }
             """, "mmv2-" },
     };

@@ -1146,6 +1146,8 @@ public sealed class ConstructorDeclarationSyntax : SyntaxNode
 public sealed class FieldDeclarationSyntax : SyntaxNode
 {
     internal bool HasPlainFieldHeader { get; init; }
+    internal bool HasTypeAnnotation { get; init; }
+    internal bool HasNonPublicAccess { get; init; }
     public string Name { get; }
     public TypeSyntax TypeAnnotation { get; }
     public ExpressionSyntax? Initializer { get; }
@@ -1242,6 +1244,7 @@ public sealed class EnumMemberSyntax : SyntaxNode
 public sealed class ParameterSyntax : SyntaxNode
 {
     internal bool HasPlainPrimitiveParameter { get; init; }
+    internal bool HasNonPublicAccess { get; init; }
     public string Name { get; }
     public TypeSyntax TypeAnnotation { get; }
     public bool TypeWasInferred { get; }

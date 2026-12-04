@@ -273,8 +273,8 @@ public sealed partial class Binder
         return methods;
     }
 
-    // The binder merges the classes of a module that share a name into one type, so along such a
-    // chain an inherited field may belong to another class.
+    // The binder merges the classes of a module that share a name, also with an imported one, into
+    // one type, so along such a chain an inherited field may belong to another class.
     private bool ChainRepeatsAName(TsClassType type, string owner)
     {
         _repeatedClassNames ??= RepeatedClassNames(_source);
@@ -301,14 +301,16 @@ public sealed partial class Binder
             pending.Push(source);
         while (pending.TryPop(out var node))
         {
-            var name = node switch
+            IEnumerable<string?> declared = node switch
             {
-                ClassDeclarationSyntax cls => cls.Name,
-                ClassExpressionSyntax cls => cls.Name,
-                _ => null
+                ClassDeclarationSyntax cls => [cls.Name],
+                ClassExpressionSyntax cls => [cls.Name],
+                ImportDeclarationSyntax import => import.NamedImports.Select(n => n.Alias ?? n.Name),
+                _ => []
             };
-            if (name != null && !seen.Add(name))
-                repeated.Add(name);
+            foreach (var name in declared)
+                if (name != null && !seen.Add(name))
+                    repeated.Add(name);
             foreach (var child in node.GetChildren())
                 pending.Push(child);
         }

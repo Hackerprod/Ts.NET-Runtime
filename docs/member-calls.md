@@ -44,9 +44,17 @@ Un campo declarado sin inicializador, con `!` o con `declare`, no existe en el o
 
 Un método de instancia leído como valor y una flecha o expresión `function` que no es el valor inicial de un `const`, guardados en el campo, se ejecutan como una llamada de script a script.
 
-Un método `abstract` lo puede implementar un campo o una propiedad de parámetro de tipo `any` o de un tipo de función asignable, y una clase cumple igualmente con un campo así un método de una interfaz.
+Un campo o una propiedad de parámetro públicos implementan un método `abstract` solo cuando su tipo escrito es asignable al del método como lo juzga `tsc` en modo estricto, comparando los parámetros en un solo sentido.
 
-Al comprobar un tipo contra una interfaz, un par de tipos que ya se está comprobando se da por cumplido, como en TypeScript, así que los tipos recursivos terminan.
+El tipo escrito es la anotación o, sin ella, el de un literal o el de una función flecha o `function` con todos sus parámetros anotados, cuyo retorno es el anotado, el del literal que devuelve como expresión o, en otro caso, `unknown`.
+
+Una clase cumple igualmente con un campo así un método de una interfaz, y entonces todos los miembros de la interfaz se comprueban con esta misma regla.
+
+Una sobrecarga en la que la clase cabe por un campo solo se elige si cada otro argumento es del tipo exacto del parámetro, un primitivo para un primitivo o una subclase, o el parámetro es `any` o `unknown`; si la clase no es subtipo del parámetro, como con un campo `any` o sin un miembro opcional, solo se elige cuando no cabe ninguna posterior.
+
+Al comprobar un tipo contra una interfaz, un par de tipos que ya se está comprobando se da por cumplido, como en TypeScript, así que un tipo recursivo no se recorre sin fin.
+
+Una comprobación que necesita más profundidad de la que admite la pila del hilo es un error de compilación (`TS2321`).
 
 Declarar como método un campo heredado que no es `abstract` es un error de compilación (`TS2425`).
 
@@ -58,9 +66,22 @@ Declarar como método un campo heredado que no es `abstract` es un error de comp
 - Sobre una clase cuya cadena pasa por un nombre repetido, la llamada ejecuta el método aunque node ejecute el campo.
 - Un campo de una clase que extiende una base genérica con argumentos no sustituye al método de esa base.
 - Un nombre que repite una imagen anterior a las listas de clases no se detecta, y una instancia de la clase homónima puede ejecutar el campo de la otra.
-- Declarar como método un campo heredado no es un error cuando un nombre de la cadena entre las dos clases se declara más de una vez en el módulo.
+- Declarar como método un campo heredado no es un error cuando un nombre de la cadena entre las dos clases se declara o importa más de una vez en el módulo.
+- Una clase local con el nombre del alias de una importación se funde con la clase importada, y declarar un método sobre el que hereda de ella puede ser `TS2425`.
 - El tipo de un campo que redeclara un método con cuerpo no se comprueba contra la firma del método.
-- Un campo sin anotación de tipo es `any`, así que implementa un método `abstract` aunque su valor no sea compatible.
+- Un campo estático, `private`, `protected`, `#nombre` o con decoradores no implementa ni cumple un método, aunque `tsc` admita un campo `protected` sobre un método `protected`.
+- Un campo escrito con `!` pierde su anotación al analizarse, así que no implementa ni cumple un método.
+- Sin anotación no cuentan un valor que no sea un literal o una función, como una referencia a otra función, ni una función genérica o generadora o con un parámetro sin anotar, ni una propiedad de parámetro sin anotación.
+- Un campo anotado con un tipo de función cuyo valor inicial no es una función flecha o `function`, como una referencia a otra función, no cuenta.
+- El valor devuelto por el cuerpo de una función y lo asignado después al campo solo pasan la comprobación general de asignación, que admite casos que `tsc` rechaza.
+- Una función sin anotación de retorno que no devuelve un literal como expresión solo cumple un retorno `void`, `unknown` o `any`, y si es `async` solo uno `void`, `unknown`, `any`, `Promise<unknown>` o `Promise<any>`.
+- Los parámetros no se comparan en los dos sentidos ni un tipo de clase por su forma, así que se rechazan campos que `tsc` admite por la bivarianza de los métodos o porque otra clase tiene los mismos miembros.
+- No cuentan las firmas con alias de tipo, genéricos distintos de `Array` y `Promise`, parámetros de tipo, tuplas, intersecciones, tipos de objeto anónimos escritos en línea, literales numéricos o parámetros `rest`.
+- No cuentan los tipos cuyo nombre se declara o importa más de una vez en el módulo, ni las clases con ese nombre.
+- Entre los tipos que el script no declara solo se comparan los primitivos, `Date`, `Uint8Array`, los arreglos y `Promise`, así que no cuentan firmas con `Error`, `Map`, `Set`, `RegExp`, `Record`, `object` o `symbol`.
+- Con un campo que cumple un método, la interfaz se rechaza si otro miembro es un accessor, un método genérico, `?`, no público, sobrecargado o con un parámetro sin anotar, o un campo sin tipo escrito.
+- Tampoco se cumple así una interfaz con firma de índice o accessors, declarada más de una vez o con un método genérico, sobrecargado o sin retorno o parámetros anotados.
+- Los argumentos de tipo se borran en la comprobación general, así que una interfaz recursiva `L<T>` admite como `L<number>` una clase cuyo miembro de tipo `T` es `string`.
 - En una imagen compilada antes de que un campo pudiera sustituir a un método, o en una VM anterior a ese cambio, la llamada tipada ejecuta el método.
 
 ### Límites de las llamadas tipadas

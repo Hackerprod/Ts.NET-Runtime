@@ -2,6 +2,12 @@ using System.Runtime.CompilerServices;
 
 namespace TypeSharp.Semantics.TypeSystem;
 
+internal enum StructuralQuestion { Compatible, Declared, Strict, Subtype }
+
+// A check that would go deeper than the stack of the thread allows.
+internal sealed class StructuralDepthException(TsType source, TsInterfaceType target)
+    : Exception($"Excessive stack depth comparing types '{source.Name}' and '{target.Name}'");
+
 // The check of a type against the members of an interface comes back, for recursive types, to a
 // pair it is already checking. That pair is assumed to hold there, as in TypeScript. When a pair
 // fails, what was found to hold while it was assumed is forgotten; a failure holds whatever was
@@ -9,14 +15,14 @@ namespace TypeSharp.Semantics.TypeSystem;
 // not walked once per path.
 internal static class StructuralCheck
 {
-    private readonly record struct Pair(TsType Source, TsInterfaceType Target, bool Declared)
+    private readonly record struct Pair(TsType Source, TsInterfaceType Target, StructuralQuestion Question)
     {
         // Identity: types compare by name, and two types of one name are two questions.
         public bool Equals(Pair other) => ReferenceEquals(Source, other.Source) &&
-            ReferenceEquals(Target, other.Target) && Declared == other.Declared;
+            ReferenceEquals(Target, other.Target) && Question == other.Question;
 
         public override int GetHashCode() => HashCode.Combine(RuntimeHelpers.GetHashCode(Source),
-            RuntimeHelpers.GetHashCode(Target), Declared);
+            RuntimeHelpers.GetHashCode(Target), Question);
     }
 
     private sealed class Query
@@ -28,17 +34,19 @@ internal static class StructuralCheck
 
     [ThreadStatic] private static Query? _running;
 
-    // `declared` tells apart the two checks that can ask about the same types.
-    internal static bool Run(TsType source, TsInterfaceType target, bool declared,
+    // `question` tells apart the checks that can ask about the same types.
+    internal static bool Run(TsType source, TsInterfaceType target, StructuralQuestion question,
         Func<TsType, TsInterfaceType, bool> check)
     {
         var outermost = _running == null;
         var query = _running ??= new Query();
         try
         {
-            var pair = new Pair(source, target, declared);
+            var pair = new Pair(source, target, question);
             if (query.Answers.TryGetValue(pair, out bool known))
                 return known;
+            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                throw new StructuralDepthException(source, target);
             int mark = query.Holding.Count;
             query.Answers.Add(pair, true);
             query.Holding.Add(pair);

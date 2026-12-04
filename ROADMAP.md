@@ -92,7 +92,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 84 | RT-90 | **Abierto:** un mapped type sobre un parámetro de tipo acepta cualquier valor | Los valores incorrectos no se diagnostican. |
 | 85 | RT-91 | **Abierto:** `type` e `interface` declarados dentro de una función no se parsean | Es un error de sintaxis. |
 | 86 | RT-92 | **Abierto:** `readonly` se salta con `r["v"] = ...`, con desestructuración y con `delete` |  |
-| 87 | RT-93 | **Cerrado en este alcance:** comprobar tipos recursivos contra una interfaz termina | Antes, `StackOverflowException`, que cerraba el proceso. Ver [`member-calls.md`](docs/member-calls.md). |
+| 87 | RT-93 | **Cerrado en este alcance:** comprobar tipos recursivos contra una interfaz termina o da `TS2321` | Antes, `StackOverflowException`, que cerraba el proceso. Ver [`member-calls.md`](docs/member-calls.md). |
 | 88 | RT-94 | **Cerrado en este alcance:** `c.run?.()` sobre un método de clase lo ejecuta con `this`, igual que el spread `c.run(...xs)` | Ver los límites en [`member-calls.md`](docs/member-calls.md). |
 | 89 | RT-95 | **Abierto:** `for...of` sobre un arreglo mutado desde `any` difiere de node | El recorrido no ve los cambios como node. |
 | 90 | RT-96 | **Abierto:** `"" + arreglo` de `JSON.parse` imprime el nombre de un tipo .NET | node imprime los elementos unidos por comas. |
