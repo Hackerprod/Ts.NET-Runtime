@@ -107,7 +107,7 @@ public sealed partial class Binder
             Resolve(type);
     }
 
-    private static bool ReachesBuiltinError(TsClassType? type)
+    internal static bool ReachesBuiltinError(TsClassType? type)
     {
         var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
         for (var current = type; current != null && seen.Add(current); current = current.BaseType)

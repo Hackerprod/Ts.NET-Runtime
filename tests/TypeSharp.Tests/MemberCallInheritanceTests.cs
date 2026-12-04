@@ -116,6 +116,64 @@ public sealed class MemberCallInheritanceTests
             """, "B!F" },
     };
 
+    // A class of the script that takes the name of a builtin Error is not one, and neither are the
+    // classes that extend it. One that does extend Error stays an Error.
+    public static TheoryData<string, string, string> ErrorNamedBases => new()
+    {
+        { "keys_and_json", """
+            class SyntaxError { message: string = "msg"; at: number = 1; }
+            class ParseError extends SyntaxError {}
+            export function run(): string { const e: any = new ParseError(); return Object.keys(e).join(",") + "|" + JSON.stringify(e); }
+            """, "message,at|{\"message\":\"msg\",\"at\":1}" },
+        { "base_called_Error_spread_and_entries", """
+            class Error { message: string = "msg"; k: number = 2; }
+            class Sub extends Error {}
+            export function run(): string { const e: any = new Sub(); const c: any = { ...e }; return c.message + "," + c.k + "," + Object.entries(e).length; }
+            """, "msg,2,2" },
+        { "cause", """
+            class TypeError { cause: string = "why"; }
+            class Sub extends TypeError {}
+            export function run(): string { const e: any = new Sub(); return JSON.stringify(e); }
+            """, "{\"cause\":\"why\"}" },
+        { "thrown", """
+            class EvalError { message: string = "boom"; }
+            class Sub extends EvalError {}
+            export function run(): string { try { throw new Sub(); } catch (x: any) { return "" + x.name + ":" + x.message; } }
+            """, "undefined:boom" },
+        { "methods_through_several_levels", """
+            class ReferenceError { message: string = "msg"; m(): string { return "M" + this.message; } }
+            class ParseError extends ReferenceError {}
+            class Deep extends ParseError {}
+            function f(x: any): string { return x.m() + JSON.stringify(x); }
+            export function run(): string { return f(new Deep()) + f(new ParseError()); }
+            """, "Mmsg{\"message\":\"msg\"}Mmsg{\"message\":\"msg\"}" },
+        { "generic_base_with_a_default", """
+            class URIError<T = number> { message: string = "g"; m(): string { return "G"; } }
+            class Sub extends URIError {}
+            export function run(): string { const e: any = new Sub(); return JSON.stringify(e) + e.m(); }
+            """, "{\"message\":\"g\"}G" },
+        { "derived_class_expression", """
+            class RangeError { message: string = "k"; }
+            const L = class Named extends RangeError {};
+            export function run(): string { const e: any = new L(); return JSON.stringify(e); }
+            """, "{\"message\":\"k\"}" },
+        { "local_declarations", """
+            function g(): string { class Error { message: string = "u"; } class P extends Error {} return JSON.stringify(new P()); }
+            export function run(): string { return g(); }
+            """, "{\"message\":\"u\"}" },
+        { "a_user_class_that_is_an_error", """
+            class TypeError extends Error { m(): string { return "m"; } }
+            class Sub extends TypeError {}
+            export function run(): string { const e: any = new Sub("q"); return e.m() + e.message + JSON.stringify(e); }
+            """, "mq{}" },
+        { "builtin_error_subclasses", """
+            class Failure extends Error { code(): string { return "c"; } }
+            class Deeper extends Failure {}
+            function f(x: any): string { return x.code() + "|" + x.toString() + "|" + JSON.stringify(x) + String(x instanceof Error); }
+            export function run(): string { return f(new Deeper("d")) + f(new Failure("f")); }
+            """, "c|Error: d|{}truec|Error: f|{}true" },
+    };
+
     // Chains the image cannot follow: the site's first resolution still serves them.
     public static TheoryData<string, string, string> Fallback => new()
     {
@@ -151,6 +209,17 @@ public sealed class MemberCallInheritanceTests
     // What still differs from Node.
     public static TheoryData<string, string, string> Limits => new()
     {
+        // Node: {"message":"msg"}true
+        { "error_named_base_with_lineage", """
+            class SyntaxError { message: string = "msg"; }
+            class ParseError extends SyntaxError {}
+            export function run(): string { const e: any = new ParseError(); return JSON.stringify(e) + (e instanceof SyntaxError); }
+            """, "{}true" },
+        // Node: {"message":"msg"}
+        { "instance_of_a_class_named_like_an_error", """
+            class SyntaxError { message: string = "msg"; }
+            export function run(): string { return JSON.stringify(new SyntaxError()); }
+            """, "{}" },
         // Node: "G"
         { "generic_base_cold", """
             class G<T> { m(): string { return "G"; } }
@@ -174,6 +243,7 @@ public sealed class MemberCallInheritanceTests
 
     [Theory]
     [MemberData(nameof(Cold))]
+    [MemberData(nameof(ErrorNamedBases))]
     [MemberData(nameof(Fallback))]
     [MemberData(nameof(Limits))]
     public async Task FromSource(string name, string source, string expected)
@@ -184,6 +254,7 @@ public sealed class MemberCallInheritanceTests
 
     [Theory]
     [MemberData(nameof(Cold))]
+    [MemberData(nameof(ErrorNamedBases))]
     [MemberData(nameof(Fallback))]
     public async Task FromASerializedImage(string name, string source, string expected)
     {
@@ -229,6 +300,43 @@ public sealed class MemberCallInheritanceTests
             export function run(): string { const a: any = new Unit(); return describe(new Square()) + describe(a) + a.name(); }
             """;
         Assert.Equal("shapeshapeshape", await RunAsync(("shapes.ts", shapes), ("square.ts", square), ("app.ts", app)));
+    }
+
+    [Fact]
+    public async Task AnErrorNamedBaseInAnotherModule()
+    {
+        const string other = "export class SyntaxError { message: string = \"msg\"; m(): string { return \"M\"; } }";
+        const string app = """
+            import { SyntaxError } from "./other";
+            class ParseError extends SyntaxError {}
+            export function run(): string { const e: any = new ParseError(); return JSON.stringify(e) + e.m(); }
+            """;
+        Assert.Equal("{\"message\":\"msg\"}M", await RunAsync(("other.ts", other), ("app.ts", app)));
+    }
+
+    // The sources are valid, but while one module is old the two images give a name two bases.
+    [Fact]
+    public async Task TwoModulesSwappingDerivedClassesAndBasesNeedAnIntermediateEdit()
+    {
+        const string first = "export class P {} export class E extends P {}";
+        const string second = "export class P {} export class F extends P {}";
+        const string app = "import { P } from \"./other\"; class Q {} class F extends Q {} export function run(): string { return \"1\"; }";
+        const string swapped = "import { P } from \"./other\"; class Q {} class E extends Q {} export function run(): string { return \"2\"; }";
+        const string without = "import { P } from \"./other\"; export function run(): string { return \"-\"; }";
+        await using var session = await Session.StartAsync(("other", first), ("app", app));
+
+        session.Write("other", second);
+        Assert.False(await session.ReloadAsync("app", swapped));
+        Assert.False(await session.ReloadAsync("other", second));
+        Assert.False(await session.ReloadAsync("app", swapped));
+        Assert.Equal("1", await session.RunAsync());
+
+        // Without the class in one module, the other reloads and then the first.
+        Assert.True(await session.ReloadAsync("app", without));
+        Assert.True(await session.ReloadAsync("other", second));
+        Assert.Equal("-", await session.RunAsync());
+        Assert.True(await session.ReloadAsync("app", swapped));
+        Assert.Equal("2", await session.RunAsync());
     }
 
     // Two declarations of a name in different modules, one of them empty: neither inherits by name,

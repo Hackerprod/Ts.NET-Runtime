@@ -12,9 +12,11 @@ Un campo propio con una función gana al método, y un campo propio con otro val
 
 Los literales de objeto, arreglos, primitivos y objetos builtin no reutilizan la función de otro receptor.
 
-Los métodos de instancia y los estáticos llevan en la imagen cadenas constantes sin uso, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base no se puede nombrar o si su nombre se declara más de una vez.
+Los métodos de instancia y los estáticos llevan en la imagen cadenas constantes sin uso, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base es una clase de la compilación llamada como un `Error` builtin que no extiende ninguno, si su base no se puede nombrar o si su nombre se declara más de una vez.
 
-Toda clase derivada de nombre único, salvo las expresiones de clase anónimas, tiene fila de linaje, así que la imagen de su módulo es de versión 20.
+Toda clase derivada de nombre único cuya base se puede nombrar, salvo las expresiones de clase anónimas, tiene fila de linaje, así que la imagen de su módulo es de versión 20.
+
+Una clase cuya base es una clase de la compilación llamada como un `Error` builtin que no extiende ninguno no recibe fila por estas listas, que nombran ellas mismas la base: hereda sus métodos sin que la VM la trate como `Error`.
 
 Cuando varias declaraciones de la compilación comparten un nombre de clase y alguna tiene `extends`, incluidas las expresiones de clase anónimas, que se numeran por módulo, los métodos de ese nombre llevan otra cadena constante, y un sitio que ya resolvió una función la conserva para sus instancias.
 
@@ -30,6 +32,8 @@ Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido
 - En un nombre de clase compartido con alguna declaración con `extends`, un sitio que ya resolvió otra función la ejecuta también para una instancia que declara su propio `m`.
 - Un sitio que no resolvió antes ninguna función puede ejecutar `Clase::m` de otra declaración homónima.
 - Una instancia de clase sin `toString` propio ni heredado lanza `TypeError` al llamarlo por nombre, salvo las subclases de `Error`.
+- Una instancia de una clase del usuario llamada como un `Error` builtin se trata como `Error` aunque no extienda ninguno, y sus `message` y `cause` no se enumeran.
+- Cuando la compilación emite linaje por un `instanceof` o por una subclase de un `Error` builtin, o la clase derivada tiene accessors, las clases que extienden una del usuario llamada así también se tratan como `Error`.
 - Un campo propio que no es una función no oculta un método que declara la propia clase del receptor.
 - Una instancia de una clase del usuario llamada como un builtin, por ejemplo `EvalError` o `URLSearchParams`, que hereda `m` lanza `TypeError`.
 - Los métodos no son virtuales en las llamadas tipadas: `b.m()` con `b: Base` ejecuta `Base::m`.
@@ -37,6 +41,8 @@ Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido
 - Dos imágenes compiladas por separado que dan bases distintas a un mismo nombre de clase no se enlazan.
 - Una recarga no sustituye un módulo con cambios pendientes cuando cambia lo que su imagen dice de una clase que sigue declarando; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva lo anterior.
 - Una recarga que mueve a otro módulo una clase derivada y le cambia la base falla mientras el módulo que la declaraba tiene cambios pendientes.
+- Dos módulos que intercambian dos clases derivadas cambiando sus bases no se recargan en ningún orden aunque las fuentes sean válidas, hasta una edición intermedia o un reinicio.
+- Una recarga fallida no se reintenta sola.
 - En una imagen compilada antes de la marca de nombre compartido, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
 - En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.
-- Una VM anterior carga una imagen nueva sin avisar y llama a los miembros como antes.
+- Una VM anterior carga una imagen nueva sin avisar, ignora las listas de clases y llama a los miembros como antes.

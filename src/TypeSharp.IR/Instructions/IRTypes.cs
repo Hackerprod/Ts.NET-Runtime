@@ -63,6 +63,14 @@ internal static class MethodOperand
     internal const char DerivedClass = 'D';
     internal const char UnknownBaseClass = 'U';
     internal const char SharedClass = 'S';
+    // Extends a class of the compilation that takes the name of a builtin Error without being one. A
+    // lineage row naming it would make the runtime take the derived class for an Error, so it gets
+    // none and its kind names the base: one digit per position in this list.
+    private static readonly string[] ErrorNames =
+        ["Error", "TypeError", "RangeError", "SyntaxError", "URIError", "EvalError", "ReferenceError"];
+    internal static char ErrorNamedBaseClass(string baseName) => (char)('0' + Array.IndexOf(ErrorNames, baseName));
+    internal static string? ErrorNamedBaseOf(char kind) =>
+        (uint)(kind - '0') < (uint)ErrorNames.Length ? ErrorNames[kind - '0'] : null;
 }
 
 // Internal value operand, outside the script identifier grammar. Not a

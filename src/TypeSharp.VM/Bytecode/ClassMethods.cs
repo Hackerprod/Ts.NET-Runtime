@@ -90,9 +90,12 @@ internal sealed class ClassMethods
                     methods.TryAdd(entry.Key, entry.Value);
             if (kind == MethodOperand.RootClass)
                 return new(methods, true);
-            if (kind != MethodOperand.DerivedClass)
+            if (kind == MethodOperand.DerivedClass)
+                current = _module.ClassLineage?.BaseOf(current) ?? "";
+            else if (MethodOperand.ErrorNamedBaseOf(kind) is { } named && _classes.ContainsKey(named))
+                current = named; // a class of the image, never the builtin of that name
+            else
                 break;
-            current = _module.ClassLineage?.BaseOf(current) ?? "";
         }
         return new(methods, false);
     }

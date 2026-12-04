@@ -18,6 +18,8 @@ public sealed class ClassMethodTableTests
         { "nearest_wins", "class A { m(): void {} n(): void {} } class B extends A { n(): void {} } class C extends B {}", "C", "m=A,n=B." },
         { "accessors_are_not_methods", "class A { get x(): number { return 1; } } class B extends A {}", "B", "." },
         { "abstract_has_no_function", "abstract class A { abstract m(): void; n(): void {} } class B extends A { m(): void {} }", "B", "m=B,n=A." },
+        { "error_named_user_base", "class SyntaxError { m(): void {} } class S extends SyntaxError { n(): void {} } class T extends S {}", "T", "m=SyntaxError,n=S." },
+        { "repeated_error_named_base", "function g(): void { class Error { m(): void {} } class S extends Error { n(): void {} } } function h(): void { class Error {} }", "S", "n=S?" },
         { "builtin_error_base", "class A extends Error { m(): void {} } class B extends A {}", "B", "m=A." },
         { "generic_base", "class G<T> { m(): void {} } class S extends G<number> { n(): void {} }", "S", "n=S?" },
         { "below_a_generic_base", "class G<T> { m(): void {} } class S extends G<number> {} class T extends S { n(): void {} }", "T", "n=T?" },
@@ -52,6 +54,20 @@ public sealed class ClassMethodTableTests
         var image = runtime.ActiveGeneration!.Modules["app"].Bytecode;
         Assert.Equal(new[] { "B:A" },
             image.ClassLineage!.Rows.Select(row => row.Name + ":" + row.Base).OrderBy(x => x, StringComparer.Ordinal));
+    }
+
+    // A row naming a class of the script called like a builtin Error would make an Error of the
+    // derived class; rows below it, and rows to the builtin or to a class that is an Error, stay.
+    [Theory]
+    [InlineData("class SyntaxError {} class S extends SyntaxError {} class T extends S {}", "T:S")]
+    [InlineData("class SyntaxError extends Error {} class S extends SyntaxError {}", "S:SyntaxError,SyntaxError:Error")]
+    [InlineData("class Failure extends Error {} class S extends Failure {}", "Failure:Error,S:Failure")]
+    public async Task LineageRowsNameABuiltinErrorOnlyForErrors(string source, string expected)
+    {
+        await using var runtime = await BuildAsync(("app.ts", source + " export function run(): string { return \"\"; }"));
+        var image = runtime.ActiveGeneration!.Modules["app"].Bytecode;
+        Assert.Equal(expected, string.Join(",",
+            image.ClassLineage!.Rows.Select(row => row.Name + ":" + row.Base).OrderBy(x => x, StringComparer.Ordinal)));
     }
 
     // The table of one module cannot see that another declares the same name; the compilation can,
@@ -167,15 +183,18 @@ public sealed class ClassMethodTableTests
         {
             void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
             Write("other", "export class P {} export class E extends P {}");
-            Write("app", "export function run(): string { return \"\"; }");
+            Write("app", "export function run(): string { return \"old\"; }");
             await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
                 .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
             Task<bool> Reload(string name) => runtime.ReloadAsync(Path.Combine(dir.FullName, name + ".ts"));
             Write("other", "export class P {}");
-            Write("app", "class Q {} class E extends Q {} export function run(): string { return \"\"; }");
+            Write("app", "class Q {} class E extends Q {} export function run(): string { return \"new\"; }");
             Assert.False(await Reload("app"));
             Assert.True(await Reload("other"));
+            // The failed reload is not retried by the one that removed its cause.
+            Assert.Equal("old", await runtime.InvokeAsync<string>("app", "run"));
             Assert.True(await Reload("app"));
+            Assert.Equal("new", await runtime.InvokeAsync<string>("app", "run"));
         }
         finally { dir.Delete(recursive: true); }
     }

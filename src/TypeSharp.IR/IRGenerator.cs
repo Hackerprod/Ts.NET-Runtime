@@ -1110,7 +1110,10 @@ public sealed partial class IRGenerator
             (_classNames.Declares(parent) || Binder.IsBuiltinErrorName(parent.Name) && !_classNames.IsDeclared(parent.Name)) &&
             Encoding.UTF8.GetByteCount(name) <= MaxLineageNameBytes &&
             Encoding.UTF8.GetByteCount(parent.Name) <= MaxLineageNameBytes;
-        return named ? MethodOperand.DerivedClass : MethodOperand.UnknownBaseClass;
+        if (!named)
+            return MethodOperand.UnknownBaseClass;
+        return Binder.IsBuiltinErrorName(parent!.Name) && _classNames.Declares(parent) && !Binder.ReachesBuiltinError(parent)
+            ? MethodOperand.ErrorNamedBaseClass(parent.Name) : MethodOperand.DerivedClass;
     }
 
     // ClassLineage.MaxNameBytes: a longer name cannot have a row.
