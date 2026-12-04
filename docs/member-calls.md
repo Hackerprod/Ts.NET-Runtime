@@ -29,6 +29,7 @@ Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido
 - La repetición de un nombre solo se comprueba al compilar fuentes, no al combinar imágenes compiladas por separado.
 - Una recarga no sustituye un módulo con cambios pendientes cuando cambia lo que su imagen dice de una clase que sigue declarando; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva lo anterior.
 - Dos imágenes compiladas por separado que dan bases distintas a un mismo nombre de clase no se enlazan.
+- Una recarga que mueve a otro módulo una clase derivada y le cambia la base falla mientras el módulo que la declaraba tiene cambios pendientes.
 - En una imagen compilada antes de esta marca, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
 - Una instancia de una clase del usuario llamada como un builtin, por ejemplo `EvalError` o `URLSearchParams`, que hereda `m` lanza `TypeError`.
 - En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.

@@ -157,6 +157,28 @@ public sealed class ClassMethodTableTests
         finally { dir.Delete(recursive: true); }
     }
 
+    // The running image of the pending module still gives the moved name its old base.
+    [Fact]
+    public async Task AMovedDerivedClassCannotChangeItsBaseWhileItsOldModuleIsPending()
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt97-");
+        try
+        {
+            void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
+            Write("other", "export class P {} export class E extends P {}");
+            Write("app", "export function run(): string { return \"\"; }");
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            Task<bool> Reload(string name) => runtime.ReloadAsync(Path.Combine(dir.FullName, name + ".ts"));
+            Write("other", "export class P {}");
+            Write("app", "class Q {} class E extends Q {} export function run(): string { return \"\"; }");
+            Assert.False(await Reload("app"));
+            Assert.True(await Reload("other"));
+            Assert.True(await Reload("app"));
+        }
+        finally { dir.Delete(recursive: true); }
+    }
+
     // What a pending edit adds or removes is not a difference with the running image.
     [Theory]
     [InlineData("export class B { m(): void {} n(): void {} }")]
