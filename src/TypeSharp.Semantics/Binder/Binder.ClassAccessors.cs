@@ -11,6 +11,28 @@ namespace TypeSharp.Semantics.Binder;
 // RT-97 also uses it to find shared names; `Extends` is the presence of the clause in the source.
 internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location, bool Extends);
 
+// RT-97: the class declarations of a compilation (or of one unit compiled alone), by name.
+internal sealed class ClassNameIndex
+{
+    private readonly Dictionary<string, (int Count, bool Extends)> _names = new(StringComparer.Ordinal);
+    private readonly HashSet<TsClassType> _types = new(ReferenceEqualityComparer.Instance);
+
+    internal ClassNameIndex(IEnumerable<ClassDeclarationRecord> declarations)
+    {
+        foreach (var declaration in declarations)
+        {
+            var seen = _names.GetValueOrDefault(declaration.Name);
+            _names[declaration.Name] = (seen.Count + 1, seen.Extends || declaration.Extends);
+            _types.Add(declaration.Type);
+        }
+    }
+
+    internal bool IsDeclared(string name) => _names.ContainsKey(name);
+    internal bool Declares(TsClassType type) => _types.Contains(type);
+    internal bool IsRepeated(string name) => _names.GetValueOrDefault(name).Count > 1;
+    internal bool IsRepeatedWithExtends(string name) => _names.GetValueOrDefault(name) is { Count: > 1, Extends: true };
+}
+
 public sealed partial class Binder
 {
     private readonly Dictionary<(string Name, int Line, int Column), ClassDeclarationRecord> _classDeclarations = new();

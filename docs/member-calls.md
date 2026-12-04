@@ -12,7 +12,11 @@ Los métodos estáticos llevan en la imagen una cadena constante sin uso, y un e
 
 Cuando varias declaraciones de la compilación comparten un nombre de clase y alguna tiene `extends`, incluidas las expresiones de clase anónimas, que se numeran por módulo, los métodos de ese nombre llevan otra cadena constante, y un sitio que ya resolvió una función la conserva para sus instancias.
 
-Una recarga que cambia esas cadenas en un módulo cuya fuente no cambió sustituye también ese módulo.
+Los métodos de instancia llevan otra cadena constante, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base no se puede nombrar o si su nombre se declara más de una vez.
+
+Toda clase derivada de nombre único, salvo las expresiones de clase anónimas, tiene fila de linaje, así que la imagen de su módulo es de versión 20.
+
+Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido en un módulo cuya fuente no cambió sustituye también ese módulo.
 
 ## Límites
 
@@ -23,7 +27,8 @@ Una recarga que cambia esas cadenas en un módulo cuya fuente no cambió sustitu
 - En un nombre de clase compartido con alguna declaración con `extends`, un sitio que ya resolvió otra función la ejecuta también para una instancia que declara su propio `m`.
 - Un sitio que no resolvió antes ninguna función puede ejecutar `Clase::m` de otra declaración homónima.
 - La repetición de un nombre solo se comprueba al compilar fuentes, no al combinar imágenes compiladas por separado.
-- Una recarga no sustituye un módulo con cambios pendientes cuyas marcas de nombre compartido cambian; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva las anteriores.
+- Una recarga no sustituye un módulo con cambios pendientes cuando cambia lo que su imagen dice de una clase que sigue declarando; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva lo anterior.
+- Dos imágenes compiladas por separado que dan bases distintas a un mismo nombre de clase no se enlazan.
 - En una imagen compilada antes de esta marca, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
 - Una instancia de una clase del usuario llamada como un builtin, por ejemplo `EvalError` o `URLSearchParams`, que hereda `m` lanza `TypeError`.
 - En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.

@@ -580,15 +580,6 @@ public sealed class TypeScriptCompilation
         return shared;
     }
 
-    // RT-97: a member call finds a method by the plain class name. When several declarations share a
-    // name and one has `extends`, "Name::m" may belong to another class than a receiver that inherits m.
-    private static HashSet<string> SharedMethodClassNames(Dictionary<string, BoundSourceFile> boundFiles) =>
-        boundFiles.Values.SelectMany(file => file.ClassDeclarations)
-            .GroupBy(declaration => declaration.Name, StringComparer.Ordinal)
-            .Where(group => group.Count() > 1 && group.Any(declaration => declaration.Extends))
-            .Select(group => group.Key)
-            .ToHashSet(StringComparer.Ordinal);
-
     public Dictionary<string, CompiledModule> Compile()
     {
         Parse();
@@ -608,7 +599,7 @@ public sealed class TypeScriptCompilation
         if (_diagnostics.HasErrors)
             return _compiledModules;
 
-        var sharedMethodClasses = SharedMethodClassNames(boundFiles);
+        var classNames = new ClassNameIndex(boundFiles.Values.SelectMany(file => file.ClassDeclarations));
         bool lineage = boundFiles.Values.Any(file => file.UsesClassLineage);
         foreach (var moduleId in TopologicalSort())
         {
@@ -621,7 +612,7 @@ public sealed class TypeScriptCompilation
                     ForceClassLineage = lineage,
                     EmitNullishReceiverGuards = EmitNullishReceiverGuards,
                     SharedAccessorClasses = sharedAccessorClasses,
-                    SharedMethodClasses = sharedMethodClasses,
+                    ClassNames = classNames,
                 };
                 var moduleIR = irGen.Generate(boundTree);
 

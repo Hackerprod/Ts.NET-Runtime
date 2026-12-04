@@ -1250,9 +1250,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     // RT-87: a reload can change what other modules compile to for run-time class lookup: their
     // lineage rows (a base gained an accessor, or a class name no longer lists its base) or their
     // accessor marks (one of their class names became shared with another module, or unique again), or
-    // RT-97 their shared-name method marks (a class name became repeated, or unique again).
-    // Such a module is replaced by its recompilation when its source is unchanged; otherwise it is
-    // left alone and its name returned.
+    // RT-97 their class tables and shared-name method marks (a class name became repeated, or unique
+    // again). Such a module is replaced by its recompilation when its source is unchanged; otherwise it
+    // is left alone, and its name returned unless only classes the pending edit adds or removes differ.
     private async Task<List<string>> RefreshClassTablesAsync(Dictionary<string, TsModule> modules, string reloaded,
         IReadOnlyList<CompiledModule> rebuilt, int generationId, CancellationToken cancellationToken)
     {
@@ -1269,11 +1269,16 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             var known = new HashSet<ClassBaseRow>(module.Bytecode.ClassLineage?.Rows ?? []);
             if (known.SetEquals(recompiled.Bytecode.ClassLineage?.Rows ?? []) &&
                 ClassAccessors.Marks(module.Bytecode).SetEquals(ClassAccessors.Marks(recompiled.Bytecode)) &&
-                !SharedNameMarksDiffer(module.Bytecode, recompiled.Bytecode))
+                !SharedNameMarksDiffer(module.Bytecode, recompiled.Bytecode) &&
+                module.Bytecode.Methods.Classes.Count == recompiled.Bytecode.Methods.Classes.Count &&
+                !module.Bytecode.Methods.Classes.Except(recompiled.Bytecode.Methods.Classes).Any())
                 continue;
             var source = await ReadSourceSafelyAsync(module.FilePath, cancellationToken);
             if (_hotReloadManager!.HasChanges(module.FilePath, source))
-                outdated.Add(module.Name);
+            {
+                if (PendingClassesDiffer(module.Bytecode, recompiled.Bytecode))
+                    outdated.Add(module.Name);
+            }
             else
                 modules[module.Name] = new TsModule(module.Name, module.FilePath, recompiled.Bytecode, generationId);
         }
@@ -1284,6 +1289,19 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     private static bool SharedNameMarksDiffer(BytecodeModule running, BytecodeModule rebuilt) =>
         running.FunctionIndex.Any(entry => rebuilt.FunctionIndex.TryGetValue(entry.Key, out int index) &&
             running.Functions[entry.Value].IsMarkedSharedNameMethod != rebuilt.Functions[index].IsMarkedSharedNameMethod);
+
+    // The differences that concern what the running image of a module with pending changes holds.
+    private static bool PendingClassesDiffer(BytecodeModule running, BytecodeModule rebuilt)
+    {
+        var before = running.Methods.Classes;
+        var after = rebuilt.Methods.Classes;
+        bool Added(string name) => before.ContainsKey(name) != after.ContainsKey(name);
+        return before.Any(entry => after.TryGetValue(entry.Key, out var kind) && kind != entry.Value) ||
+            (running.ClassLineage?.Rows ?? []).Concat(rebuilt.ClassLineage?.Rows ?? []).Any(row => !Added(row.Name) &&
+                (running.ClassLineage?.BaseOf(row.Name) ?? "") != (rebuilt.ClassLineage?.BaseOf(row.Name) ?? "")) ||
+            !ClassAccessors.Marks(running).SetEquals(ClassAccessors.Marks(rebuilt)) ||
+            SharedNameMarksDiffer(running, rebuilt);
+    }
 
     public Task<bool> RollbackAsync()
     {

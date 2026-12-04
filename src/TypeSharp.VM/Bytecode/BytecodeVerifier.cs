@@ -30,6 +30,8 @@ public static partial class BytecodeVerifier
                 Fail(function, "invalid rest parameter index");
             if (function.RestParameterIndex >= 0 && function.RestParameterIndex != function.ParameterCount - 1)
                 Fail(function, "rest parameter must be the last parameter");
+            if (function.Name.Contains(MethodOperand.Prefix, StringComparison.Ordinal) && !ClassMethods.IsClassTable(function))
+                Fail(function, "reserved function name");
             VerifyFunctionCore(function, collectObjectKeys, ref objectKeys);
         }
         bool dotOpcodes = module.Functions.Any(f => HasTypedDotOpcode(f.Instructions));
@@ -524,6 +526,10 @@ public static partial class BytecodeVerifier
                 function.StringConstants[index] == BytecodeModule.NativePromiseResolveCallOperand &&
                 (opcode != Opcodes.Call || ReadInt32(code, offset + 4) is not (0 or 1)))
                 Fail(function, "native Promise resolve operand requires CALL with zero or one argument");
+            // RT-97 constants are never an executable target, also under a linked module prefix.
+            if ((uint)index < (uint)function.StringConstants.Length &&
+                function.StringConstants[index].Contains(MethodOperand.Prefix, StringComparison.Ordinal))
+                Fail(function, "reserved member call constant used as a target");
         }
 
         switch (opcode)

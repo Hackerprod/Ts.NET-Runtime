@@ -334,7 +334,8 @@ public sealed class ClassAccessorDispatchTests
             class C { n: number = 0; get x(): number { return 1; } static set y(v: number) { } }
             export function run(): string { const c = new C(); const a: any = c; const r = "" + a.x; a.x = 9; return r + " " + a.x + " " + c.x; }
             """);
-        var old = new BytecodeModule(image.Name, image.Functions.Select(f => new BytecodeFunction(f.Name, f.Instructions,
+        var old = new BytecodeModule(image.Name, image.Functions.Where(f => !f.Name.Contains("TSNET.", StringComparison.Ordinal))
+            .Select(f => new BytecodeFunction(f.Name, f.Instructions,
             f.ParameterCount, f.LocalCount, f.IsAsync, f.StringConstants.Where(s => !s.StartsWith('')).ToArray(),
             f.IntegerConstants, f.DoubleConstants, f.DecimalConstants)).ToArray());
         Assert.Equal("undefined 9 1", Run(old));

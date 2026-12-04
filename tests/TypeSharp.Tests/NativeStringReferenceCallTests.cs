@@ -91,7 +91,8 @@ public sealed class NativeStringReferenceCallTests
         Assert.Equal(2, compiled.Count);
         // The packed-only secondary entry requires the old v2 wire format;
         // the inherited-hook witness must additionally retain its R7 tables.
-        int mainVersion = name == "packing.ts" ? 9 : 2;
+        // `class Child extends Parent` in packing.ts adds the class lineage envelope (v20, RT-97).
+        int mainVersion = name == "packing.ts" ? 20 : 2;
         // Erased optional calls include a String-box guard, while still using
         // their original v2 sections and exactly the same observed results.
         bool boxes = name == "optional.ts";

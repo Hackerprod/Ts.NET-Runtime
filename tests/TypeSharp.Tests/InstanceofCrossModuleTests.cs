@@ -246,7 +246,7 @@ public sealed class InstanceofCrossModuleTests
     [Fact]
     public void ModulesWithoutTheFeatureKeepTheirIncumbentFormat()
     {
-        var plain = Compile("class A {} class B extends A {} export function main(): number { return new B() == null ? 0 : 1; }");
+        var plain = Compile("class A {} class B {} export function main(): number { return new B() == null ? 0 : 1; }");
         Assert.Null(plain.ClassLineage);
         Assert.NotEqual(20, BinaryPrimitives.ReadInt32LittleEndian(Serialize(plain).AsSpan(4, 4)));
 

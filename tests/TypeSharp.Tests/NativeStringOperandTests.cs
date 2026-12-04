@@ -91,8 +91,9 @@ public sealed class NativeStringOperandTests
             export function oldPlain(): any { return { valueOf: oldHook }; }
             export function oldPrimitive() { return "AB".charAt(1); }
             """);
-        var one = Gc01Wire.Reload(Compile(left), 17, 9);
-        var two = Gc01Wire.Reload(Compile(right), 17, 9);
+        // RT-97: a derived class adds the class lineage envelope (v20).
+        var one = Gc01Wire.Reload(Compile(left), 20, 17, 9);
+        var two = Gc01Wire.Reload(Compile(right), 20, 17, 9);
         Gc01Wire.AssertPlus(one, 1);
         Gc01Wire.AssertPlus(two, 1);
         var stockLeft = Gc01Wire.ReadStock("left", File.ReadAllBytes(left), 9);

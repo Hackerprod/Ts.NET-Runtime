@@ -23,13 +23,15 @@ public sealed class BytecodeFunction
     public double[] DoubleConstants { get; }
     public decimal[] DecimalConstants { get; }
     public int OperandStackCapacity { get; internal set; }
-    // RT-97 method marks, read once: 0 means not read yet; bit 1 means read, bits 2 and 4 the marks.
+    // RT-97 method marks, read once: 0 means not read yet; bit 1 means read, the other bits the marks.
     private int _methodMarks;
     internal bool IsMarkedStaticMethod => (MethodMarks & 2) != 0;
     internal bool IsMarkedSharedNameMethod => (MethodMarks & 4) != 0;
+    internal bool IsMarkedInstanceMethod => (MethodMarks & 8) != 0;
     private int MethodMarks => _methodMarks != 0 ? _methodMarks : _methodMarks = 1 |
         (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.Static) >= 0 ? 2 : 0) |
-        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.SharedName) >= 0 ? 4 : 0);
+        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.SharedName) >= 0 ? 4 : 0) |
+        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.Instance) >= 0 ? 8 : 0);
 
     public BytecodeFunction(string name, byte[] instructions, int parameterCount, int localCount,
         bool isAsync, string[] stringConstants, long[] integerConstants, double[] doubleConstants,
@@ -93,6 +95,14 @@ public sealed class BytecodeModule
     private ClassAccessors? _accessors;
     // RT-87: built once on first execution; the compare-exchange publishes a complete table.
     internal ClassAccessors Accessors => Volatile.Read(ref _accessors) ?? CreateAccessors();
+    private ClassMethods? _methods;
+    // RT-97: built like the accessor table.
+    internal ClassMethods Methods => Volatile.Read(ref _methods) ?? CreateMethods();
+    private ClassMethods CreateMethods()
+    {
+        Interlocked.CompareExchange(ref _methods, new ClassMethods(this), null);
+        return _methods!;
+    }
     private ClassAccessors CreateAccessors()
     {
         Interlocked.CompareExchange(ref _accessors, new ClassAccessors(this), null);
@@ -472,6 +482,10 @@ public static class BytecodeCompiler
             stringConstants = [.. stringConstants, MethodOperand.Static];
         if (function.IsSharedNameMethod)
             stringConstants = [.. stringConstants, MethodOperand.SharedName];
+        if (function.IsInstanceMethod)
+            stringConstants = [.. stringConstants, MethodOperand.Instance];
+        if (function.ClassTable is { } classes)
+            stringConstants = [MethodOperand.ClassTable, .. classes];
         var intConstants = Array.Empty<long>();
         var doubleConstants = Array.Empty<double>();
         var decimalConstants = CollectDecimalConstants(function);

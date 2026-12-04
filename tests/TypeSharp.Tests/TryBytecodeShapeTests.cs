@@ -15,8 +15,9 @@ public sealed class TryBytecodeShapeTests
     // try/catch: return in the try body, in the catch block, and fall-through
     [InlineData("function f(x: number): number { try { if (x > 1) return 1; } catch (e: any) { return 2; } return 3; }\nexport function main(): string { return String(f(2)); }", "1314B0B75B6D0A02")]
     [InlineData("function f(x: number): number { try { if (x > 1) throw 'a'; return 0; } catch (e: any) { if (x > 5) return 2; } return 3; }\nexport function main(): string { return String(f(2)); }", "81203C3F388D6F3E")]
-    // async method with a catch-only try and returns (the shape SKYNET GC uses)
-    [InlineData("class C { async m(x: number): Promise<number> { try { const v = await Promise.resolve(x); return v; } catch (e: any) { return -1; } } }\nexport async function main(): Promise<string> { return String(await new C().m(1)); }", "89B20F4C684B4309")]
+    // async method with a catch-only try and returns (the shape SKYNET GC uses); RT-97 added the method
+    // mark and the class table to this one
+    [InlineData("class C { async m(x: number): Promise<number> { try { const v = await Promise.resolve(x); return v; } catch (e: any) { return -1; } } }\nexport async function main(): Promise<string> { return String(await new C().m(1)); }", "9EF0CB1622F2188C")]
     // generator with try/finally keeps its region mechanism
     [InlineData("function* g(): any { try { yield 1; yield 2; } finally { yield 3; } }\nexport function main(): string { const a: any[] = Array.from(g()); return a.join(','); }", "F8807E91A9CDEF6F")]
     public void ExitFreeCodeKeepsItsBytes(string source, string pin) => Assert.Equal(pin, TryScript.Hash(source));

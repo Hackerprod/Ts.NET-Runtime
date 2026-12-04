@@ -2,6 +2,7 @@ using TypeSharp.Semantics.TypeSystem;
 
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.VM")]
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.Tests")]
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("TypeSharp.Hosting")]
 
 namespace TypeSharp.IR;
 
@@ -42,15 +43,26 @@ internal static class AccessorOperand
     internal const string SharedPrefix = "\u0001TSNET.RT87/shared/";
 }
 
-// RT-97: unused string constants that mark methods which a member call on an instance must not
-// prefer over the function the call site resolved before.
+// RT-97: the member call constants of an image. All start with a control character, outside the script
+// grammar, and no instruction may name one as a call, load or allocation target.
 internal static class MethodOperand
 {
-    // A static method.
+    internal const string Prefix = "\u0001TSNET.RT97/";
+    // Unused constants that mark class methods: an instance method, a static method, and a method of a
+    // class name that several declarations share, one of them with `extends` (the function of that name
+    // may belong to another class, so a call site prefers what it resolved before).
+    internal const string Instance = "\u0001TSNET.RT97/method";
     internal const string Static = "\u0001TSNET.RT97/static";
-    // A method of a class name that several declarations share, one of them with `extends`: the
-    // function of that name may belong to another class.
     internal const string SharedName = "\u0001TSNET.RT97/shared";
+    // The name and first constant of the function that lists the classes a module declares. Each other
+    // constant is a kind below followed by the class name.
+    internal const string ClassTable = "\u0001TSNET.RT97/classes";
+    // Extends nothing / extends the base its lineage row names / extends something no row can name /
+    // the name is declared more than once.
+    internal const char RootClass = 'R';
+    internal const char DerivedClass = 'D';
+    internal const char UnknownBaseClass = 'U';
+    internal const char SharedClass = 'S';
 }
 
 // Internal value operand, outside the script identifier grammar. Not a
@@ -453,6 +465,9 @@ public sealed class FunctionIR
     internal string? AccessorMark { get; set; }
     internal bool IsStaticMethod { get; set; }
     internal bool IsSharedNameMethod { get; set; }
+    internal bool IsInstanceMethod { get; set; }
+    // RT-97: the class entries of the module's class table function; null for every other function.
+    internal IReadOnlyList<string>? ClassTable { get; set; }
     internal bool UsesGeneratorRegions { get; set; }
     // Contains an optional chain guard: the bytecode compiler checks its stack joins (ChainDepthVerifier).
     internal bool HasOptionalChain { get; set; }

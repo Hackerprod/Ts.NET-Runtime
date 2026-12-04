@@ -31,7 +31,7 @@ public sealed class ClassAccessorImageTests
     }
 
     [Fact]
-    public async Task OnlyClassesThatInheritAccessorsGetLineageRows()
+    public async Task OnlyDerivedClassesGetLineageRows()
     {
         await using var runtime = await BuildAsync(
             ("base.ts", "export class B { get x(): number { return 1; } } export class Plain {}"),
@@ -39,17 +39,17 @@ public sealed class ClassAccessorImageTests
             ("other.ts", "class Q {} class R extends Q {} export function r(): void { new R(); }"),
             ("app.ts", "export function run(): string { return \"\"; }"));
         var modules = runtime.ActiveGeneration!.Modules;
-        Assert.Equal("C:B", Rows(modules["child"].Bytecode));
+        Assert.Equal("C:B,P:Plain", Rows(modules["child"].Bytecode));
         Assert.Equal("", Rows(modules["base"].Bytecode));
-        Assert.Equal("", Rows(modules["other"].Bytecode));
+        Assert.Equal("R:Q", Rows(modules["other"].Bytecode));
         Assert.Equal(20, Version(modules["child"].Bytecode));
-        Assert.NotEqual(20, Version(modules["other"].Bytecode));
+        Assert.NotEqual(20, Version(modules["base"].Bytecode));
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ReloadingABaseThatGainsAnAccessorRefreshesUnchangedSubclasses(bool childAlsoChanged)
+    public async Task ReloadingABaseThatGainsAnAccessorReachesItsSubclasses(bool childAlsoChanged)
     {
         var dir = Directory.CreateTempSubdirectory("ts-rt87-");
         try
@@ -57,22 +57,24 @@ public sealed class ClassAccessorImageTests
             void Write(string name, string text) => File.WriteAllText(Path.Combine(dir.FullName, name + ".ts"), text);
             Write("base", "export class B {}");
             Write("child", "import { B } from \"./base\"; export class C extends B {}");
-            Write("app", "import { C } from \"./child\"; export function run(): string { const c: any = new C(); return \"\" + (c !== null); }");
+            Write("app", "import { C } from \"./child\"; export function run(): string { const c: any = new C(); return \"\" + c.x; }");
             await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(dir.FullName)
                 .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
             var errors = new List<string>();
             runtime.ReloadError += (_, e) => errors.Add(e.ModuleName);
             var before = runtime.ActiveGeneration!.Modules["child"];
-            Assert.Equal("", Rows(before.Bytecode));
+            Assert.Equal("C:B", Rows(before.Bytecode));
+            Assert.Equal("undefined", await runtime.InvokeAsync<string>("app", "run"));
 
             if (childAlsoChanged)
                 Write("child", "import { B } from \"./base\"; export class C extends B { n: number = 1; }");
             Write("base", "export class B { get x(): number { return 7; } }");
             Assert.True(await runtime.ReloadAsync(Path.Combine(dir.FullName, "base.ts")));
 
-            var after = runtime.ActiveGeneration!.Modules["child"];
-            Assert.Equal(childAlsoChanged ? "" : "C:B", Rows(after.Bytecode));
-            Assert.Equal(childAlsoChanged ? new[] { "child" } : Array.Empty<string>(), errors);
+            // The child's rows do not depend on what the base declares, so it needs no replacement.
+            Assert.Same(before.Bytecode, runtime.ActiveGeneration!.Modules["child"].Bytecode);
+            Assert.Equal("7", await runtime.InvokeAsync<string>("app", "run"));
+            Assert.Empty(errors);
         }
         finally { dir.Delete(recursive: true); }
     }

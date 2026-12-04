@@ -40,7 +40,7 @@ public sealed class Uint8ArraySlotOriginTests
         var ownOnly = Compile("class Derived { valueOf: any = () => 1; }\n" + Methods);
         using var stream = new MemoryStream();
         var modules = new[] { legacy, slots, length, both, ownOnly, legacy };
-        int[] versions = [2, 9, 20, 20, 9, 2]; // RT-87: an inherited accessor adds a lineage table
+        int[] versions = [2, 20, 20, 20, 9, 2]; // a derived class adds a lineage table (RT-97)
         var ends = new List<long>();
         for (int i = 0; i < modules.Length; i++)
         {
@@ -58,7 +58,7 @@ public sealed class Uint8ArraySlotOriginTests
             Assert.Equal(ends[i], stream.Position);
         }
 
-        // Reader validation only; the prefix is a legitimate v9 frame
+        // Reader validation only; the prefix is a legitimate frame
         // truncated in the final byte, and nothing rejected is executed.
         var data = stream.ToArray();
         using var truncated = new MemoryStream(data, checked((int)ends[0]), checked((int)(ends[1] - ends[0] - 1)));

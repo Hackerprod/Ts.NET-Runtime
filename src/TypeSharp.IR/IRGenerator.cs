@@ -1,3 +1,4 @@
+using System.Text;
 using TypeSharp.IR;
 using TypeSharp.Semantics.Binder;
 using TypeSharp.Semantics.Symbols;
@@ -72,8 +73,12 @@ public sealed partial class IRGenerator
     private readonly Dictionary<string, string> _accessorClassBases = new(StringComparer.Ordinal);
     // RT-87: accessor class names declared by several modules; kept out of dynamic dispatch.
     public IReadOnlySet<string> SharedAccessorClasses { get; init; } = new HashSet<string>(StringComparer.Ordinal);
-    // RT-97: class names several declarations share, at least one of them with `extends`.
-    public IReadOnlySet<string> SharedMethodClasses { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+    // RT-97: the class declarations of the whole compilation; a unit compiled alone uses its own.
+    internal ClassNameIndex? ClassNames { get; init; }
+    private ClassNameIndex _classNames = new([]);
+    // RT-97: the class table of this module (name -> kind) and the base of every uniquely named derived class.
+    private readonly SortedDictionary<string, char> _classTable = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _methodClassBases = new(StringComparer.Ordinal);
     private readonly Dictionary<ClassSymbol, string> _laneKeys = new(ReferenceEqualityComparer.Instance);
     private bool _usesClassLineage;
     // The compilation as a whole needs lineage tables: every module that declares classes carries one.
@@ -93,6 +98,9 @@ public sealed partial class IRGenerator
         var module = new ModuleIR(sourceFile.FileName);
         _classBases.Clear();
         _accessorClassBases.Clear();
+        _classTable.Clear();
+        _methodClassBases.Clear();
+        _classNames = ClassNames ?? new ClassNameIndex(sourceFile.ClassDeclarations);
         _laneKeys.Clear();
         _usesClassLineage = false;
         foreach (var laneClass in sourceFile.Members.OfType<BoundClassDeclaration>())
@@ -175,11 +183,16 @@ public sealed partial class IRGenerator
         AttachTypedDotTags(module);
         AttachUint8LengthProofs(module);
         AttachUint8SlotProofs(module);
+        foreach (var pair in _methodClassBases)
+            _accessorClassBases.TryAdd(pair.Key, pair.Value);
         if (_usesClassLineage || ForceClassLineage && _classBases.Count != 0)
             module.ClassBases = _classBases.Concat(_accessorClassBases.Where(pair => !_classBases.ContainsKey(pair.Key)))
                 .Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
         else if (_accessorClassBases.Count != 0)
             module.ClassBases = _accessorClassBases.Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
+        // Appended last, so that no proof ordinal moves.
+        if (_classTable.Count != 0)
+            module.AddFunction(GenerateClassTable());
         if (_declaredClassRows.Count != 0)
             module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
                 new DeclaredClassIR(symbol.Name, _declaredClassConstructors.GetValueOrDefault(symbol))).ToArray();
@@ -984,6 +997,13 @@ public sealed partial class IRGenerator
             !SharedAccessorClasses.Contains(cls.Symbol.ClassType.Name) &&
             Binder.HasDispatchedAccessors(cls.Symbol.ClassType, SharedAccessorClasses))
             _accessorClassBases.TryAdd(cls.Symbol.ClassType.Name, cls.LineageBase);
+        if (cls.OrdinaryErrorConstruction == null && cls.Symbol.Name == cls.Symbol.ClassType.Name)
+        {
+            var kind = ClassTableKind(cls);
+            _classTable[cls.Symbol.Name] = kind;
+            if (kind == MethodOperand.DerivedClass)
+                _methodClassBases.TryAdd(cls.Symbol.Name, cls.LineageBase);
+        }
         FunctionIR? mathValueOf = null, mathToString = null, uint8LengthGetter = null;
         foreach (var member in cls.Members)
         {
@@ -1022,7 +1042,9 @@ public sealed partial class IRGenerator
                         cls.Symbol.Name, method.Symbol.RuntimeName ?? method.Symbol.Name, method.Symbol.Type,
                         method.Symbol.Parameters, method.Body, method.Receiver, method.Symbol.IsAsync);
                     funcIR.IsStaticMethod = method.Symbol.IsStatic;
-                    funcIR.IsSharedNameMethod = SharedMethodClasses.Contains(cls.Symbol.ClassType.Name);
+                    funcIR.IsSharedNameMethod = _classNames.IsRepeatedWithExtends(cls.Symbol.ClassType.Name);
+                    funcIR.IsInstanceMethod = !method.Symbol.IsStatic && !method.Symbol.IsPrivateName &&
+                        method.Symbol.HasManagedBody && cls.OrdinaryErrorConstruction == null;
                     module.AddFunction(funcIR);
                     if (!method.Symbol.IsStatic && !method.Symbol.IsPrivateName && method.Symbol.HasManagedBody &&
                         cls.Symbol.ClassType.Methods.TryGetValue(method.Symbol.Name, out var definition) &&
@@ -1071,6 +1093,38 @@ public sealed partial class IRGenerator
         if (cls.IsUint8LengthOrdinaryClass) _uint8EmittedClasses.Add(cls, uint8LengthGetter);
         if (mathValueOf != null || mathToString != null)
             _mathTargets.Add(cls.Symbol, new MathHookTargets(cls.Symbol.Name, mathValueOf, mathToString));
+    }
+
+    // RT-97: what the runtime may conclude about the ancestors of a class from its name.
+    private char ClassTableKind(BoundClassDeclaration cls)
+    {
+        var name = cls.Symbol.Name;
+        if (_classNames.IsRepeated(name))
+            return MethodOperand.SharedClass;
+        if (!cls.Uint8LengthHasBaseSyntax)
+            return MethodOperand.RootClass;
+        // Anonymous class expressions get no row: their numbered names are not a runtime identity.
+        var parent = cls.Symbol.ClassType.BaseType;
+        bool named = parent != null && cls.LineageBase == parent.Name && parent.Name != name &&
+            !name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
+            (_classNames.Declares(parent) || Binder.IsBuiltinErrorName(parent.Name) && !_classNames.IsDeclared(parent.Name)) &&
+            Encoding.UTF8.GetByteCount(name) <= MaxLineageNameBytes &&
+            Encoding.UTF8.GetByteCount(parent.Name) <= MaxLineageNameBytes;
+        return named ? MethodOperand.DerivedClass : MethodOperand.UnknownBaseClass;
+    }
+
+    // ClassLineage.MaxNameBytes: a longer name cannot have a row.
+    private const int MaxLineageNameBytes = 1024;
+
+    // A function nothing calls, whose constants list the classes of the module.
+    private FunctionIR GenerateClassTable()
+    {
+        var table = new FunctionIR(MethodOperand.ClassTable, TsType.Void, [])
+        {
+            ClassTable = _classTable.Select(entry => entry.Value + entry.Key).ToArray()
+        };
+        table.CreateBlock().Instructions.Add(new Instruction(Opcode.ReturnVoid));
+        return table;
     }
 
     private FunctionIR GenerateAccessorFunction(BoundAccessorDeclaration accessor)

@@ -12,7 +12,7 @@ Un accesor de instancia se ejecuta con cualquier tipo estático del receptor: la
 - `||=`, `&&=` y `??=` sobre un miembro o elemento evalúan receptor y clave una vez y solo escriben cuando el operador toma el lado derecho.
 - `S["lit"]`, con `S` el nombre de una clase y `lit` un estático declarado o heredado, se compila como `S.lit`.
 
-La VM construye la tabla de accesores con los nombres `Clase::get:x` / `Clase::set:x` de la imagen, marcados con una cadena constante sin uso, y con la tabla de linaje (bytecode v20), que emite todo módulo con una clase que hereda accesores. No hay opcode ni versión de imagen nuevos. Los estáticos se llaman `Clase::sget:x` / `Clase::sset:x`. Una recarga que cambia el linaje o las marcas de accesores de un módulo cuya fuente no cambió sustituye también ese módulo.
+La VM construye la tabla de accesores con los nombres `Clase::get:x` / `Clase::set:x` de la imagen, marcados con una cadena constante sin uso, y con la tabla de linaje (bytecode v20), que emite todo módulo con una clase derivada ([`member-calls.md`](member-calls.md)). No hay opcode ni versión de imagen nuevos. Los estáticos se llaman `Clase::sget:x` / `Clase::sset:x`. Una recarga que cambia el linaje o las marcas de accesores de un módulo cuya fuente no cambió sustituye también ese módulo.
 
 ## Errores de compilación
 
