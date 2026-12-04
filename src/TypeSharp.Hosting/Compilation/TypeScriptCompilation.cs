@@ -580,6 +580,17 @@ public sealed class TypeScriptCompilation
         return shared;
     }
 
+    // RT-97: a `super.m(...)` that classes sharing a name could send to another method is rejected.
+    private void ValidateSuperCallTargets(Dictionary<string, BoundSourceFile> boundFiles, ClassNameIndex classNames)
+    {
+        foreach (var (moduleId, file) in boundFiles.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            foreach (var call in file.SuperCalls)
+                if (classNames.SuperProblem(call) is { } problem)
+                    _diagnostics.Add(new Diagnostic(DiagnosticSeverity.Error,
+                        $"'super.{call.Method}' cannot be resolved: {problem}. Rename one of them.",
+                        call.Location, DiagnosticCode.TS2001) { ModuleId = moduleId });
+    }
+
     public Dictionary<string, CompiledModule> Compile()
     {
         Parse();
@@ -600,6 +611,11 @@ public sealed class TypeScriptCompilation
             return _compiledModules;
 
         var classNames = new ClassNameIndex(boundFiles.Values.SelectMany(file => file.ClassDeclarations));
+        ValidateSuperCallTargets(boundFiles, classNames);
+
+        if (_diagnostics.HasErrors)
+            return _compiledModules;
+
         bool lineage = boundFiles.Values.Any(file => file.UsesClassLineage);
         foreach (var moduleId in TopologicalSort())
         {

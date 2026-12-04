@@ -22,6 +22,33 @@ Cuando varias declaraciones de la compilación comparten un nombre de clase y al
 
 Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido en un módulo cuya fuente no cambió sustituye también ese módulo.
 
+## `super.m()`
+
+En los métodos, accesores, constructor e inicializadores de campo de instancia de una clase derivada, y en sus funciones flecha, `super.m(...)` y `super["m"](...)` ejecutan sobre `this` el método de instancia `m` de la clase base escrita o de su antecesor más cercano que lo declare, sea cual sea la clase del objeto y sin mirar sus campos ni los estáticos.
+
+La instrucción nombra la clase base y la VM sube desde ella, así que una recarga que añade o quita `m` en una clase intermedia se ve; si algún nombre de clase entre la base y la que declara `m` se repite en la compilación, la instrucción nombra la que lo declara.
+
+Un antecesor de una imagen sin listas de clases se busca por la función `Clase::m` y por las filas de linaje, y una búsqueda que no encuentra el método lanza `TypeError: super.m is not a function`.
+
+`super.toString()` que llega a un `Error` builtin devuelve `Name: message`.
+
+Una recarga que cambia cómo encuentran su método los `super` de un módulo cuya fuente no cambió sustituye ese módulo.
+
+### Límites de `super`
+
+- `super` solo llama a métodos con cuerpo: leer un campo, un accessor o un método como valor, `super.m?.()`, un tag, una clave calculada y asignar a través de `super` son errores de compilación.
+- Los miembros estáticos no tienen `super`, tampoco para llamar a un estático de la base.
+- Llamar por `super` a un método abstracto es un error de compilación (`TS2513`).
+- Los miembros de una base genérica con argumentos o de una expresión de clase usada como base no se pueden llamar por `super`.
+- Es un error de compilación llamar por `super` cuando una clase entre la base y la que declara el método comparte nombre con otra del mismo módulo.
+- Es un error de compilación llamar por `super` cuando dos clases homónimas de un módulo que escriben el `super` extienden clases distintas.
+- Es un error de compilación llamar por `super` cuando otra clase con el nombre de la que declara el método tiene uno igual.
+- Un `super.m()` anterior a `super()` en un constructor no se detecta y se ejecuta con el objeto sin inicializar.
+- `super.toString()` de un `Error` builtin lee `name` y `message` de los campos, no de accesores.
+- Las llamadas tipadas dentro del método alcanzado por `super` tampoco son virtuales.
+- Al combinar imágenes compiladas por separado, un nombre de clase repetido en la cadena hace que `super.m()` lance `TypeError` si la base escrita no declara `m`.
+- En una imagen compilada antes de la marca de estáticos, `super.m()` puede ejecutar un `static m` de un antecesor.
+
 ## Límites
 
 - La cadena está incompleta para un nombre de clase repetido, una base genérica con argumentos, una expresión de clase usada como base, una expresión de clase anónima que extiende y las clases de una imagen anterior a estas listas.
@@ -45,4 +72,4 @@ Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido
 - Una recarga fallida no se reintenta sola.
 - En una imagen compilada antes de la marca de nombre compartido, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
 - En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.
-- Una VM anterior carga una imagen nueva sin avisar, ignora las listas de clases y llama a los miembros como antes.
+- Una VM anterior carga una imagen nueva sin avisar, ignora las listas de clases y llama a los miembros como antes, salvo que la imagen use `super.m()`, que rechaza al cargarla.

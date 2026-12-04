@@ -13,6 +13,7 @@ using TypeSharp.Runtime.Modules;
 using TypeSharp.VM.Interpreter;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Memory;
+using MethodOperand = TypeSharp.IR.MethodOperand;
 
 namespace TypeSharp.Hosting;
 
@@ -1251,7 +1252,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     // lineage rows (a base gained an accessor, or a class name no longer lists its base) or their
     // accessor marks (one of their class names became shared with another module, or unique again), or
     // RT-97 their class tables and shared-name method marks (a class name became repeated, or unique
-    // again). Such a module is replaced by its recompilation when its source is unchanged; otherwise it
+    // again), or how their `super` calls find a method. Such a module is replaced by its recompilation when its source is unchanged; otherwise it
     // is left alone, and its name returned unless only classes the pending edit adds or removes differ.
     private async Task<List<string>> RefreshClassTablesAsync(Dictionary<string, TsModule> modules, string reloaded,
         IReadOnlyList<CompiledModule> rebuilt, int generationId, CancellationToken cancellationToken)
@@ -1270,6 +1271,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             if (known.SetEquals(recompiled.Bytecode.ClassLineage?.Rows ?? []) &&
                 ClassAccessors.Marks(module.Bytecode).SetEquals(ClassAccessors.Marks(recompiled.Bytecode)) &&
                 !SharedNameMarksDiffer(module.Bytecode, recompiled.Bytecode) &&
+                SuperOperands(module.Bytecode).SetEquals(SuperOperands(recompiled.Bytecode)) &&
                 module.Bytecode.Methods.Classes.Count == recompiled.Bytecode.Methods.Classes.Count &&
                 !module.Bytecode.Methods.Classes.Except(recompiled.Bytecode.Methods.Classes).Any())
                 continue;
@@ -1284,6 +1286,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         }
         return outdated;
     }
+
+    // How a module's `super` calls find their method depends on which class names are repeated.
+    private static HashSet<string> SuperOperands(BytecodeModule module) =>
+        module.Functions.SelectMany(function => function.StringConstants).Where(MethodOperand.IsSuper)
+            .ToHashSet(StringComparer.Ordinal);
 
     // Only functions both images have: methods a pending edit adds or removes are not a difference.
     private static bool SharedNameMarksDiffer(BytecodeModule running, BytecodeModule rebuilt) =>

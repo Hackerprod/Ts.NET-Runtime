@@ -70,6 +70,51 @@ internal sealed class ClassMethods
         return classes;
     }
 
+    // Results of ResolveSuper that are not a function ordinal.
+    internal const int NoSuperMethod = -1, SuperIsErrorText = -2;
+
+    // The function of a `super.m(...)` operand: a function ordinal, or one of the above. A walk goes
+    // up from `type` while the image can vouch for the chain and stops at what it cannot follow.
+    internal int ResolveSuper(char find, string type, string member)
+    {
+        if (find == MethodOperand.SuperErrorText)
+            return member == "toString" ? SuperIsErrorText : NoSuperMethod;
+        if (find == MethodOperand.SuperExact)
+            return Unmarked(type + "::" + member);
+        var current = type;
+        int limit = _classes.Count + (_module.ClassLineage?.Rows.Count ?? 0);
+        for (int steps = 0; current.Length != 0 && steps <= limit; steps++)
+        {
+            if (_classes.TryGetValue(current, out var kind))
+            {
+                if (kind == MethodOperand.SharedClass)
+                    return NoSuperMethod;
+                if (_own.TryGetValue(current, out var own) && own.TryGetValue(member, out int ordinal))
+                    return ordinal;
+                if (kind == MethodOperand.DerivedClass)
+                    current = _module.ClassLineage?.BaseOf(current) ?? "";
+                else if (MethodOperand.ErrorNamedBaseOf(kind) is { } named && _classes.ContainsKey(named))
+                    current = named;
+                else
+                    return NoSuperMethod;
+                continue;
+            }
+            // A class of an image without the tables, or a builtin.
+            if (Unmarked(current + "::" + member) is var found && found != NoSuperMethod)
+                return found;
+            var parent = _module.ClassLineage?.BaseOf(current) ?? "";
+            if (parent.Length == 0)
+                return member == "toString" && ErrorMembers.IsBuiltinName(current) ? SuperIsErrorText : NoSuperMethod;
+            current = parent;
+        }
+        return NoSuperMethod;
+    }
+
+    // The function of that name unless it is a static method.
+    private int Unmarked(string name) =>
+        _module.FunctionIndex.TryGetValue(name, out int ordinal) && !_module.Functions[ordinal].IsMarkedStaticMethod
+            ? ordinal : NoSuperMethod;
+
     internal ClassMemberSet For(string typeName) => _classes.Count == 0
         ? new(None, false) : _merged.GetOrAdd(typeName, Merge);
 

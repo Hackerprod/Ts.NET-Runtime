@@ -3271,6 +3271,12 @@ public sealed partial class IRGenerator
             return;
         }
 
+        if (call.Callee is BoundMemberAccessExpression { Object: BoundSuperExpression { Target: { } target } super })
+        {
+            GenerateSuperMethodCall(call, super, target);
+            return;
+        }
+
         if (call.Callee is BoundMemberAccessExpression member &&
             (IsNativeMapMember(member) || (IsErasedMapReceiver(member.Object.Type) &&
                 IsMapSelector(member.Member.Name))))
@@ -3639,6 +3645,29 @@ public sealed partial class IRGenerator
 
             _currentBlock!.Instructions.Add(new Instruction(Opcode.CallDynamic, call.Arguments.Count));
         }
+    }
+
+    // RT-97: `super.m(...)` never depends on the receiver's class. The runtime looks for the method
+    // from the lexical base class; where it cannot follow that chain by name, the operand names the
+    // declaring function.
+    private void GenerateSuperMethodCall(BoundCallExpression call, BoundSuperExpression super, SuperCallTarget target)
+    {
+        // A compilation reports this before; a module compiled alone has only this check.
+        if (_classNames.SuperProblem(target) is { } problem)
+            throw new InvalidOperationException($"'super.{target.Method}' cannot be resolved: {problem}");
+        EmitSuperReceiver(super);
+        bool spread = call.Arguments.Any(argument => argument is BoundSpreadExpression);
+        if (spread)
+            GenerateArgumentArray(call.Arguments);
+        else
+            foreach (var argument in call.Arguments)
+                GenerateExpression(argument);
+        bool walk = !target.Base.IsBuiltinError && _classNames.CanWalk(target.Base, target.Declarer);
+        char find = walk ? MethodOperand.SuperWalk
+            : target.Declarer.IsBuiltinError ? MethodOperand.SuperErrorText : MethodOperand.SuperExact;
+        var start = walk ? target.Base : target.Declarer;
+        _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 1 + (spread ? 1 : call.Arguments.Count),
+            MethodOperand.Super(find, spread, $"{start.Name}::{target.Method}")));
     }
 
     private const string MapReceiverTest = "Map::<is-receiver>";

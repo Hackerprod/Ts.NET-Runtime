@@ -1,6 +1,7 @@
 using TextEncoderOperand = TypeSharp.IR.TextEncoderOperand;
 using OrdinaryPlusFallback = TypeSharp.IR.OrdinaryPlusFallback;
 using DateMemberOperand = TypeSharp.IR.DateMemberOperand;
+using MethodOperand = TypeSharp.IR.MethodOperand;
 using System.Collections.Concurrent;
 using TypeSharp.Syntax;
 using System.Globalization;
@@ -2222,6 +2223,8 @@ public sealed partial class Interpreter
                         var directArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             directArgs[i] = frame.Pop();
+                        if (calleeName[0] == '\u0001')
+                            directArgs = SpreadSuperArguments(calleeName, directArgs);
                         // RT-87: a typed accessor call on an instance of a subclass that redeclares it.
                         if (module.Accessors.Overridden is { } overridden && overridden[calleeIdx] is { } declared &&
                             argCount > 0 && module.Accessors.TryOverride(declared, calleeIdx, directArgs[0], out int redirected))
@@ -2250,6 +2253,13 @@ public sealed partial class Interpreter
                         bytecode = frame.Function.Instructions;
                         strings = frame.Function.StringConstants;
                         continue;
+                    }
+                    else if (MethodOperand.IsSuper(calleeName))
+                    {
+                        var superArgs = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--)
+                            superArgs[i] = frame.Pop();
+                        frame.Push(InvokeSuperWithoutFunction(calleeName, superArgs, module));
                     }
                     else
                     {
@@ -6327,10 +6337,37 @@ public sealed partial class Interpreter
         var cache = _callInlineCaches.GetValue(caller, static _ => new ConcurrentDictionary<int, int>());
         if (cache.TryGetValue(instructionOffset, out calleeIndex))
             return true;
-        if (!module.FunctionIndex.TryGetValue(calleeName, out calleeIndex))
+        if (!module.FunctionIndex.TryGetValue(calleeName, out calleeIndex) &&
+            !TryResolveSuperCallee(calleeName, module, out calleeIndex))
             return false;
         cache.TryAdd(instructionOffset, calleeIndex);
         return true;
+    }
+
+    // RT-97: the function of a `super.m(...)` operand, which depends on the image alone.
+    private static bool TryResolveSuperCallee(string operand, BytecodeModule module, out int calleeIndex)
+    {
+        calleeIndex = -1;
+        if (!MethodOperand.TryParseSuper(operand, out char find, out _, out var type, out var member))
+            return false;
+        calleeIndex = module.Methods.ResolveSuper(find, type, member);
+        return calleeIndex >= 0;
+    }
+
+    // A spread `super` call passes the receiver and one array with the rest of the arguments.
+    private TsValue[] SpreadSuperArguments(string operand, TsValue[] args) =>
+        MethodOperand.TryParseSuper(operand, out _, out bool spread, out _, out _) && spread
+            ? [args[0], .. ToArgumentArray(args[1])]
+            : args;
+
+    // A `super` call no function answers: Error.prototype.toString, or nothing.
+    private static TsValue InvokeSuperWithoutFunction(string operand, TsValue[] args, BytecodeModule module)
+    {
+        MethodOperand.TryParseSuper(operand, out char find, out _, out var type, out var member);
+        if (module.Methods.ResolveSuper(find, type, member) == ClassMethods.SuperIsErrorText &&
+            args is [TsObjectValue self, ..])
+            return TsValue.FromString(ErrorMembers.Display(self.Value));
+        throw Builtins.ArrayScriptError("TypeError", $"super.{member} is not a function");
     }
 
     // RT-97: the method of a member call depends on the receiver, so the site cache answers only while

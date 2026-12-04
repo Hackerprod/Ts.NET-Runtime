@@ -71,6 +71,36 @@ internal static class MethodOperand
     internal static char ErrorNamedBaseClass(string baseName) => (char)('0' + Array.IndexOf(ErrorNames, baseName));
     internal static string? ErrorNamedBaseOf(char kind) =>
         (uint)(kind - '0') < (uint)ErrorNames.Length ? ErrorNames[kind - '0'] : null;
+    // The CALL target of `super.m(...)`: the prefix, how the function is found, how the arguments
+    // come, ':' and "Class::m". The first argument is always the receiver.
+    internal const string SuperPrefix = "\u0001TSNET.RT97/super/";
+    // The method of Class or of its nearest ancestor that declares it / exactly the function
+    // "Class::m" / Error.prototype.toString.
+    internal const char SuperWalk = 'W';
+    internal const char SuperExact = 'X';
+    internal const char SuperErrorText = 'E';
+    // Positional arguments / the receiver and one array with the rest.
+    internal const char SuperPositional = 'P';
+    internal const char SuperSpread = 'S';
+    internal static string Super(char find, bool spread, string target) =>
+        $"{SuperPrefix}{find}{(spread ? SuperSpread : SuperPositional)}:{target}";
+    internal static bool IsSuper(string operand) => operand.StartsWith(SuperPrefix, StringComparison.Ordinal);
+    internal static bool TryParseSuper(string operand, out char find, out bool spread, out string type, out string member)
+    {
+        find = default; spread = false; type = member = "";
+        int start = SuperPrefix.Length + 3;
+        if (!IsSuper(operand) || operand.Length <= start || operand[start - 1] != ':')
+            return false;
+        find = operand[start - 3];
+        spread = operand[start - 2] == SuperSpread;
+        int at = operand.IndexOf("::", start, StringComparison.Ordinal);
+        if (find is not (SuperWalk or SuperExact or SuperErrorText) ||
+            operand[start - 2] is not (SuperPositional or SuperSpread) || at <= start || at + 2 >= operand.Length)
+            return false;
+        type = operand[start..at];
+        member = operand[(at + 2)..];
+        return true;
+    }
 }
 
 // Internal value operand, outside the script identifier grammar. Not a

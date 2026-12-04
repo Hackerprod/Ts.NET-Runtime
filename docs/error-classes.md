@@ -22,8 +22,9 @@ methods, getters and statics, form hierarchies across modules, and live in a
 module that also exports async functions. `Object.setPrototypeOf(this, X.prototype)`
 inside a constructor is accepted and does nothing. A class with no constructor
 whose base chain reaches `Error` gets the TypeScript implicit constructor that
-forwards the base parameters. Limits: `super.method()` is not supported and a call
-through a base-typed reference is bound statically.
+forwards the base parameters. Limits: a call
+through a base-typed reference is bound statically; `super.method()` is described
+in [`member-calls.md`](member-calls.md).
 
 The narrow shape `class N extends Error { constructor() { super("x") } }` (nothing
 exported but primitive functions) keeps its private-key lane and its exact bytecode.

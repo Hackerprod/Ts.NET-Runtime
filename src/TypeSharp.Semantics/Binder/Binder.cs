@@ -588,6 +588,13 @@ public sealed partial class Binder
     // RT-82: the declared `Generator<T>` / `Iterable<T>` / `IterableIterator<T>` / `Iterator<T>` annotation of the generator being bound.
     private TypeSyntax? _currentYieldAnnotation;
     private bool _inConstructor;
+    // RT-97: the receivers `super.method(...)` may be called on, with their class; the two `super`
+    // nodes the call being bound allows; and the method calls found.
+    private readonly Dictionary<BoundReceiver, TsClassType> _superHomes = new(ReferenceEqualityComparer.Instance);
+    private SuperExpressionSyntax? _superConstructorCall, _superMethodCall;
+    // The class being declared, when its declaration has an `extends` clause.
+    private TsClassType? _declaredSuperHome;
+    private readonly List<SuperCallTarget> _superCalls = new();
     private bool _inStaticInitializer;
     private int _lambdaCounter;
     private int _forOfCounter;
@@ -1419,7 +1426,8 @@ public sealed partial class Binder
             OrdinaryErrorConstructions = ordinaryErrorConstructions,
             UsesClassLineage = _needsClassLineage || _instanceofOperations.Any(op => op.InstanceofDeclaration == null),
             InstanceofDeclarations = instanceofDeclarations,
-            ClassDeclarations = _classDeclarations.Values.ToArray()
+            ClassDeclarations = _classDeclarations.Values.ToArray(),
+            SuperCalls = _superCalls.ToArray()
         };
     }
 
@@ -2406,6 +2414,11 @@ public sealed partial class Binder
         _currentClassType = classType;
         var previousReceiver = EnterReceiver(AbsentReceiver);
         var constructorReceiver = NewReceiver(BoundReceiverKind.ClassPhantom, classType, range, _functionDepth + 1);
+        // A declaration without `extends` has no `super`, whatever a homonym of it extends.
+        var superHome = baseTypeSyntax != null ? classType : null;
+        var previousSuperHome = _declaredSuperHome;
+        _declaredSuperHome = superHome;
+        AllowSuper(constructorReceiver);
         // AG: pre-declaración de miembros antes del pre-pase Z, para que
         // `this.<campo>` en un inicializador resuelva contra `Fields` ya
         // poblados (las clases locales no pasan por `PreDeclareTypeMembers`).
@@ -2471,6 +2484,7 @@ public sealed partial class Binder
             }
         }
         _currentClassType = prevClass;
+        _declaredSuperHome = previousSuperHome;
         RestoreReceiver(previousReceiver);
 
         _symbolTable.PopScope();
@@ -2587,7 +2601,7 @@ public sealed partial class Binder
             declaration.Decorators.AddRange(decorators.Select(decorator => BindExpression(decorator.Expression)));
         ValidateAbstractImplementation(classType, range.Start);
         ValidateAccessorRedeclarations(classType, classMembers);
-        RecordClassDeclaration(name, classType, range, baseTypeSyntax != null);
+        RecordClassDeclaration(name, classType, range, baseTypeSyntax, classMembers);
         if (defineSymbol && sym.IsExported)
             _exports[exportName ?? name] = sym;
         return declaration;
@@ -2626,7 +2640,10 @@ public sealed partial class Binder
                 using var promiseMask = new PromiseValueMask(this, ctorSym.Parameters.Any(p => p.Name == PromiseValueName));
                 foreach (var p in ctorSym.Parameters)
                     DefineWithDepth(p);
+                // A parameter default runs before `super(...)`: there is no `super` to call yet.
+                _superHomes.Remove(constructorReceiver);
                 BindParameterDefaultValues(ctor.Parameters, ctorSym.Parameters);
+                AllowSuper(constructorReceiver);
                 var prevReturnType = _currentFunctionReturnType;
                 _currentFunctionReturnType = TsType.Void;
                 _inConstructor = true;
@@ -2797,6 +2814,8 @@ public sealed partial class Binder
                     _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
                     var receiver = NewReceiver(method.IsStatic ? BoundReceiverKind.ClassPhantom : BoundReceiverKind.InstanceMethod,
                         classType, method.Range, _functionDepth);
+                    if (!method.IsStatic)
+                        AllowSuper(receiver);
                     var previousReceiver = EnterReceiver(receiver);
                     BoundNode? body;
                     using (new PromiseValueMask(this, methodSym.Parameters.Any(p => p.Name == PromiseValueName)))
@@ -2887,6 +2906,8 @@ public sealed partial class Binder
                 _symbolTable.PushScope();
                 _functionDepth++; _hoistedBodyDepths.Add(_functionDepth);
                 var receiver = NewReceiver(BoundReceiverKind.ClassPhantom, classType, accessor.Range, _functionDepth);
+                if (!accessor.IsStatic)
+                    AllowSuper(receiver);
                 var previousReceiver = EnterReceiver(receiver);
                 ParameterSymbol? paramSym = null;
                 BoundNode? body;
@@ -5664,7 +5685,12 @@ public sealed partial class Binder
         int firstCallDiagnostic = _diagnostics.All.Count;
         if (!tagged && TryBindHasOwnProperty(call) is { } hasOwnProperty)
             return hasOwnProperty;
-        var calleeSyntax = StaticBracket(call.Callee) ?? call.Callee;
+        var superMethod = SuperMethodCallee(call);
+        if (superMethod != null)
+            _superMethodCall = (SuperExpressionSyntax)superMethod.Object;
+        else if (!tagged && !call.IsNullConditional && call.Callee is SuperExpressionSyntax { WasParenthesized: false } constructorCallee)
+            _superConstructorCall = constructorCallee;
+        var calleeSyntax = superMethod ?? StaticBracket(call.Callee) ?? call.Callee;
         var callee = calleeSyntax is not MemberAccessExpressionSyntax && IsDirectEnumReference(calleeSyntax)
             ? RejectEnumReference(calleeSyntax, NumberConstantUse.Call)
             : calleeSyntax is MemberAccessExpressionSyntax member
@@ -5678,6 +5704,9 @@ public sealed partial class Binder
                     call.TypeArguments.Count == 0 && call.Arguments.All(arg => arg is not SpreadExpressionSyntax))
             : BindExpression(call.Callee);
         MarkIndexReferenceRoot(callee);
+        var superTarget = superMethod != null ? ResolveSuperCall(callee, superMethod, firstCallDiagnostic) : null;
+        if (superTarget != null)
+            _superCalls.Add(superTarget);
 
         if (callee is BoundMemberAccessExpression nativeMember && ReferenceEquals(nativeMember.Member, _nativeTextEncode))
         {
@@ -7753,20 +7782,108 @@ public sealed partial class Binder
         return new BoundLiteralExpression(null, TsType.Any);
     }
 
-    private BoundSuperExpression BindSuper(SuperExpressionSyntax superExpr)
+    private BoundNode BindSuper(SuperExpressionSyntax superExpr)
     {
-        if (!_inConstructor || _currentClassType?.BaseType is not TsClassType baseClass)
+        // Only the two call forms that BindCallCore announced are valid; the receiver decides which
+        // class `super` refers to, so a nested function, object literal or static member has none.
+        bool constructorCall = ReferenceEquals(superExpr, _superConstructorCall);
+        bool methodCall = ReferenceEquals(superExpr, _superMethodCall);
+        TsClassType? home = methodCall && _currentReceiver != null
+            ? _superHomes.GetValueOrDefault(_currentReceiver)
+            : constructorCall && _inConstructor ? _currentClassType : null;
+        if (home?.BaseType is not TsClassType baseClass)
         {
-            _diagnostics.Error("'super' can only be used in a derived class constructor",
+            _diagnostics.Error(
+                constructorCall ? "'super' can only be used in a derived class constructor"
+                : !methodCall ? "'super' can only be used as 'super(...)' or to call a method, 'super.method(...)'"
+                : home == null ? "'super.method(...)' can only be used in an instance method, accessor, constructor or field initializer of a derived class"
+                : $"'super.method(...)' needs a base class the compiler can name; '{home.Name}' has none",
                 superExpr.Range.Start, DiagnosticCode.TS2001);
-            return new BoundSuperExpression(new TsClassType("Unknown"));
+            return new BoundLiteralExpression(null, TsType.Any);
         }
         var receiver = _currentReceiver;
         var isLexical = receiver?.Symbol is { } symbol
             && _symbolFunctionDepth.TryGetValue(symbol, out int depth) && depth < _functionDepth;
         if (isLexical)
             RegisterPossibleCapture(receiver!.Symbol!);
-        return new BoundSuperExpression(baseClass) { Receiver = receiver, IsLexicalReceiver = isLexical };
+        return new BoundSuperExpression(baseClass) { Receiver = receiver, IsLexicalReceiver = isLexical, Home = home };
+    }
+
+    private void AllowSuper(BoundReceiver receiver)
+    {
+        if (_declaredSuperHome != null)
+            _superHomes[receiver] = _declaredSuperHome;
+    }
+
+    // `super.m(...)` and `super["m"](...)`, as the member access they call; null for any other callee.
+    private static MemberAccessExpressionSyntax? SuperMethodCallee(CallExpressionSyntax call)
+    {
+        if (call is TaggedTemplateSyntax || call.IsNullConditional)
+            return null;
+        return call.Callee switch
+        {
+            MemberAccessExpressionSyntax
+            {
+                IsNullConditional: false, Object: SuperExpressionSyntax { WasParenthesized: false }
+            } member when !member.MemberName.StartsWith('#') => member,
+            IndexExpressionSyntax
+            {
+                IsNullConditional: false, Object: SuperExpressionSyntax { WasParenthesized: false } receiver,
+                Index: LiteralExpressionSyntax { Token: { Kind: TokenKind.StringLiteral, Value: string key } }
+            } index when !key.StartsWith('#') => new MemberAccessExpressionSyntax(receiver, key, false, index.Range),
+            _ => null
+        };
+    }
+
+    // The nearest class from `start` that declares the instance member, and what it declares.
+    private static (TsClassType Owner, TsMethod? Method, string Kind)? SuperMember(TsClassType start, string name)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = start; current != null && seen.Add(current); current = current.BaseType)
+        {
+            if (current.Methods.TryGetValue(name, out var method) && !method.IsStatic)
+                return (current, method, "method");
+            if (current.Properties.TryGetValue(name, out var property) && !property.IsStatic)
+                return (current, null, "accessor");
+            if (current.Fields.TryGetValue(name, out var field) && !field.IsStatic)
+                return (current, null, "field");
+        }
+        return null;
+    }
+
+    // Only a method with a body can be called through `super`.
+    private SuperCallTarget? ResolveSuperCall(BoundNode callee, MemberAccessExpressionSyntax syntax, int firstDiagnostic)
+    {
+        if (callee is not BoundMemberAccessExpression { Object: BoundSuperExpression super })
+            return null;
+        string name = syntax.MemberName;
+        var found = SuperMember(super.BaseClass, name);
+        string? problem = null;
+        var code = DiagnosticCode.TS2001;
+        if (found is not { } member)
+        {
+            // The member access has already reported a name that does not exist.
+            if (_diagnostics.All.Skip(firstDiagnostic).Any(d => d.Severity == DiagnosticSeverity.Error))
+                return null;
+            problem = $"'super.{name}' is not an instance method of '{super.BaseClass.Name}'";
+        }
+        else if (member.Method == null)
+            problem = $"'super.{name}' reaches only methods; '{name}' is {(member.Kind == "field" ? "a field" : "an accessor")} of '{member.Owner.Name}'";
+        else if (member.Method.IsAbstract)
+        {
+            problem = $"Abstract method '{name}' in class '{member.Owner.Name}' cannot be accessed via super expression";
+            code = DiagnosticCode.TS2513;
+        }
+        else if (member.Method.IsPrivateName || !member.Method.HasManagedBody && !member.Owner.IsBuiltinError)
+            problem = $"'super.{name}' needs a method with a body; '{member.Owner.Name}.{name}' has none";
+        else
+        {
+            super.Target = new SuperCallTarget(super.Home!, super.BaseClass, member.Owner,
+                member.Method.RuntimeName ?? name, syntax.Range.Start);
+            return super.Target;
+        }
+        _diagnostics.Error(problem, syntax.Range.Start, code);
+        return null;
     }
 
     private BoundAwaitExpression BindAwait(AwaitExpressionSyntax awaitExpr)

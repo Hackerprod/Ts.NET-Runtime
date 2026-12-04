@@ -569,6 +569,9 @@ public sealed class BoundThisExpression : BoundNode
 
 public sealed class BoundSuperExpression : BoundNode
 {
+    // RT-97: set on the `super` of a `super.method(...)` call.
+    internal SuperCallTarget? Target { get; set; }
+    internal TsClassType? Home { get; init; }
     public BoundReceiver? Receiver { get; init; }
     public bool IsLexicalReceiver { get; init; }
     public TsClassType BaseClass { get; }
@@ -1108,6 +1111,7 @@ public sealed class BoundSourceFile : BoundNode
     // whole compilation needs runtime class lineage tables (see IRGenerator.ForceClassLineage).
     internal bool UsesClassLineage { get; init; }
     internal IReadOnlyList<ClassDeclarationRecord> ClassDeclarations { get; init; } = [];
+    internal IReadOnlyList<SuperCallTarget> SuperCalls { get; init; } = [];
     internal IReadOnlySet<ClassSymbol> MathHookClasses { get; init; } = new HashSet<ClassSymbol>(ReferenceEqualityComparer.Instance);
     public string FileName { get; }
     public List<BoundNode> Members { get; }

@@ -8,17 +8,28 @@ namespace TypeSharp.Semantics.Binder;
 
 // RT-87: one class declaration of a source unit, for the compilation-wide identity check of
 // classes with instance accessors (the runtime finds accessors by the plain class name).
-// RT-97 also uses it to find shared names; `Extends` is the presence of the clause in the source.
-internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location, bool Extends);
+// RT-97 also uses it to find shared names; `Heritage` is the base written in the source (null without
+// an `extends` clause) and `Methods` the methods declared with a body.
+internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location,
+    string? Heritage, IReadOnlySet<string> Methods)
+{
+    internal bool Extends => Heritage != null;
+}
 
 // RT-97: the class declarations of a compilation (or of one unit compiled alone), by name.
 internal sealed class ClassNameIndex
 {
     private readonly Dictionary<string, (int Count, bool Extends)> _names = new(StringComparer.Ordinal);
     private readonly HashSet<TsClassType> _types = new(ReferenceEqualityComparer.Instance);
+    private readonly ILookup<string, ClassDeclarationRecord> _byName;
+    // The classes of one module that share a name share their type: the binder merges them.
+    private readonly ILookup<TsClassType, ClassDeclarationRecord> _byType;
 
     internal ClassNameIndex(IEnumerable<ClassDeclarationRecord> declarations)
     {
+        declarations = declarations.ToArray();
+        _byName = declarations.ToLookup(d => d.Name, StringComparer.Ordinal);
+        _byType = declarations.ToLookup(d => d.Type, (IEqualityComparer<TsClassType>)ReferenceEqualityComparer.Instance);
         foreach (var declaration in declarations)
         {
             var seen = _names.GetValueOrDefault(declaration.Name);
@@ -31,14 +42,63 @@ internal sealed class ClassNameIndex
     internal bool Declares(TsClassType type) => _types.Contains(type);
     internal bool IsRepeated(string name) => _names.GetValueOrDefault(name).Count > 1;
     internal bool IsRepeatedWithExtends(string name) => _names.GetValueOrDefault(name) is { Count: > 1, Extends: true };
+
+    // RT-97: why a `super.method(...)` could run a method other than the one the source names, or
+    // null.
+    internal string? SuperProblem(SuperCallTarget call)
+    {
+        if (_byType[call.Home].Select(d => d.Heritage).OfType<string>().Distinct(StringComparer.Ordinal).Count() > 1)
+            return $"several classes named '{call.Home.Name}' extend different classes";
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = call.Base; current != null && seen.Add(current); current = current.BaseType)
+        {
+            // Merged declarations answer for each other's base and members.
+            if (_byType[current].Count() > 1)
+                return $"class '{current.Name}' is declared more than once";
+            if (ReferenceEquals(current, call.Declarer))
+                break;
+        }
+        if (call.Declarer.IsBuiltinError)
+            return null;
+        // The runtime function is "Name::method": another class of that name must not emit it too.
+        return _byName[call.Declarer.Name].Count(d => d.Methods.Contains(call.Method)) > 1
+            ? $"several classes named '{call.Declarer.Name}' declare '{call.Method}'" : null;
+    }
+
+    // RT-97: whether the runtime can look for a method by name from `start`: every class up to the
+    // declarer has a name of its own.
+    internal bool CanWalk(TsClassType start, TsClassType declarer)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = start; current != null && seen.Add(current); current = current.BaseType)
+        {
+            // A builtin Error is reached by its name only while no class of the script takes it.
+            if (current.IsBuiltinError)
+                return !IsDeclared(current.Name);
+            if (IsRepeated(current.Name))
+                return false;
+            if (ReferenceEquals(current, declarer))
+                return true;
+        }
+        return false;
+    }
 }
+
+// RT-97: one `super.method(...)` site: the class it is written in, its base class and the nearest
+// class from there that declares the method.
+internal sealed record SuperCallTarget(TsClassType Home, TsClassType Base, TsClassType Declarer, string Method,
+    SourceLocation Location);
 
 public sealed partial class Binder
 {
     private readonly Dictionary<(string Name, int Line, int Column), ClassDeclarationRecord> _classDeclarations = new();
 
-    private void RecordClassDeclaration(string name, TsClassType type, SourceRange range, bool extends) =>
-        _classDeclarations.TryAdd((name, range.Start.Line, range.Start.Column), new(name, type, range.Start, extends));
+    private void RecordClassDeclaration(string name, TsClassType type, SourceRange range, TypeSyntax? heritage,
+        IReadOnlyList<SyntaxNode> members) =>
+        _classDeclarations.TryAdd((name, range.Start.Line, range.Start.Column), new(name, type, range.Start,
+            heritage == null ? null : heritage is NamedTypeSyntax named ? named.Name : heritage.GetType().Name,
+            members.OfType<MethodDeclarationSyntax>().Where(m => m.Body != null).Select(m => m.Name)
+                .ToHashSet(StringComparer.Ordinal)));
 
     // Own or inherited public/protected/`private` instance accessor ("#name" ones are static dispatch only).
     internal static bool HasInstanceAccessors(TsClassType type)
