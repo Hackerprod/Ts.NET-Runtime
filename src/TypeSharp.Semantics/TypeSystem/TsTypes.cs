@@ -256,7 +256,10 @@ public abstract class TsType : IEquatable<TsType>
         };
     }
 
-    private static bool SatisfiesInterface(TsType source, TsInterfaceType target)
+    private static bool SatisfiesInterface(TsType source, TsInterfaceType target) =>
+        StructuralCheck.Run(source, target, declared: false, SatisfiesMembers);
+
+    private static bool SatisfiesMembers(TsType source, TsInterfaceType target)
     {
         // RT-38: every base is checked against its members as seen from `target` (generic base arguments applied).
         foreach (var (declaring, map) in target.Bases())
@@ -742,17 +745,20 @@ public sealed class TsInterfaceType : TsType
     public override bool IsAssignableTo(TsType other)
     {
         if (Equals(other)) return true;
-        if (other is TsInterfaceType iface)
-        {
-            return iface.AllProperties().All(p =>
-                TryFindProperty(p.Name, out var own) &&
-                IsCompatibleWith(own.Type, p.Type)) &&
-                iface.AllMethods().All(m =>
-                    TryFindMethod(m.Name, out var method) &&
-                    new TsFunctionType(method.Parameters, method.ReturnType).IsAssignableTo(
-                        new TsFunctionType(m.Parameters, m.ReturnType)));
-        }
-        return false;
+        return other is TsInterfaceType iface &&
+            StructuralCheck.Run(this, iface, declared: true, HasMembersOf);
+    }
+
+    private static bool HasMembersOf(TsType source, TsInterfaceType target)
+    {
+        var own = (TsInterfaceType)source;
+        return target.AllProperties().All(p =>
+                own.TryFindProperty(p.Name, out var found) &&
+                IsCompatibleWith(found.Type, p.Type)) &&
+            target.AllMethods().All(m =>
+                own.TryFindMethod(m.Name, out var method) &&
+                new TsFunctionType(method.Parameters, method.ReturnType).IsAssignableTo(
+                    new TsFunctionType(m.Parameters, m.ReturnType)));
     }
 }
 
