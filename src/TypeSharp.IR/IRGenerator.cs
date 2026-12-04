@@ -4857,6 +4857,12 @@ public sealed partial class IRGenerator
         bool nativeStringMember = member.Member is MethodSymbol { DeclaringClassName: "String" } &&
             (IsStringReceiver(member.Object.Type) || IsStringBoxReceiver(member.Object.Type) ||
                 BoundWellFormedTarget(member) != null);
+        if (IsScriptMethodRead(member))
+        {
+            GenerateMethodValue(member, objectSlot);
+            return;
+        }
+
         if (member.Member is MethodSymbol methodSym && methodSym.DeclaringClassName != null
             && !member.IsNullConditional && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
         {
@@ -4910,7 +4916,8 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (member.Member is not (FieldSymbol or PropertySymbol) && !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
+        if (member.Member is not (FieldSymbol or PropertySymbol) && !IsInterfaceMethodRead(member) &&
+            !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
             return;
 
         if (member.IsNullConditional)
@@ -4943,6 +4950,64 @@ public sealed partial class IRGenerator
         }
 
         _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
+    }
+
+    // RT-97: an instance method of a script class read as a value.
+    private static bool IsScriptMethodRead(BoundMemberAccessExpression member) =>
+        member.Member is MethodSymbol { IsStatic: false, IsPrivateName: false, DeclaringClassName: not null } method &&
+        (method.HasManagedBody || method.HasNoBody) && member.Object is not BoundSuperExpression &&
+        member.Object is not BoundVariableExpression { Symbol: ClassSymbol or LocalSymbol { ClassValue: not null } };
+
+    // RT-97: a method of an interface or object type has no declaring class: its value is the
+    // receiver's member, read by name.
+    private static bool IsInterfaceMethodRead(BoundMemberAccessExpression member)
+    {
+        var type = member.Object.Type;
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        if (type is TsGenericType generic) type = generic.Definition;
+        return member.Member is MethodSymbol { IsStatic: false, DeclaringClassName: null } &&
+            type is TsInterfaceType or TsUnionType or TsTypeParameter or TsIntersectionType;
+    }
+
+    // RT-97: the runtime picks the method of the receiver's class. The declared method is loaded as
+    // before, with the proofs of its site, and answers for a receiver that cannot name another.
+    private void GenerateMethodValue(BoundMemberAccessExpression member, int? objectSlot)
+    {
+        var method = (MethodSymbol)member.Member;
+        string name = method.RuntimeName ?? method.Name;
+        GenerateExpressionOrLoadCaptured(member.Object, objectSlot);
+        BasicBlock? end = null;
+        if (member.IsNullConditional)
+        {
+            var function = _currentFunction!;
+            var nullBlock = function.CreateBlock();
+            var readBlock = function.CreateBlock();
+            end = function.CreateBlock();
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.NullCheck));
+            EmitBranchTrue(nullBlock.Id);
+            EmitBranch(readBlock.Id);
+            _currentBlock = nullBlock;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+            EmitBranch(end.Id);
+            _currentBlock = readBlock;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+        }
+
+        var load = new Instruction(Opcode.LoadFunc, 0, 0, $"{method.DeclaringClassName}::{name}");
+        _currentBlock!.Instructions.Add(load);
+        if (member.ManagedMethodDefinition is { } managed)
+            _taggedLoads.Add((load, managed));
+        if (member.TypedDotDeclaration is { Getter: false } candidate)
+            _dotLoads.Add((_currentFunction!, load, candidate));
+        _currentBlock.Instructions.Add(new Instruction(Opcode.Call, 0, 2, MethodOperand.MethodValue(name)));
+        if (end != null)
+        {
+            EmitBranch(end.Id);
+            _currentBlock = end;
+        }
     }
 
     // RT-55 stage 3b. Every receiver except the ones that can never be null: `this`, `super`, `new`, literals and

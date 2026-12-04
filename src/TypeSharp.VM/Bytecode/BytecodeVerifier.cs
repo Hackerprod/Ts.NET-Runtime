@@ -534,7 +534,8 @@ public static partial class BytecodeVerifier
                 !(opcode == Opcodes.Call &&
                     (MethodOperand.TryParseSuper(function.StringConstants[index], out _, out bool spread, out _, out _)
                         ? (spread ? ReadInt32(code, offset + 4) == 2 : ReadInt32(code, offset + 4) >= 1)
-                        : MethodOperand.TryParseSpreadSuper(function.StringConstants[index], out _)
+                        : MethodOperand.TryParseSpreadSuper(function.StringConstants[index], out _) ||
+                            MethodOperand.TryParseMethodValue(function.StringConstants[index], out _)
                             ? ReadInt32(code, offset + 4) == 2
                             : MethodOperand.TryParseVirtual(function.StringConstants[index], out _) &&
                                 ReadInt32(code, offset + 4) >= 1)))

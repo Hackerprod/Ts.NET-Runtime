@@ -264,11 +264,6 @@ public sealed class MemberCallVirtualTests
 
             export function run(): string { const a: B = new E(); const x: any = a; x.m = () => "F"; return a.m(); }
             """, "E" },
-        { "methods_as_values_spread_and_optional_calls", """
-            class B { m(x: number): string { return "B" + x; } n(): string { return "B"; } }
-            class E extends B { m(x: number): string { return "E" + x; } n(): string { return "E"; } }
-            export function run(): string { const b: B = new E(); const f = b.n; const xs: number[] = [1]; return f() + b.m(...xs) + b.n?.(); }
-            """, "BB1B" },
     };
 
     [Theory]
@@ -293,10 +288,6 @@ public sealed class MemberCallVirtualTests
         class Z {}
         export function run(): string { const a: S = new A(); const z: any = new Z(); let r = a.m(); const s: S = z; return r + s.m(); }
         """, "m is not a function")]
-    [InlineData("""
-        class Q { o?(): string; }
-        export function run(): string { return "" + new Q().o?.(); }
-        """, "Function 'Q::o' not found")]
     public async Task ACallWithoutAFunctionThrows(string source, string error)
     {
         var thrown = await Assert.ThrowsAnyAsync<Exception>(() => RunAsync(("app.ts", source)));

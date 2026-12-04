@@ -20,7 +20,7 @@ public sealed class TypedDotTagTests
     [InlineData("r13-dot-method-order", """[["box","x",3,"RST"],[],"RSTX"]""")]
     [InlineData("r13-getter-aliased-managed", """[["box","x",9,"GST"],"GST"]""")]
     [InlineData("r13-abrupt-identity", """[[true,false,"x",7],[false,true,"x",7],"TypeError","sub","getter","GSCGSCGSGXG"]""")]
-    [InlineData("r13-collision", """[["managed","a",7,0,"M"],["managed","b",9,1,"MGM"],"TypeError","TypeError","MGM"]""")]
+    [InlineData("r13-collision", """[["managed","a",7,0,"M"],["managed","b",9,1,"MGM"],"TypeError","TypeError","MGMM"]""")]
     [InlineData("r13-generator-stack", """[["gen","x",3],"end"]""")]
     public async Task PhysicalSource(string name, string expected)
     {

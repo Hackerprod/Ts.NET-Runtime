@@ -831,7 +831,7 @@ public sealed partial class Interpreter
                             continue;
                         }
                     }
-                    frame.Push(receiver switch
+                    var loaded = receiver switch
                     {
                         TsStringValue text => NativeString.Read(text, fieldName),
                         TsObjectValue { Value.NativeDateTimestamp: not null } date =>
@@ -840,7 +840,11 @@ public sealed partial class Interpreter
                         // paths share it. Only this opcode (the `x.y` read itself) honours the option.
                         TsNull or TsVoid when ctx.ThrowOnNullishRead => throw NullishReadError(receiver, fieldName),
                         _ => ReadFieldValue(receiver, fieldName),
-                    });
+                    };
+                    // RT-97: a name no field holds may be a method of the receiver's class.
+                    if (loaded is TsVoid && TryReadMethod(receiver, fieldName, module, ctx, out var named))
+                        loaded = named;
+                    frame.Push(loaded);
                     break;
                 }
 
@@ -863,7 +867,8 @@ public sealed partial class Interpreter
                         throw InOperatorTypeError(fieldName, receiver);
                     // Only TsObject gets own-key semantics; preserve the old read/compare
                     // result for other receivers.
-                    bool hasField = TryClassAccessor(receiver, fieldName, module, out _) || (receiver is TsObjectValue objVal
+                    bool hasField = TryClassAccessor(receiver, fieldName, module, out _) ||
+                        TryFindMethod(receiver, fieldName, module, out _) || (receiver is TsObjectValue objVal
                         ? objVal.Value.Fields.ContainsKey(fieldName) ||
                             (objVal.Value.NativeStringBacking != null && NativeString.IsVirtualBoxProperty(objVal.Value, fieldName))
                         : receiver is TsSetValue
@@ -1018,7 +1023,10 @@ public sealed partial class Interpreter
                         throw NullishReadError(restReceiver, raw);
                     frame.Push(TryElementAccessor(restReceiver, raw, module, out _, out var restAccessor)
                         ? ReadThroughGetter(restAccessor, restReceiver, module, ctx, frame)
-                        : ReadObjectRestKey(restReceiver, raw, normalized));
+                        : raw is TsStringValue restName &&
+                            TryReadMethod(restReceiver, restName.Value, module, ctx, out var restMethod)
+                            ? restMethod
+                            : ReadObjectRestKey(restReceiver, raw, normalized));
                     break;
                 }
 
@@ -2271,6 +2279,12 @@ public sealed partial class Interpreter
                         strings = frame.Function.StringConstants;
                         continue;
                     }
+                    else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsMethodValue(calleeName))
+                    {
+                        var declared = frame.Pop();
+                        var receiver = frame.Pop();
+                        frame.Push(ReadMethodValue(calleeName, receiver, declared, module, ctx, frame));
+                    }
                     else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsSpreadSuper(calleeName))
                     {
                         var superArgs = new TsValue[argCount];
@@ -2956,7 +2970,7 @@ public sealed partial class Interpreter
                         frame.Push(receiver.Value.GetField(conversion.ToText(key)));
                         break;
                     }
-                    frame.Push(target switch
+                    var element = target switch
                     {
                         TsRegexValue regex => NativeRegex.ReadProperty(regex, NativeRegex.PropertyKey(index, RegexOwnCall(module, ctx, frame))),
                         TsUint8ArrayValue bytes => Uint8ArrayOperations.ReadElement(bytes, index, Uint8ArrayConversion(module, ctx, frame)),
@@ -2965,7 +2979,12 @@ public sealed partial class Interpreter
                         // `null[k]` throws in both modes since stage 1; `undefined[k]` follows the option.
                         TsVoid when ctx.ThrowOnNullishRead => throw NullishReadError(target, index),
                         _ => ReadElementValue(target, index)
-                    });
+                    };
+                    // RT-97: as LOAD_FIELD, a key no field holds may name a method.
+                    if (element is TsVoid && index is TsStringValue memberName &&
+                        TryReadMethod(target, memberName.Value, module, ctx, out var elementMethod))
+                        element = elementMethod;
+                    frame.Push(element);
                     break;
                 }
 
@@ -5771,6 +5790,18 @@ public sealed partial class Interpreter
         {
             if (calleeValue is TsVoid { TdzName: { } tdz }) throw Builtins.TdzError(tdz);
             throw new InvalidOperationException($"Value '{calleeValue}' is not callable");
+        }
+
+        // RT-97: a method value names a script function, also under a builtin's name.
+        if (fnValue.IsMethodValue && module.FunctionIndex.TryGetValue(fnValue.FunctionName, out int methodOrdinal))
+        {
+            var method = module.Functions[methodOrdinal];
+            _profile.RecordCall(module.Name, method.Name);
+            var self = (preserveDeclaredDetachment ? null : invocationReceiver) ?? TsValue.Void;
+            var methodFrame = CreateCallFrame(method, caller, [self, .. args], ctx, null, self);
+            return method.IsGenerator
+                ? new TsGeneratorValue(module, methodFrame)
+                : ExecuteManagedFrame(method, methodFrame, module, ctx);
         }
 
         if (NativeBigInt.IsReference(fnValue))

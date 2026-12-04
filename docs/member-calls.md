@@ -42,14 +42,37 @@ Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombra
 - Una llamada tipada sobre un objeto que no es instancia de una subclase, como un literal o una instancia de otra clase pasados por `any`, ejecuta el método declarado.
 - Un `new` de un `Error` builtin escrito en un módulo que no ve la clase del usuario de ese nombre crea un objeto que las llamadas tipadas tratan como instancia de esa clase.
 - Un campo propio con una función no sustituye a un método con cuerpo en una llamada tipada.
-- Los métodos leídos como valor, `b.m?.()` y `b.m(...xs)` ejecutan el método declarado y no el de la subclase.
-- Con un método sin cuerpo, leerlo como valor y llamar el valor, `b.m?.()`, `b.m(...xs)` y un tag fallan en ejecución.
+- Un tag de un método sin cuerpo falla en ejecución.
 - La llamada de un método sin cuerpo sobre una instancia cuyo nombre de clase se repite lanza `TypeError` aunque su clase lo declare.
 - La llamada de un método sin cuerpo sobre una instancia de una imagen anterior a las listas de clases ejecuta la función `Clase::m` de su clase o de un antecesor por linaje.
 - Una recarga que quita un método de una clase no sustituye los módulos sin cambios que lo llaman sobre esa clase, que lanzan `Function 'Clase::m' not found` hasta recargarlos.
 - Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
 - Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
-- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo: la que tiene listas de clases la rechaza al cargarla y la anterior a ellas falla al ejecutar la llamada.
+- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo o lea un método tipado como valor: la que tiene listas de clases la rechaza al cargarla y la anterior a ellas falla al ejecutar el sitio.
+
+## Métodos como valor
+
+Leer un método de instancia sin llamarlo, con tipo de clase (`b.m`, `this.m`, `b?.m`) o de interfaz, por `any`, como `x["m"]` o al desestructurar, da el miembro propio del objeto con ese nombre o, si no lo tiene, el método de su clase o de su antecesor más cercano que lo declare, y `"m" in x` es verdadero.
+
+Un método `abstract` o `m?()` sin cuerpo se lee como la implementación de la clase del objeto, o `undefined` si ninguna lo implementa.
+
+El valor no lleva receptor: llamado como función se ejecuta con `this` `undefined`, como en node.
+
+Dos lecturas que eligen el mismo método son iguales con `===` y son una sola clave de `Set` y de `Map`.
+
+Solo los objetos creados por un `new` del script dan su método: en los demás una lectura tipada da el miembro propio o el método declarado.
+
+Una lectura tipada es un LOAD_FUNC del método declarado y un CALL con un operando reservado que recibe el objeto y ese valor, así que una recarga que cambia las redeclaraciones se ve también en los módulos sin cambios.
+
+### Límites de los métodos como valor
+
+- Cuando la clase del objeto no declara ni hereda el método en la parte de la cadena que la imagen puede seguir, una lectura tipada da el método declarado y una por nombre da `undefined`.
+- Un método sin cuerpo que esa parte no resuelve se lee como un valor que falla al llamarlo.
+- Dentro de un getter que resuelve un tag, una lectura tipada da el método declarado.
+- Un método separado de su objeto que solo usa `this` para llamar a otro método que no lee `this` se ejecuta, donde node lanza `TypeError`.
+- Con `ThrowOnNullishMemberRead` desactivado, un método separado que lee un campo de `this` obtiene `undefined` en vez de lanzar.
+- `typeof` de un método `m?()` sin cuerpo responde `"function"` por su tipo estático.
+- Las funciones, los métodos estáticos y los métodos `#m` leídos dos veces son dos claves distintas de `Set` y de `Map`.
 
 ## `super.m()`
 

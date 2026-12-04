@@ -94,6 +94,16 @@ internal static class MethodOperand
         target = IsSpreadSuper(operand) ? operand[SpreadSuperPrefix.Length..] : "";
         return target.IndexOf("::", StringComparison.Ordinal) > 0;
     }
+    // The CALL target of a typed read of a method as a value: the prefix and the member name. Its two
+    // arguments are the receiver and the declared method, which answers when the receiver cannot.
+    internal const string MethodValuePrefix = "\u0001TSNET.RT97/value/";
+    internal static string MethodValue(string member) => MethodValuePrefix + member;
+    internal static bool IsMethodValue(string operand) => operand.StartsWith(MethodValuePrefix, StringComparison.Ordinal);
+    internal static bool TryParseMethodValue(string operand, out string member)
+    {
+        member = IsMethodValue(operand) ? operand[MethodValuePrefix.Length..] : "";
+        return member.Length != 0;
+    }
     // The CALL target of a typed call of a method without a body: the prefix and "Class::m". The
     // first argument is the receiver, whose class supplies the function.
     internal const string VirtualPrefix = "\u0001TSNET.RT97/virtual/";

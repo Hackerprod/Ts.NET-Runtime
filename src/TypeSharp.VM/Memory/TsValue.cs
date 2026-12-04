@@ -281,6 +281,10 @@ public sealed class TsFunctionValue : TsValue
         Captured = captured ?? Array.Empty<TsValue>();
     }
 
+    // RT-97: a method of a script class instance read as a value. It runs its script function whatever
+    // its name, takes the receiver of a call that has one, and equal reads are one Set or Map key.
+    internal bool IsMethodValue { get; set; }
+
     // Used only by String conversion, not ordinary callable dispatch or equality.
     internal object? TaggedTarget { get; set; }
     internal (object Context, object Image, object Target)? TypedDotCallable { get; init; }
@@ -1116,6 +1120,8 @@ internal sealed class TsValueMapKeyComparer : IEqualityComparer<TsValue>
             return AsBigInt(x) == AsBigInt(y);
         if (x is TsObjectValue xo && y is TsObjectValue yo)
             return ReferenceEquals(xo.Value, yo.Value);
+        if (x is TsFunctionValue { IsMethodValue: true } xm && y is TsFunctionValue { IsMethodValue: true } ym)
+            return xm.FunctionName == ym.FunctionName;
         return false;
     }
 
