@@ -12,7 +12,7 @@ Un campo propio con una función gana al método, y un campo propio con otro val
 
 Los literales de objeto, arreglos, primitivos y objetos builtin no reutilizan la función de otro receptor.
 
-Los métodos de instancia y los estáticos llevan en la imagen cadenas constantes sin uso, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base es una clase de la compilación llamada como un `Error` builtin que no extiende ninguno, si su base no se puede nombrar o si su nombre se declara más de una vez.
+Los métodos de instancia y los estáticos llevan en la imagen cadenas constantes sin uso, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base es una clase de la compilación llamada como un `Error` builtin que no extiende ninguno, si su base no se puede nombrar o si su nombre se declara más de una vez, y nombran los métodos que un campo de una subclase redeclara.
 
 Toda clase derivada de nombre único cuya base se puede nombrar, salvo las expresiones de clase anónimas, tiene fila de linaje, así que la imagen de su módulo es de versión 20.
 
@@ -34,21 +34,38 @@ Solo se redirigen las llamadas sobre objetos creados por un `new` del script: un
 
 Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombran un método sin cuerpo sustituye también ese módulo.
 
-`super.m()` no se redirige.
+## Campos que redeclaran métodos
+
+Un campo de instancia o una propiedad de parámetro puede redeclarar un método heredado, como en TypeScript: una llamada tipada de ese método sobre un objeto que tiene el campo ejecuta su valor, o lanza `TypeError: m is not a function` si no es una función, y sobre un objeto que no lo tiene sigue llamando al método.
+
+Un campo declarado sin inicializador, con `!` o con `declare`, no existe en el objeto hasta que se le asigna.
+
+Una flecha, una expresión `function` o un método leído como valor guardados en el campo se ejecutan como una llamada de script a script, y cualquier otra función cuenta como re-entrada nativa ([`call-depth.md`](call-depth.md)).
+
+Un método `abstract` lo puede implementar un campo o una propiedad de parámetro de tipo `any` o de un tipo de función asignable, y una clase cumple igualmente con un campo así un método de una interfaz.
+
+Declarar como método un campo heredado que no es `abstract` es un error de compilación (`TS2425`).
+
+### Límites de los campos que redeclaran métodos
+
+- El campo no recibe el objeto como `this` salvo que guarde un método leído como valor.
+- El tipo de un campo que redeclara un método con cuerpo no se comprueba contra la firma del método.
+- Un campo sin anotación de tipo es `any`, así que implementa un método `abstract` aunque su valor no sea compatible.
+- En una imagen compilada antes de que un campo pudiera sustituir a un método, o en una VM anterior a ese cambio, la llamada tipada ejecuta el método.
 
 ### Límites de las llamadas tipadas
 
-- Una llamada ejecuta el método declarado cuando la cadena entre la clase del objeto y la que lo declara pasa por un nombre de clase repetido, una base genérica con argumentos, una expresión de clase anónima o una imagen anterior a las listas de clases.
+- Una llamada ejecuta el método declarado, y no el que redefine la clase del objeto, cuando la cadena entre esa clase y la que declara el método llamado pasa por un nombre de clase repetido, una base genérica con argumentos, una expresión de clase anónima o una imagen anterior a las listas de clases.
 - Una llamada tipada sobre un objeto que no es instancia de una subclase, como un literal o una instancia de otra clase pasados por `any`, ejecuta el método declarado.
 - Un `new` de un `Error` builtin escrito en un módulo que no ve la clase del usuario de ese nombre crea un objeto que las llamadas tipadas tratan como instancia de esa clase.
-- Un campo propio con una función no sustituye a un método con cuerpo en una llamada tipada sin `?.` ni spread.
-- Un tag de un método sin cuerpo falla en ejecución.
-- La llamada de un método sin cuerpo sobre una instancia cuyo nombre de clase se repite lanza `TypeError` aunque su clase lo declare.
+- Una función asignada a un objeto sobre un método con cuerpo, como `this.m = f`, no lo sustituye en una llamada tipada sin `?.` ni spread salvo que algún campo de una subclase redeclare ese método.
+- Un método sin cuerpo usado como tag se ejecuta con `this` `undefined`.
+- La llamada de un método sin cuerpo sobre una instancia cuyo nombre de clase se repite lanza `TypeError` aunque su clase declare el método.
 - La llamada de un método sin cuerpo sobre una instancia de una imagen anterior a las listas de clases ejecuta la función `Clase::m` de su clase o de un antecesor por linaje.
 - Una recarga que quita un método de una clase no sustituye los módulos sin cambios que lo llaman sobre esa clase, que lanzan `Function 'Clase::m' not found` hasta recargarlos.
 - Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
 - Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
-- Una VM anterior ejecuta el método declarado.
+- Una VM anterior a la redirección de las llamadas tipadas ejecuta el método declarado.
 - Una VM anterior no admite una imagen que llame a un método sin cuerpo, lea como valor un método tipado o de interfaz o use `?.()` o spread sobre un miembro que pueda ser un método, y la rechaza al cargarla o falla al ejecutar el sitio, salvo en los casos del límite siguiente.
 - Una VM sin esos operandos que carga la imagen no falla en una lectura por nombre ni en `x.m?.()` o `x["m"]?.()` con `x` de tipo `any` o unión, o `m` declarado como propiedad: el método se lee como `undefined` y la llamada no se hace.
 
