@@ -68,6 +68,18 @@ public sealed class MemberCallSuperTests
             class C extends B { go(): string { return super.m(); } }
             export function run(): string { return new C().go() + B.m(); }
             """, "AS" },
+        { "non_null_asserted_callee", """
+            class A { constructor() {} m(a: string = "d"): string { return a; } id<T>(x: T): T { return x; } }
+            class B extends A {
+              f: string = super.m!("f");
+              r: string = "";
+              constructor() { super(); this.r = super.m!("k") + super["m"]!("b") + (super.m!)("p") + (super.m)!("q"); }
+              m(a: string = "e"): string { return "B"; }
+              go(): string { const k = () => super.m!("a"); const xs: string[] = ["s"];
+                return super.m!() + super.m!!("2") + super.id!<string>("g") + super.m!(...xs) + k() + super.m!("L").toLowerCase(); }
+            }
+            export function run(): string { const b = new B(); return b.f + "," + b.r + "," + b.go(); }
+            """, "f,kbpq,d2gsal" },
         { "own_field_is_ignored", """
             class A { m(): string { return "A"; } }
             class B extends A { go(): string { const s: any = this; s.m = () => "F"; return super.m(); } }
@@ -212,6 +224,24 @@ public sealed class MemberCallSuperTests
         { "accessor_call", """
             class B extends A { go(): string { return super.xf(); } }
             """, "'xf' is an accessor of 'A'" },
+        { "cast_callee", """
+            class B extends A { go(): string { return (super.m as any)(); } }
+            """, "cannot wrap a 'super' method" },
+        { "cast_callee_in_a_constructor", """
+            class B extends A { constructor() { super(); (super["m"] as () => string)(); } }
+            """, "cannot wrap a 'super' method" },
+        { "satisfies_callee", """
+            class B extends A { go(): string { return ((super.m satisfies unknown)!)(); } }
+            """, "cannot wrap a 'super' method" },
+        { "asserted_super", """
+            class B extends A { go(): string { return super!.m(); } }
+            """, "only be used as" },
+        { "asserted_method_value", """
+            class B extends A { go(): void { const f = super.m!; } }
+            """, "only be used as" },
+        { "asserted_optional_call", """
+            class B extends A { go(): void { super.m!?.(); } }
+            """, "only be used as" },
         { "bare", """
             class B extends A { go(): void { const s = super; } }
             """, "only be used as" },
@@ -399,15 +429,22 @@ public sealed class MemberCallSuperTests
         Assert.Equal("CA", Run(Link(new TsModule("base", "base.ts", old, 1), modules["app"])));
     }
 
-    // A second image declares the base name: nothing is guessed when the base only inherits the method.
-    [Fact]
-    public async Task AnImageThatRepeatsTheBaseName()
+    // A second image repeats a name: nothing is guessed from the written base up to the declaring
+    // class, even when the written base declares the method.
+    [Theory]
+    [InlineData(false, "B", "true:super.m is not a function")]
+    [InlineData(false, "A", "true:super.m is not a function")]
+    [InlineData(true, "B", "true:super.m is not a function")]
+    [InlineData(true, "A", "CB")]
+    public async Task AnImageThatRepeatsAName(bool baseDeclares, string repeated, string expected)
     {
-        await using var runtime = await BuildAsync(("base.ts", Library), ("app.ts", User));
-        await using var other = await BuildAsync(("extra.ts", "export class B { n(): void {} }"));
+        var library = baseDeclares
+            ? Library.Replace("extends A {}", "extends A { m(): string { return \"B\"; } }") : Library;
+        await using var runtime = await BuildAsync(("base.ts", library), ("app.ts", User));
+        await using var other = await BuildAsync(("extra.ts", $"export class {repeated} {{}}"));
         var modules = runtime.ActiveGeneration!.Modules;
         var linked = Link(modules["base"], modules["app"], other.ActiveGeneration!.Modules["extra"]);
-        Assert.Equal("true:super.m is not a function", Run(linked));
+        Assert.Equal(expected, Run(linked));
     }
 
     // The reserved operands are targets of CALL only.
@@ -498,6 +535,180 @@ public sealed class MemberCallSuperTests
             Assert.Equal("CA", await runtime.InvokeAsync<string>("app", "run"));
         }
         finally { directory.Delete(recursive: true); }
+    }
+
+    private const string PendingBase = "export class A { m(): string { return \"A\"; } }";
+    private const string PendingMid = "import { A } from \"./base\"; export class B extends A {}";
+    private const string PendingMidWithM = "import { A } from \"./base\"; export class B extends A { m(): string { return \"B\"; } }";
+    private const string PendingOther = "export function h(): string { return \"h\"; }";
+    private const string RepeatsA = "export function h(): string { class A {} return \"h\"; }";
+    private const string RepeatsB = "export function h(): string { class B {} return \"h\"; }";
+
+    private static string PendingApp(string body, string extra = "") => $$"""
+        import { h } from "./other";
+        import { B } from "./mid";
+        class C extends B { go(): string { {{body}} } m(): string { return "C"; } toString(): string { return "Cts"; } }
+        {{extra}}
+        export function run(): string { try { return new C().go(); } catch (e: any) { return e.message; } }
+        """;
+
+    private const string CallsM = "return super.m();";
+
+    // The pending module's `super` is bound to one function, and the reload moves the method.
+    [Theory]
+    [InlineData(CallsM)]
+    [InlineData("return \"x\" + super.m();")]
+    [InlineData("return \"gone\";")]
+    public async Task ReloadingMovesTheMethodOfAPendingSuperCall(string pendingBody)
+    {
+        await using var session = await PendingSession.StartAsync(PendingMid, RepeatsA, PendingApp(CallsM));
+        Assert.Equal("A", await session.RunAsync());
+        session.Write("app", PendingApp(pendingBody) + "// edited");
+
+        await session.ReloadReporting("mid", PendingMidWithM, "app");
+        await session.ReloadReporting("other", RepeatsA + "// again", "app");
+        await session.ReloadReporting("app", PendingApp(CallsM) + "// reloaded");
+        Assert.Equal("B", await session.RunAsync());
+    }
+
+    [Fact]
+    public async Task ReloadingGivesAPendingSuperToStringAFunction()
+    {
+        const string errors = "export class A extends Error {}";
+        const string repeats = "export function h(): string { class Error {} return \"h\"; }";
+        var app = PendingApp("return super.toString();");
+        await using var session = await PendingSession.StartAsync(PendingMid, repeats, app, errors);
+        Assert.Equal("Error", await session.RunAsync());
+        session.Write("app", app + "// edited");
+
+        await session.ReloadReporting("mid",
+            "import { A } from \"./base\"; export class B extends A { toString(): string { return \"Bts\"; } }", "app");
+        await session.ReloadReporting("app", app + "// reloaded");
+        Assert.Equal("Bts", await session.RunAsync());
+    }
+
+    // A class name becomes repeated, or unique again, while the module with the `super` is pending.
+    [Theory]
+    [InlineData(PendingMid, PendingOther, RepeatsB, "A", "super.m is not a function", "A")]
+    [InlineData(PendingMidWithM, PendingOther, RepeatsB, "B", "super.m is not a function", "B")]
+    [InlineData(PendingMid, PendingOther, RepeatsA, "A", "super.m is not a function", "A")]
+    [InlineData(PendingMid, RepeatsA, PendingOther, "A", "A", "A")]
+    public async Task ReloadingRepeatsANameBelowAPendingSuperCall(string mid, string other, string changed,
+        string before, string pending, string after)
+    {
+        var app = PendingApp(CallsM);
+        await using var session = await PendingSession.StartAsync(mid, other, app);
+        Assert.Equal(before, await session.RunAsync());
+        session.Write("app", app + "// edited");
+
+        await session.ReloadReporting("other", changed, "app");
+        Assert.Equal(pending, await session.RunAsync());
+        await session.ReloadReporting("app", app + "// reloaded");
+        Assert.Equal(after, await session.RunAsync());
+    }
+
+    // The module with the `super` is compiled again while the base it names has pending changes.
+    [Theory]
+    [InlineData("app", PendingMid, PendingMidWithM, "super.m is not a function", "B")]
+    [InlineData("app", PendingMidWithM, PendingMid, "A", "A")]
+    [InlineData("base", PendingMid, PendingMidWithM, "super.m is not a function", "B")]
+    [InlineData("base", PendingMidWithM, PendingMid, "A", "A")]
+    public async Task ReloadingCompilesASuperCallAgainstAPendingBase(string reloaded, string mid, string pendingMid,
+        string pending, string after)
+    {
+        var app = PendingApp(CallsM);
+        await using var session = await PendingSession.StartAsync(mid, RepeatsA, app);
+        session.Write("mid", pendingMid);
+
+        await session.ReloadReporting(reloaded, (reloaded == "app" ? app : PendingBase) + "// edited", "app");
+        Assert.Equal(pending, await session.RunAsync());
+        await session.ReloadReporting("mid", pendingMid);
+        Assert.Equal(after, await session.RunAsync());
+    }
+
+    // Undoing the pending edit is no reload: the reported module is replaced by the next one.
+    [Fact]
+    public async Task UndoingAPendingEditWaitsForTheNextReload()
+    {
+        var app = PendingApp(CallsM);
+        await using var session = await PendingSession.StartAsync(PendingMidWithM, RepeatsA, app);
+        session.Write("mid", PendingMid);
+        await session.ReloadReporting("app", app + "// edited", "app");
+        session.Write("mid", PendingMidWithM);
+        Assert.Equal("A", await session.RunAsync());
+
+        await session.ReloadReporting("other", RepeatsA + "// edited");
+        Assert.Equal("B", await session.RunAsync());
+    }
+
+    // A pending edit that leaves every running `super` call right is not reported.
+    [Theory]
+    [InlineData(PendingOther, "mid", PendingMidWithM, CallsM, "B")]
+    [InlineData(RepeatsA, "base", PendingBase + "// edited", CallsM, "A")]
+    [InlineData(RepeatsA, "mid", PendingMid + "// edited", CallsM, "A")]
+    [InlineData(PendingOther, "mid", PendingMidWithM, "return \"none\";", "none")]
+    public async Task ReloadingKeepsAPendingSuperCallThatStaysRight(string other, string reloaded, string text,
+        string body, string expected)
+    {
+        var app = PendingApp(body, "class D extends A0 { go(): string { return super.n(); } }")
+            .Replace("import { B }", "import { A0 } from \"./zero\";\nimport { B }");
+        await using var session = await PendingSession.StartAsync(PendingMid, other, app,
+            PendingBase, ("zero", "export class A0 { n(): string { return \"n\"; } }"));
+        session.Write("app", PendingApp("return super.m() + \"new\";") + "// edited");
+
+        await session.ReloadReporting(reloaded, text);
+        Assert.Equal(expected, await session.RunAsync());
+    }
+
+    // The running sources of the pending module no longer compile against the others.
+    [Fact]
+    public async Task ReloadingReportsSuperCallsItCannotMatch()
+    {
+        const string other = "export function h(): string { return \"h\"; } export function gone(): void {}";
+        var app = PendingApp(CallsM).Replace("{ h }", "{ h, gone }");
+        await using var session = await PendingSession.StartAsync(PendingMid, other, app);
+        session.Write("app", PendingApp(CallsM));
+
+        await session.ReloadReporting("other", PendingOther, "app");
+        await session.ReloadReporting("app", PendingApp(CallsM) + "// edited");
+    }
+
+    private sealed class PendingSession(DirectoryInfo directory, TypeSharpRuntime runtime) : IAsyncDisposable
+    {
+        private readonly List<string> _errors = new();
+
+        internal static async Task<PendingSession> StartAsync(string mid, string other, string app,
+            string baseSource = PendingBase, params (string Name, string Source)[] more)
+        {
+            var directory = Directory.CreateTempSubdirectory("ts-rt97-");
+            foreach (var (name, source) in more.Concat([("base", baseSource), ("mid", mid), ("other", other), ("app", app)]))
+                File.WriteAllText(Path.Combine(directory.FullName, name + ".ts"), source);
+            var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(directory.FullName)
+                .EnableHotReload().ConfigureHotReload(o => o.DebounceInterval = TimeSpan.FromMinutes(5)).BuildAsync();
+            var session = new PendingSession(directory, runtime);
+            runtime.ReloadError += (_, e) => session._errors.Add(e.ModuleName);
+            return session;
+        }
+
+        internal void Write(string name, string source) =>
+            File.WriteAllText(Path.Combine(directory.FullName, name + ".ts"), source);
+
+        internal Task<string> RunAsync() => runtime.InvokeAsync<string>("app", "run");
+
+        internal async Task ReloadReporting(string name, string source, params string[] reported)
+        {
+            _errors.Clear();
+            Write(name, source);
+            Assert.True(await runtime.ReloadAsync(Path.Combine(directory.FullName, name + ".ts")),
+                string.Join(",", _errors));
+            Assert.Equal(reported, _errors);
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await runtime.DisposeAsync();
+            directory.Delete(recursive: true);
+        }
     }
 
     private static BytecodeModule Link(params TsModule[] modules)

@@ -238,6 +238,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     private readonly TsModuleManager _moduleManager;
     private readonly HostRegistry _hostRegistry;
     private readonly HotReloadManager? _hotReloadManager;
+    // RT-97: the source each image of a reloadable runtime was compiled from.
+    private readonly ConditionalWeakTable<BytecodeModule, string> _imageSources = new();
     private readonly VMRuntimeLimits _limits;
     private readonly string? _configuredSourceRoot;
     private readonly HotReloadOptions _hotReloadOptions;
@@ -330,8 +332,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         {
             foreach (var module in modules.Values)
             {
-                if (File.Exists(module.FilePath))
-                    _hotReloadManager.CommitSourceHash(module.FilePath, File.ReadAllText(module.FilePath));
+                if (!File.Exists(module.FilePath))
+                    continue;
+                var source = File.ReadAllText(module.FilePath);
+                _hotReloadManager.CommitSourceHash(module.FilePath, source);
+                _imageSources.AddOrUpdate(module.Bytecode, source);
             }
         }
     }
@@ -1148,6 +1153,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var newModules = previous?.Modules.ToDictionary(pair => pair.Key, pair => pair.Value)
                     ?? new Dictionary<string, TsModule>();
                 newModules[replacement.Name] = replacement;
+                _imageSources.AddOrUpdate(replacement.Bytecode, source);
                 var outdated = previous == null
                     ? new List<string>()
                     : await RefreshClassTablesAsync(newModules, replacement.Name, rebuilt, genId, cancellationToken);
@@ -1159,6 +1165,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     .ToList();
                 DuplicateClassValidator.Validate(newModules.Values.Select(
                     module => new DuplicateClassValidator.ModuleImage(module.Name, module.FilePath, module.Bytecode)));
+                var unmatched = previous == null
+                    ? (Names: new List<string>(), Pending: "")
+                    : await UnmatchedSuperCallsAsync(newModules, cancellationToken);
                 var candidate = new RuntimeGeneration(genId, newModules, candidateOrder);
 
                 if (!candidate.Validate())
@@ -1187,6 +1196,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
                         $"Module '{name}' has pending source changes and its class lineage or member marks differ from " +
                         "the running ones; reload it, until then its classes keep the running ones"));
+                foreach (var name in unmatched.Names.Except(outdated))
+                    ReloadError?.Invoke(this, new ModuleReloadErrorEventArgs(name,
+                        $"Module '{name}' has 'super' calls that cannot be matched to the running modules while " +
+                        $"source changes are pending in {unmatched.Pending}; reload them, until then those calls " +
+                        "may not run the method their source names"));
 
                 Debug.WriteLine($"[HotReload] Reloaded {Path.GetFileName(filePath)} (gen {genId})");
                 return true;
@@ -1224,15 +1238,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             }
         }
 
-        var sourceRoot = _configuredSourceRoot
-            ?? TypeSharpRuntimeBuilder.DetermineSourceRoot(files, Array.Empty<string>());
-        var compilation = new TypeScriptCompilation(sourceRoot, _hostRegistry.CreateGlobalSymbols())
-        {
-            EmitNullishReceiverGuards = _interpreter.ThrowOnNullishMemberRead,
-        };
-        foreach (var file in files)
-            compilation.AddSourceFile(file);
-
+        var compilation = CreateCompilation(files);
         var compiled = compilation.Compile();
         if (compilation.Diagnostics.HasErrors)
         {
@@ -1246,6 +1252,21 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
         return (new TsModule(target.ModuleId, fullPath, target.Bytecode, generationId), compilation.ModuleOrder.ToArray(),
             compiled.Values.ToArray());
+    }
+
+    private TypeScriptCompilation CreateCompilation(IReadOnlyList<string> files,
+        IReadOnlyDictionary<string, string>? sources = null)
+    {
+        var sourceRoot = _configuredSourceRoot
+            ?? TypeSharpRuntimeBuilder.DetermineSourceRoot(files, Array.Empty<string>());
+        var compilation = new TypeScriptCompilation(sourceRoot, _hostRegistry.CreateGlobalSymbols())
+        {
+            EmitNullishReceiverGuards = _interpreter.ThrowOnNullishMemberRead,
+            Sources = sources,
+        };
+        foreach (var file in files)
+            compilation.AddSourceFile(file);
+        return compilation;
     }
 
     // RT-87: a reload can change what other modules compile to for run-time class lookup: their
@@ -1271,7 +1292,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             if (known.SetEquals(recompiled.Bytecode.ClassLineage?.Rows ?? []) &&
                 ClassAccessors.Marks(module.Bytecode).SetEquals(ClassAccessors.Marks(recompiled.Bytecode)) &&
                 !SharedNameMarksDiffer(module.Bytecode, recompiled.Bytecode) &&
-                SuperOperands(module.Bytecode).SetEquals(SuperOperands(recompiled.Bytecode)) &&
+                SuperSites(module.Bytecode).SequenceEqual(SuperSites(recompiled.Bytecode)) &&
                 module.Bytecode.Methods.Classes.Count == recompiled.Bytecode.Methods.Classes.Count &&
                 !module.Bytecode.Methods.Classes.Except(recompiled.Bytecode.Methods.Classes).Any())
                 continue;
@@ -1282,15 +1303,57 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     outdated.Add(module.Name);
             }
             else
+            {
+                _imageSources.AddOrUpdate(recompiled.Bytecode, source);
                 modules[module.Name] = new TsModule(module.Name, module.FilePath, recompiled.Bytecode, generationId);
+            }
         }
         return outdated;
     }
 
-    // How a module's `super` calls find their method depends on which class names are repeated.
-    private static HashSet<string> SuperOperands(BytecodeModule module) =>
-        module.Functions.SelectMany(function => function.StringConstants).Where(MethodOperand.IsSuper)
-            .ToHashSet(StringComparer.Ordinal);
+    // How the `super` calls of each function find their method, which depends on the whole compilation.
+    private static IEnumerable<string> SuperSites(BytecodeModule module) => module.Functions
+        .Where(function => function.StringConstants.Any(MethodOperand.IsSuper))
+        .Select(function => function.Name + "\0" + string.Join("\0",
+            function.StringConstants.Where(MethodOperand.IsSuper).Order(StringComparer.Ordinal)))
+        .Order(StringComparer.Ordinal);
+
+    // RT-97: while a module runs an image of a source other than the one on disk, a reload compiles
+    // against a source that is not running. The `super` calls of a generation are right when compiling
+    // the sources its images come from yields them; returns the modules for which that does not hold,
+    // all of those with `super` calls when these sources no longer compile together.
+    private async Task<(List<string> Names, string Pending)> UnmatchedSuperCallsAsync(
+        Dictionary<string, TsModule> modules, CancellationToken cancellationToken)
+    {
+        var unmatched = new List<string>();
+        var users = modules.Values.Where(module => SuperSites(module.Bytecode).Any()).ToArray();
+        if (users.Length == 0)
+            return (unmatched, "");
+        var running = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var pending = new List<string>();
+        foreach (var module in modules.Values)
+        {
+            if (!_imageSources.TryGetValue(module.Bytecode, out var source))
+                continue;
+            running[Path.GetFullPath(module.FilePath)] = source;
+            if (source != await ReadSourceSafelyAsync(module.FilePath, cancellationToken))
+                pending.Add(module.Name);
+        }
+        if (pending.Count == 0)
+            return (unmatched, "");
+        var compilation = CreateCompilation(
+            modules.Values.Select(module => Path.GetFullPath(module.FilePath)).ToArray(), running);
+        var compiled = compilation.Compile();
+        foreach (var module in users)
+        {
+            var fullPath = Path.GetFullPath(module.FilePath);
+            var expected = compilation.Diagnostics.HasErrors ? null : compiled.Values.FirstOrDefault(candidate =>
+                string.Equals(Path.GetFullPath(candidate.SourcePath), fullPath, StringComparison.OrdinalIgnoreCase));
+            if (expected == null || !SuperSites(module.Bytecode).SequenceEqual(SuperSites(expected.Bytecode)))
+                unmatched.Add(module.Name);
+        }
+        return (unmatched, string.Join(", ", pending.Order(StringComparer.Ordinal).Select(name => $"'{name}'")));
+    }
 
     // Only functions both images have: methods a pending edit adds or removes are not a difference.
     private static bool SharedNameMarksDiffer(BytecodeModule running, BytecodeModule rebuilt) =>

@@ -64,6 +64,8 @@ public sealed class TypeScriptCompilation
     /// </summary>
     public bool EmitNullishReceiverGuards { get; set; } = true;
     public IReadOnlyDictionary<string, CompiledModule> CompiledModules => _compiledModules;
+    // RT-97: text to compile in place of what a file holds, by full path.
+    internal IReadOnlyDictionary<string, string>? Sources { get; init; }
 
     /// <summary>
     /// Ids of the successfully compiled modules in dependency (topological) order:
@@ -129,7 +131,7 @@ public sealed class TypeScriptCompilation
 
             try
             {
-                string source = File.ReadAllText(file);
+                string source = Sources?.GetValueOrDefault(file) ?? File.ReadAllText(file);
                 var lexer = new Lexer(source, file);
                 var tokens = lexer.Tokenize();
 

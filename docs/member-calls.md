@@ -24,7 +24,7 @@ Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido
 
 ## `super.m()`
 
-En los métodos, accesores, constructor e inicializadores de campo de instancia de una clase derivada, y en sus funciones flecha, `super.m(...)` y `super["m"](...)` ejecutan sobre `this` el método de instancia `m` de la clase base escrita o de su antecesor más cercano que lo declare, sea cual sea la clase del objeto y sin mirar sus campos ni los estáticos.
+En los métodos, accesores, constructor e inicializadores de campo de instancia de una clase derivada, y en sus funciones flecha, `super.m(...)` y `super["m"](...)`, también escritos `super.m!(...)` o `(super.m)(...)`, ejecutan sobre `this` el método de instancia `m` de la clase base escrita o de su antecesor más cercano que lo declare, sea cual sea la clase del objeto y sin mirar sus campos ni los estáticos.
 
 La instrucción nombra la clase base y la VM sube desde ella, así que una recarga que añade o quita `m` en una clase intermedia se ve; si algún nombre de clase entre la base y la que declara `m` se repite en la compilación, la instrucción nombra la que lo declara.
 
@@ -34,9 +34,12 @@ Un antecesor de una imagen sin listas de clases se busca por la función `Clase:
 
 Una recarga que cambia cómo encuentran su método los `super` de un módulo cuya fuente no cambió sustituye ese módulo.
 
+Mientras algún módulo tiene cambios pendientes, una recarga compila además las fuentes en ejecución y notifica por `ReloadError` cada módulo cuyos `super` no coinciden con esa compilación; la recarga devuelve `true`, y recargar los módulos pendientes los pone al día.
+
 ### Límites de `super`
 
 - `super` solo llama a métodos con cuerpo: leer un campo, un accessor o un método como valor, `super.m?.()`, un tag, una clave calculada y asignar a través de `super` son errores de compilación.
+- `as` y `satisfies` no pueden envolver el método llamado por `super`, aunque sí el resultado de la llamada.
 - Los miembros estáticos no tienen `super`, tampoco para llamar a un estático de la base.
 - Llamar por `super` a un método abstracto es un error de compilación (`TS2513`).
 - Los miembros de una base genérica con argumentos o de una expresión de clase usada como base no se pueden llamar por `super`.
@@ -46,7 +49,12 @@ Una recarga que cambia cómo encuentran su método los `super` de un módulo cuy
 - Un `super.m()` anterior a `super()` en un constructor no se detecta y se ejecuta con el objeto sin inicializar.
 - `super.toString()` de un `Error` builtin lee `name` y `message` de los campos, no de accesores.
 - Las llamadas tipadas dentro del método alcanzado por `super` tampoco son virtuales.
-- Al combinar imágenes compiladas por separado, un nombre de clase repetido en la cadena hace que `super.m()` lance `TypeError` si la base escrita no declara `m`.
+- Al combinar imágenes compiladas por separado, un `super.m()` cuya instrucción nombra la base escrita lanza `TypeError` si se repite algún nombre de clase entre esa base y la que declara `m`, ambas incluidas.
+- Una clase que extiende otra declarada más abajo en el archivo no lanza `ReferenceError` como en node, y sus `super.m()` ejecutan el método.
+- Un módulo notificado por cambios pendientes conserva sus `super`, que hasta recargar los pendientes pueden ejecutar otro método o lanzar `TypeError`.
+- Esa notificación llega también cuando solo cambia la forma de encontrar el método y se ejecutaría el mismo.
+- Deshacer la edición pendiente en vez de recargarla deja el módulo notificado como está hasta otra recarga con cambios.
+- Si las fuentes en ejecución ya no compilan juntas, se notifican todos los módulos con `super`.
 - En una imagen compilada antes de la marca de estáticos, `super.m()` puede ejecutar un `static m` de un antecesor.
 
 ## Límites
@@ -72,4 +80,5 @@ Una recarga que cambia cómo encuentran su método los `super` de un módulo cuy
 - Una recarga fallida no se reintenta sola.
 - En una imagen compilada antes de la marca de nombre compartido, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
 - En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.
-- Una VM anterior carga una imagen nueva sin avisar, ignora las listas de clases y llama a los miembros como antes, salvo que la imagen use `super.m()`, que rechaza al cargarla.
+- Una VM anterior a las listas de clases carga una imagen nueva sin avisar, las ignora, llama a los miembros como antes y falla al ejecutar un `super.m()`.
+- Una VM que lee las listas de clases sin admitir `super.m()` rechaza al cargarla una imagen que lo usa.

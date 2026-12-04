@@ -591,7 +591,7 @@ public sealed partial class Binder
     // RT-97: the receivers `super.method(...)` may be called on, with their class; the two `super`
     // nodes the call being bound allows; and the method calls found.
     private readonly Dictionary<BoundReceiver, TsClassType> _superHomes = new(ReferenceEqualityComparer.Instance);
-    private SuperExpressionSyntax? _superConstructorCall, _superMethodCall;
+    private SuperExpressionSyntax? _superConstructorCall, _superMethodCall, _castSuperCall;
     // The class being declared, when its declaration has an `extends` clause.
     private TsClassType? _declaredSuperHome;
     private readonly List<SuperCallTarget> _superCalls = new();
@@ -5685,9 +5685,11 @@ public sealed partial class Binder
         int firstCallDiagnostic = _diagnostics.All.Count;
         if (!tagged && TryBindHasOwnProperty(call) is { } hasOwnProperty)
             return hasOwnProperty;
-        var superMethod = SuperMethodCallee(call);
+        var superMethod = SuperMethodCallee(call, call.Callee);
         if (superMethod != null)
             _superMethodCall = (SuperExpressionSyntax)superMethod.Object;
+        else if (CastSuperCallee(call) is { } wrapped)
+            _castSuperCall = (SuperExpressionSyntax)wrapped.Object;
         else if (!tagged && !call.IsNullConditional && call.Callee is SuperExpressionSyntax { WasParenthesized: false } constructorCallee)
             _superConstructorCall = constructorCallee;
         var calleeSyntax = superMethod ?? StaticBracket(call.Callee) ?? call.Callee;
@@ -7794,7 +7796,8 @@ public sealed partial class Binder
         if (home?.BaseType is not TsClassType baseClass)
         {
             _diagnostics.Error(
-                constructorCall ? "'super' can only be used in a derived class constructor"
+                ReferenceEquals(superExpr, _castSuperCall) ? "'as' and 'satisfies' cannot wrap a 'super' method; call it as 'super.method(...)' and assert the result"
+                : constructorCall ? "'super' can only be used in a derived class constructor"
                 : !methodCall ? "'super' can only be used as 'super(...)' or to call a method, 'super.method(...)'"
                 : home == null ? "'super.method(...)' can only be used in an instance method, accessor, constructor or field initializer of a derived class"
                 : $"'super.method(...)' needs a base class the compiler can name; '{home.Name}' has none",
@@ -7815,12 +7818,15 @@ public sealed partial class Binder
             _superHomes[receiver] = _declaredSuperHome;
     }
 
-    // `super.m(...)` and `super["m"](...)`, as the member access they call; null for any other callee.
-    private static MemberAccessExpressionSyntax? SuperMethodCallee(CallExpressionSyntax call)
+    // `super.m(...)` and `super["m"](...)`, also with `!` after the member, as the member access they
+    // call; null for any other callee.
+    private static MemberAccessExpressionSyntax? SuperMethodCallee(CallExpressionSyntax call, ExpressionSyntax callee)
     {
         if (call is TaggedTemplateSyntax || call.IsNullConditional)
             return null;
-        return call.Callee switch
+        while (callee is NonNullAssertionSyntax assertion)
+            callee = assertion.Expression;
+        return callee switch
         {
             MemberAccessExpressionSyntax
             {
@@ -7833,6 +7839,22 @@ public sealed partial class Binder
             } index when !key.StartsWith('#') => new MemberAccessExpressionSyntax(receiver, key, false, index.Range),
             _ => null
         };
+    }
+
+    // The `super` method callee inside an `as` or `satisfies`, which is not a supported call.
+    private static MemberAccessExpressionSyntax? CastSuperCallee(CallExpressionSyntax call)
+    {
+        var callee = call.Callee;
+        while (true)
+        {
+            switch (callee)
+            {
+                case NonNullAssertionSyntax assertion: callee = assertion.Expression; break;
+                case AsExpressionSyntax cast: callee = cast.Expression; break;
+                case SatisfiesExpressionSyntax check: callee = check.Expression; break;
+                default: return ReferenceEquals(callee, call.Callee) ? null : SuperMethodCallee(call, callee);
+            }
+        }
     }
 
     // The nearest class from `start` that declares the instance member, and what it declares.
