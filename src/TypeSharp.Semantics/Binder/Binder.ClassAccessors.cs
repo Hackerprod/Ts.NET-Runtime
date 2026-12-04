@@ -231,7 +231,7 @@ public sealed partial class Binder
             bool accessorHere = member.Kind == ClassMemberKind.Accessor;
             bool accessorThere = inherited.Kind == ClassMemberKind.Accessor;
             bool methodOverField = member.Kind == ClassMemberKind.Method && inherited.Kind == ClassMemberKind.Field;
-            if (accessorHere == accessorThere && !methodOverField)
+            if (accessorHere == accessorThere && (!methodOverField || ChainRepeatsAName(classType, inherited.Owner)))
                 continue;
             // An abstract field may be implemented by an accessor. An abstract accessor or method
             // implemented by another kind is left to ValidateAbstractImplementation.
@@ -271,6 +271,48 @@ public sealed partial class Binder
                     methods.Add($"{current.Name}::{method.RuntimeName ?? method.Name}");
         }
         return methods;
+    }
+
+    // The binder merges the classes of a module that share a name into one type, so along such a
+    // chain an inherited field may belong to another class.
+    private bool ChainRepeatsAName(TsClassType type, string owner)
+    {
+        _repeatedClassNames ??= RepeatedClassNames(_source);
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = type; current != null && seen.Add(current); current = current.BaseType)
+        {
+            if (_repeatedClassNames.Contains(current.Name))
+                return true;
+            if (current != type && current.Name == owner)
+                break;
+        }
+        return false;
+    }
+
+    private SourceFileSyntax? _source;
+    private HashSet<string>? _repeatedClassNames;
+
+    private static HashSet<string> RepeatedClassNames(SyntaxNode? source)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var repeated = new HashSet<string>(StringComparer.Ordinal);
+        var pending = new Stack<SyntaxNode>();
+        if (source != null)
+            pending.Push(source);
+        while (pending.TryPop(out var node))
+        {
+            var name = node switch
+            {
+                ClassDeclarationSyntax cls => cls.Name,
+                ClassExpressionSyntax cls => cls.Name,
+                _ => null
+            };
+            if (name != null && !seen.Add(name))
+                repeated.Add(name);
+            foreach (var child in node.GetChildren())
+                pending.Push(child);
+        }
+        return repeated;
     }
 
     // The nearest script ancestor that declares the instance member. The builtin Error family is not

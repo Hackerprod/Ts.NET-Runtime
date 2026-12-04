@@ -1432,7 +1432,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             running.Functions[entry.Value].IsMarkedSharedNameMethod != rebuilt.Functions[index].IsMarkedSharedNameMethod);
 
     private static bool FieldsOverMethodsDiffer(BytecodeModule running, BytecodeModule rebuilt) =>
-        !ClassMethods.FieldsOverMethods(running).SetEquals(ClassMethods.FieldsOverMethods(rebuilt));
+        !ClassMethods.FieldEntries(running).SetEquals(ClassMethods.FieldEntries(rebuilt));
 
     // The differences that concern what the running image of a module with pending changes holds.
     private static bool PendingClassesDiffer(BytecodeModule running, BytecodeModule rebuilt)

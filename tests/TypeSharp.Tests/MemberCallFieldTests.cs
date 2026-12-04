@@ -1,4 +1,5 @@
 using TypeSharp.Hosting;
+using TypeSharp.Runtime.Generations;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Interpreter;
 using Xunit;
@@ -123,6 +124,25 @@ public sealed class MemberCallFieldTests
             class F extends M { m = (): string => "F"; }
             export function run(): string { const a: S = new D(); const b: S = new F(); const m: M = new F(); return a.m() + b.m() + m.m(); }
             """, "MFF" },
+        { "anonymous_class_expressions", Base + """
+
+            const X = class extends B { m = (): string => "X"; };
+            const Y = class extends B { };
+            export function run(): string { const x: B = new X(); const y: B = new Y(); return x.m() + y.m(); }
+            """, "XB" },
+        { "methods_over_fields_of_local_homonyms", """
+            function a(): string { class B { m: string = "x"; } return new B().m; }
+            function c(): string { class B { m(): string { return "c"; } } class D extends B { m(): string { return "d"; } } return new D().m(); }
+            export function run(): string { return a() + c(); }
+            """, "xd" },
+        { "a_class_value_is_not_callable", """
+            class K {}
+            class B { m(): string { return "B"; } go(): string { try { return this.m(); } catch (e: any) { return "" + (e instanceof TypeError) + e.message; } } }
+            class D extends B { m: any = K; }
+            abstract class S { abstract k(): string; go(): string { try { return this.k(); } catch (e: any) { return "" + (e instanceof TypeError); } } }
+            class A extends S { k: any = K; }
+            export function run(): string { return new D().go() + new A().go(); }
+            """, "trueClass constructor K cannot be invoked without 'new'true" },
         { "interface_implemented_by_fields", """
             interface J { m(): string; }
             interface I<T> extends J { v(x: T): string; w?(): string; }
@@ -155,6 +175,95 @@ public sealed class MemberCallFieldTests
         foreach (var init in image.FunctionIndex.Keys.Where(n => n.StartsWith("$module_init_", StringComparison.Ordinal)))
             vm.Execute(image, init, context: context);
         Assert.Equal(expected, vm.Execute(image, "run", context: context)?.ToString());
+    }
+
+    // Classes that share a name share a constructor, so on them and on their subclasses a typed call
+    // runs the method, as it did before a field could replace it. Node runs the field of each class.
+    public static TheoryData<string, string, string> SharedNames => new()
+    {
+        { "local_classes", Base + """
+
+            function a(): string { class F extends B { m = (): string => "a"; } return new F().via(); }
+            function c(): string { class F extends B { calls: number = 0; } return new F().via(); }
+            export function run(): string { return a() + c(); }
+            """, "BB" },
+        { "a_local_class_before_a_module_class", Base + """
+
+            function f(): string { class D extends B { m = (): string => "F"; } return new D().via(); }
+            class D extends B {}
+            export function run(): string { return new D().via() + f(); }
+            """, "BB" },
+        { "a_homonym_of_an_unrelated_class", Base + """
+
+            class O extends B { m = (): string => "O"; }
+            class X { m = (): string => "X"; }
+            function f(): string { class X extends B {} return new X().via(); }
+            export function run(): string { return f() + new O().via(); }
+            """, "BO" },
+        { "a_subclass_of_a_shared_name", Base + """
+
+            function a(): string { class F extends B { m = (): string => "a"; } return new F().via(); }
+            function c(): string { class F extends B {} class S extends F {} return new S().via(); }
+            export function run(): string { return a() + c(); }
+            """, "BB" },
+        { "an_anonymous_expression_over_a_shared_base", Base + """
+
+            function f(): string { class B {} return ""; }
+            const X = class extends B { m = (): string => "X"; };
+            export function run(): string { const x: B = new X(); return x.m() + f(); }
+            """, "B" },
+    };
+
+    [Theory]
+    [MemberData(nameof(SharedNames))]
+    public Task SharedNamesFromSource(string name, string source, string expected) => FromSource(name, source, expected);
+
+    [Theory]
+    [MemberData(nameof(SharedNames))]
+    public Task SharedNamesFromASerializedImage(string name, string source, string expected) =>
+        FromASerializedImage(name, source, expected);
+
+    private const string GoBase = "export class B { m(): string { return \"B\"; } go(): string { return this.m(); } }";
+
+    [Theory]
+    // Two anonymous class expressions that are both the first of their module.
+    [InlineData("const X = class extends B { m = (): string => \"A\"; };", "const X = class extends B {};")]
+    // Two modules with an exported class of one name, one of them without members.
+    [InlineData("class X extends B { m = (): string => \"A\"; }", "class X extends B {}")]
+    public async Task SharedNamesAcrossModules(string first, string second)
+    {
+        var files = new[]
+        {
+            ("base.ts", GoBase),
+            ("a.ts", $"import {{ B }} from \"./base\"; {first} export function a(): string {{ return new X().go(); }}"),
+            ("c.ts", $"import {{ B }} from \"./base\"; {second} export function c(): string {{ return new X().go(); }}"),
+            ("app.ts", "import { a } from \"./a\"; import { c } from \"./c\"; export function run(): string { return a() + c(); }"),
+        };
+        await using var runtime = await BuildAsync(files);
+        Assert.Equal("BB", await runtime.InvokeAsync<string>("app", "run"));
+    }
+
+    // Images compiled separately: a name both declare is shared once they are linked.
+    [Theory]
+    [InlineData("export class Other {}", "E")]
+    [InlineData("export class E {}", "B")]
+    [InlineData("export class B {}", "B")]
+    public async Task AnImageThatRepeatsAName(string extra, string expected)
+    {
+        await using var runtime = await BuildAsync(("base.ts", GoBase), ("app.ts", """
+            import { B } from "./base";
+            class E extends B { m = (): string => "E"; }
+            export function run(): string { return new E().go(); }
+            """));
+        await using var other = await BuildAsync(("extra.ts", extra));
+        var modules = runtime.ActiveGeneration!.Modules;
+        var names = new HashSet<string>();
+        var linked = TypeSharpRuntime.CreateLinkedModule(new RuntimeGeneration(1,
+            new[] { modules["base"], modules["app"], other.ActiveGeneration!.Modules["extra"] }
+                .ToDictionary(module => module.Name)), names, names);
+        var vm = new Interpreter();
+        using var context = vm.CreateContext();
+        Assert.Equal(expected, vm.Execute(linked, "run", context: context)?.ToString());
     }
 
     [Fact]
@@ -236,6 +345,36 @@ public sealed class MemberCallFieldTests
         session.Write("impl", Field + " // edited");
         Assert.Equal(["impl"], await session.Reload("base", MethodBase));
         Assert.Empty(await session.Reload("impl", Field + " // reloaded"));
+        Assert.Equal("EE", await session.RunAsync());
+    }
+
+    private const string Homonym =
+        "import { B } from \"./base\"; import { make } from \"./impl\"; function other(): void { class E extends B {} } export function run(): string { const b: B = make(); return b.m() + b.go(); }";
+
+    [Fact]
+    public async Task ReloadingANameThatBecomesSharedAndUniqueAgain()
+    {
+        await using var session = await Session.StartAsync(MethodBase, Field, App);
+        Assert.Equal("EE", await session.RunAsync());
+        Assert.Empty(await session.Reload("app", Homonym));
+        Assert.Equal("BB", await session.RunAsync());
+        Assert.Empty(await session.Reload("app", App));
+        Assert.Equal("EE", await session.RunAsync());
+    }
+
+    [Fact]
+    public async Task ANameThatChangesWhileItsFieldModuleIsPendingIsReported()
+    {
+        await using var session = await Session.StartAsync(MethodBase, Field, App);
+        session.Write("impl", Field + " // edited");
+        Assert.Equal(["impl"], await session.Reload("app", Homonym));
+        Assert.Equal("BB", await session.RunAsync());
+        Assert.Empty(await session.Reload("impl", Field + " // reloaded"));
+        Assert.Equal("BB", await session.RunAsync());
+        session.Write("impl", Field + " // edited again");
+        Assert.Equal(["impl"], await session.Reload("app", App));
+        Assert.Equal("BB", await session.RunAsync());
+        Assert.Empty(await session.Reload("impl", Field));
         Assert.Equal("EE", await session.RunAsync());
     }
 

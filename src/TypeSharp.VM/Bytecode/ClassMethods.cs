@@ -28,6 +28,9 @@ internal sealed class ClassMethods
     private readonly Dictionary<string, char> _classes;
     private readonly Dictionary<string, Dictionary<string, int>> _own = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, ClassMemberSet> _merged = new(StringComparer.Ordinal);
+    // The script bases of classes of unknown base kind, and whether the fields of each class count.
+    private readonly Dictionary<string, string> _fieldBases = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _vouched = new(StringComparer.Ordinal);
 
     // Class name -> kind (MethodOperand), from the class tables of the image.
     internal IReadOnlyDictionary<string, char> Classes => _classes;
@@ -79,8 +82,16 @@ internal sealed class ClassMethods
                     }
             }
         }
-        foreach (var name in FieldsOverMethods(_module))
+        foreach (var entry in FieldEntries(_module))
         {
+            if (entry[0] == MethodOperand.FieldBase)
+            {
+                int split = entry.IndexOf(MethodOperand.FieldBaseSeparator);
+                if (split > 1)
+                    _fieldBases.TryAdd(entry[1..split], entry[(split + 1)..]);
+                continue;
+            }
+            var name = entry[1..];
             int at = name.IndexOf("::", StringComparison.Ordinal);
             if (at <= 0 || !_module.FunctionIndex.TryGetValue(name, out int ordinal) ||
                 _module.Functions[ordinal].IsMarkedStaticMethod)
@@ -91,16 +102,40 @@ internal sealed class ClassMethods
         return table;
     }
 
-    // "Class::m" for the methods that the class tables say a field redeclares.
-    internal static HashSet<string> FieldsOverMethods(BytecodeModule module)
+    // The class table entries that concern fields redeclaring methods, which declare no class.
+    internal static HashSet<string> FieldEntries(BytecodeModule module)
     {
-        var methods = new HashSet<string>(StringComparer.Ordinal);
+        var entries = new HashSet<string>(StringComparer.Ordinal);
         foreach (var function in module.Functions)
             if (IsClassTable(function))
                 foreach (var entry in function.StringConstants.AsSpan(1))
-                    if (entry.Length > 1 && entry[0] == MethodOperand.FieldOverMethod)
-                        methods.Add(entry[1..]);
-        return methods;
+                    if (IsFieldEntry(entry))
+                        entries.Add(entry);
+        return entries;
+    }
+
+    private static bool IsFieldEntry(string entry) =>
+        entry.Length > 1 && entry[0] is MethodOperand.FieldOverMethod or MethodOperand.FieldBase;
+
+    // True when an own field of an instance of `type` may replace a method in a typed call: no class
+    // of its chain shares its name, since classes sharing a name also share a constructor and the
+    // field could be another class's.
+    internal bool VouchesForFields(string type) => _vouched.GetOrAdd(type, Vouch);
+
+    private bool Vouch(string type)
+    {
+        string? current = type;
+        for (int steps = 0; current != null && steps <= _classes.Count; steps++)
+        {
+            if (!_classes.TryGetValue(current, out var kind))
+                return current != type && ErrorMembers.IsBuiltinName(current);
+            if (kind == MethodOperand.SharedClass)
+                return false;
+            if (kind == MethodOperand.RootClass)
+                return true;
+            current = ParentOf(current) ?? _fieldBases.GetValueOrDefault(current);
+        }
+        return false;
     }
 
     // The base of a class when the class tables vouch for it, else null.
@@ -155,7 +190,7 @@ internal sealed class ClassMethods
             for (int i = 1; i < function.StringConstants.Length; i++)
             {
                 var entry = function.StringConstants[i];
-                if (entry.Length < 2 || entry[0] == MethodOperand.FieldOverMethod)
+                if (entry.Length < 2 || IsFieldEntry(entry))
                     continue;
                 if (!classes.TryAdd(entry[1..], entry[0]))
                     classes[entry[1..]] = MethodOperand.SharedClass;

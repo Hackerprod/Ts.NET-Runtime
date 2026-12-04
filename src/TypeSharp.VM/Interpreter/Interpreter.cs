@@ -2307,7 +2307,8 @@ public sealed partial class Interpreter
                             // RT-97: a typed method call on an object whose field redeclares the method.
                             if (methods[calleeIdx] is { RedeclaredAsField: true } hidden && calleeName[0] != '\u0001' &&
                                 directArgs is [TsObjectValue { Value: { IsScriptInstance: true } holder }, ..] &&
-                                holder.Fields.TryGetValue(hidden.Name, out var shadowing))
+                                holder.Fields.TryGetValue(hidden.Name, out var shadowing) &&
+                                module.Methods.VouchesForFields(holder.TypeName))
                             {
                                 if (EnterOwnMember(shadowing, hidden.Name, directArgs, module, ctx, frame) is not { } own)
                                     break;
@@ -6572,6 +6573,9 @@ public sealed partial class Interpreter
         if (own is not TsFunctionValue callable)
             throw Builtins.ArrayScriptError("TypeError", $"{member} is not a function");
         var name = callable.FunctionName;
+        if (name.EndsWith(ClassMethods.ConstructorSuffix, StringComparison.Ordinal))
+            throw Builtins.ArrayScriptError("TypeError",
+                $"Class constructor {name[..^ClassMethods.ConstructorSuffix.Length]} cannot be invoked without 'new'");
         // The linker prefixes the names of arrows.
         if ((callable.IsMethodValue || name.Contains("$lambda_", StringComparison.Ordinal) &&
                 !name.Contains("::", StringComparison.Ordinal)) &&

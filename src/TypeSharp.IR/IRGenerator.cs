@@ -79,6 +79,7 @@ public sealed partial class IRGenerator
     // RT-97: the class table of this module (name -> kind) and the base of every uniquely named derived class.
     private readonly SortedDictionary<string, char> _classTable = new(StringComparer.Ordinal);
     private readonly SortedSet<string> _redeclaredAsFields = new(StringComparer.Ordinal);
+    private readonly SortedDictionary<string, string> _fieldBases = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _methodClassBases = new(StringComparer.Ordinal);
     private readonly Dictionary<ClassSymbol, string> _laneKeys = new(ReferenceEqualityComparer.Instance);
     private bool _usesClassLineage;
@@ -101,6 +102,7 @@ public sealed partial class IRGenerator
         _accessorClassBases.Clear();
         _classTable.Clear();
         _redeclaredAsFields.Clear();
+        _fieldBases.Clear();
         _methodClassBases.Clear();
         _classNames = ClassNames ?? new ClassNameIndex(sourceFile.ClassDeclarations);
         _laneKeys.Clear();
@@ -1038,6 +1040,9 @@ public sealed partial class IRGenerator
             _classTable[cls.Symbol.Name] = kind;
             if (kind == MethodOperand.DerivedClass)
                 _methodClassBases.TryAdd(cls.Symbol.Name, cls.LineageBase);
+            else if (kind == MethodOperand.UnknownBaseClass && cls.Symbol.ClassType.BaseType is { } scriptBase &&
+                scriptBase.Name != cls.Symbol.Name && IsNamedBase(scriptBase))
+                _fieldBases[cls.Symbol.Name] = scriptBase.Name;
         }
         _redeclaredAsFields.UnionWith(cls.RedeclaredMethods);
         FunctionIR? mathValueOf = null, mathToString = null, uint8LengthGetter = null;
@@ -1143,7 +1148,7 @@ public sealed partial class IRGenerator
         var parent = cls.Symbol.ClassType.BaseType;
         bool named = parent != null && cls.LineageBase == parent.Name && parent.Name != name &&
             !name.StartsWith("$class_expr_", StringComparison.Ordinal) &&
-            (_classNames.Declares(parent) || Binder.IsBuiltinErrorName(parent.Name) && !_classNames.IsDeclared(parent.Name)) &&
+            IsNamedBase(parent) &&
             Encoding.UTF8.GetByteCount(name) <= MaxLineageNameBytes &&
             Encoding.UTF8.GetByteCount(parent.Name) <= MaxLineageNameBytes;
         if (!named)
@@ -1151,6 +1156,10 @@ public sealed partial class IRGenerator
         return Binder.IsBuiltinErrorName(parent!.Name) && _classNames.Declares(parent) && !Binder.ReachesBuiltinError(parent)
             ? MethodOperand.ErrorNamedBaseClass(parent.Name) : MethodOperand.DerivedClass;
     }
+
+    // A class of the compilation, or a builtin Error no class of it takes the name of.
+    private bool IsNamedBase(TsClassType parent) =>
+        _classNames.Declares(parent) || Binder.IsBuiltinErrorName(parent.Name) && !_classNames.IsDeclared(parent.Name);
 
     // ClassLineage.MaxNameBytes: a longer name cannot have a row.
     private const int MaxLineageNameBytes = 1024;
@@ -1161,7 +1170,9 @@ public sealed partial class IRGenerator
         var table = new FunctionIR(MethodOperand.ClassTable, TsType.Void, [])
         {
             ClassTable = _classTable.Select(entry => entry.Value + entry.Key)
-                .Concat(_redeclaredAsFields.Select(method => MethodOperand.FieldOverMethod + method)).ToArray()
+                .Concat(_redeclaredAsFields.Select(method => MethodOperand.FieldOverMethod + method))
+                .Concat(_fieldBases.Select(entry =>
+                    $"{MethodOperand.FieldBase}{entry.Key}{MethodOperand.FieldBaseSeparator}{entry.Value}")).ToArray()
         };
         table.CreateBlock().Instructions.Add(new Instruction(Opcode.ReturnVoid));
         return table;

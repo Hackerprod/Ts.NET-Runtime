@@ -1334,6 +1334,8 @@ public sealed partial class Binder
 
     public BoundSourceFile Bind(SourceFileSyntax sourceFile)
     {
+        _source = sourceFile;
+        _repeatedClassNames = null;
         SetNarrowingSource(sourceFile);
         using var promiseMask = new PromiseValueMask(this, sourceFile.Members.Any(OwnsPromiseValue));
         _mathClasses.Clear();

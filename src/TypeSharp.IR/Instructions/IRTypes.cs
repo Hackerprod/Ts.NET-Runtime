@@ -63,6 +63,10 @@ internal static class MethodOperand
     // A table entry of its own kind, followed by "Class::m": a field of a subclass redeclares that
     // instance method, so a typed call of it finds the field of the object.
     internal const char FieldOverMethod = 'F';
+    // A table entry followed by "Child<Base": the script base of a class of unknown base kind. Only
+    // the redirect to a field follows it, to know that no class of the chain shares its name.
+    internal const char FieldBase = 'P';
+    internal const char FieldBaseSeparator = '<';
     // Extends nothing / extends the base its lineage row names / extends something no row can name /
     // the name is declared more than once.
     internal const char RootClass = 'R';
