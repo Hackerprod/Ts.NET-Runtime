@@ -2169,7 +2169,7 @@ public sealed partial class Interpreter
                                 && g.Frame?.Function.IsAsync != true && TryGeneratorReference(callable, out _))
                             || (calleeName == NativeSet.InvokeMemberReference &&
                                 NativeDate.GetIntrinsicMethod(callable) is { IsMutator: false, IsLocal: false })
-                            ? receiver : null;
+                            ? receiver : MethodReceiver(callable, receiver);
                         frame.Push(InvokeCallable(callable, positional, module, ctx, frame, invocationReceiver,
                             generatorMemberReference: calleeName == NativeSet.InvokeMemberReference));
                     }
@@ -2278,6 +2278,16 @@ public sealed partial class Interpreter
                         bytecode = frame.Function.Instructions;
                         strings = frame.Function.StringConstants;
                         continue;
+                    }
+                    else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsApply(calleeName))
+                    {
+                        if (EnterApply(calleeName, argCount, module, ctx, frame) is { } applied)
+                        {
+                            frame = applied;
+                            bytecode = frame.Function.Instructions;
+                            strings = frame.Function.StringConstants;
+                            continue;
+                        }
                     }
                     else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsMethodValue(calleeName))
                     {
@@ -2425,7 +2435,7 @@ public sealed partial class Interpreter
                     var callable = frame.Pop();
                     var receiver = frame.Pop();
                     var intrinsicReceiver = receiver is TsGeneratorValue native && native.Frame?.Function.IsAsync != true
-                        && TryGeneratorReference(callable, out _) ? receiver : null;
+                        && TryGeneratorReference(callable, out _) ? receiver : MethodReceiver(callable, receiver);
                     frame.Push(InvokeCallable(callable, positional, module, ctx, frame, intrinsicReceiver, generatorMemberReference: true));
                     break;
                 }
@@ -2585,10 +2595,11 @@ public sealed partial class Interpreter
                     }
                     else if (TryGetVirtualFieldCallable(calleeName, callArgs, out var fieldCallable))
                     {
-                        // Only canonical borrowed intrinsics receive the actual object.
-                        // Ordinary fields keep their old ABI.
+                        // Only canonical borrowed intrinsics and method values receive the actual
+                        // object. Ordinary fields keep their old ABI.
                         var invocationReceiver = NativeDate.GetIntrinsicMethod(fieldCallable) is not null
-                            || NativeMap.IsIntrinsicReference(fieldCallable) ? callArgs[0] : null;
+                            || NativeMap.IsIntrinsicReference(fieldCallable) ? callArgs[0]
+                            : MethodReceiver(fieldCallable, callArgs[0]);
                         // The canonical String value and factories use positional-only spans.
                         frame.Push(TryInvokeStringCallable(fieldCallable, callArgs.AsSpan(1), module, ctx, frame, out var stringResult)
                             ? stringResult : InvokeCallable(fieldCallable, callArgs[1..], module, ctx, frame, invocationReceiver));
@@ -6529,7 +6540,7 @@ public sealed partial class Interpreter
                 if (own is not TsFunctionValue callable)
                     throw Builtins.ArrayScriptError("TypeError", $"{member} is not a function");
                 var invocationReceiver = NativeDate.GetIntrinsicMethod(callable) is not null
-                    || NativeMap.IsIntrinsicReference(callable) ? args[0] : null;
+                    || NativeMap.IsIntrinsicReference(callable) ? args[0] : MethodReceiver(callable, args[0]);
                 answer = TryInvokeStringCallable(callable, args.AsSpan(1), module, ctx, caller, out var text)
                     ? text : InvokeCallable(callable, args[1..], module, ctx, caller, invocationReceiver);
                 return false;

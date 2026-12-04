@@ -35,6 +35,51 @@ public sealed partial class Interpreter
         return value;
     }
 
+    // The receiver a call hands to a value: only a method read as a value takes it.
+    private static TsValue? MethodReceiver(TsValue callable, TsValue receiver) =>
+        callable is TsFunctionValue { IsMethodValue: true } ? receiver : null;
+
+    // The CALL of `x.m?.(...)` or `x.m(...xs)`. A method value runs with the receiver as `this`, as a
+    // frame of its own; any other value is called as a value. Returns the frame it pushed, or null when
+    // the value of the call is already on the caller's stack.
+    private CallFrame? EnterApply(string operand, int argCount, BytecodeModule module, ExecutionContext context,
+        CallFrame caller)
+    {
+        bool spread = operand == MethodOperand.ApplySpread;
+        if (argCount < 2 || spread && argCount != 3)
+            throw new InvalidOperationException($"Function '{operand}' not found");
+        TsValue[] args;
+        if (spread)
+            args = ToArgumentArray(caller.Pop());
+        else
+        {
+            args = new TsValue[argCount - 2];
+            for (int i = args.Length - 1; i >= 0; i--)
+                args[i] = caller.Pop();
+        }
+        var callee = caller.Pop();
+        var receiver = caller.Pop();
+        if (callee is TsFunctionValue { IsMethodValue: true } method &&
+            module.FunctionIndex.TryGetValue(method.FunctionName, out int ordinal))
+        {
+            var function = module.Functions[ordinal];
+            _profile.RecordCall(module.Name, function.Name);
+            var frame = CreateCallFrame(function, caller, [receiver, .. args], context, null, receiver);
+            if (function.IsGenerator)
+            {
+                caller.Push(new TsGeneratorValue(module, frame));
+                return null;
+            }
+            PushInlineFrame(context, frame);
+            return frame;
+        }
+        if (callee is not TsFunctionValue)
+            throw NotAFunctionError(callee);
+        caller.Push(InvokeCallableCore(callee, args, module, context, caller, MethodReceiver(callee, receiver),
+            generatorMemberReference: false, ordinaryDynamic: !spread));
+        return null;
+    }
+
     // A typed read `x.m` of a class method: the own member of the receiver, else the method of its
     // class, else the declared one, which was loaded for this site.
     private TsValue ReadMethodValue(string operand, TsValue receiver, TsValue declared, BytecodeModule module,

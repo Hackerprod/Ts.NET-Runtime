@@ -3470,6 +3470,12 @@ public sealed partial class IRGenerator
                 }, capturedReceiver: receiverSlot, capturedKey: keySlot);
             return;
         }
+        // RT-97: a method read for `?.()` or for a spread call still runs on its receiver.
+        if ((call.IsNullConditional || hasSpread) && call.Callee is BoundMemberAccessExpression applied && IsAppliedMember(applied))
+        {
+            GenerateMethodApply(call, applied, receiverSlot, hasSpread);
+            return;
+        }
         if (call.IsNullConditional)
         {
             GenerateOptionalCall(call, receiverSlot, keySlot);
@@ -4950,6 +4956,75 @@ public sealed partial class IRGenerator
         }
 
         _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
+    }
+
+    // RT-97: a member that can be a method of the receiver: an instance method of a script class, or
+    // any instance member of a receiver whose class the static type does not tell.
+    private static bool IsAppliedMember(BoundMemberAccessExpression member)
+    {
+        if (IsScriptMethodRead(member))
+            return true;
+        if (member.IsNativeStringFactory || member.NativeDateStatic != DateStaticSelector.None ||
+            member.Member is not (FieldSymbol { IsStatic: false } or PropertySymbol { IsStatic: false } or
+                MethodSymbol { IsStatic: false, DeclaringClassName: null }))
+            return false;
+        var type = member.Object.Type;
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        if (type is TsGenericType generic) type = generic.Definition;
+        return type is TsAnyType or TsInterfaceType or TsUnionType or TsTypeParameter or TsIntersectionType;
+    }
+
+    private void GenerateMethodApply(BoundCallExpression call, BoundMemberAccessExpression member,
+        int? receiverSlot, bool hasSpread)
+    {
+        int receiver = receiverSlot ?? _tempCounter++;
+        if (receiverSlot is null)
+        {
+            GenerateExpression(member.Object);
+            EmitStoreLocal(receiver);
+        }
+        EmitLoadLocal(receiver);
+        GenerateMemberAccess(member, receiver);
+        BasicBlock? end = null;
+        if (call.IsNullConditional)
+        {
+            var function = _currentFunction!;
+            var nullBlock = function.CreateBlock();
+            var invoke = function.CreateBlock();
+            end = function.CreateBlock();
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Dup));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.NullCheck));
+            EmitBranchTrue(nullBlock.Id);
+            EmitBranch(invoke.Id);
+
+            _currentBlock = nullBlock;
+            for (int i = 0; i < 3; i++)
+                _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+            if (!TryEmitChainExit(call))
+            {
+                _currentBlock.Instructions.Add(new Instruction(Opcode.LoadConst_Void));
+                EmitBranch(end.Id);
+            }
+            _currentBlock = invoke;
+            _currentBlock.Instructions.Add(new Instruction(Opcode.Pop));
+        }
+        if (hasSpread)
+        {
+            GenerateArgumentArray(call.Arguments);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 3, MethodOperand.ApplySpread));
+        }
+        else
+        {
+            foreach (var argument in call.Arguments)
+                GenerateExpression(argument);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 2 + call.Arguments.Count,
+                MethodOperand.ApplyPositional));
+        }
+        if (end != null)
+        {
+            EmitBranch(end.Id);
+            _currentBlock = end;
+        }
     }
 
     // RT-97: an instance method of a script class read as a value.

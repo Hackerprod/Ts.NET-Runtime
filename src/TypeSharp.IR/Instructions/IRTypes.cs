@@ -104,6 +104,11 @@ internal static class MethodOperand
         member = IsMethodValue(operand) ? operand[MethodValuePrefix.Length..] : "";
         return member.Length != 0;
     }
+    // The CALL target of `x.m?.(...)` and `x.m(...xs)`: the receiver, the member value read from it
+    // and then the arguments, or one array with them. A method read as a value gets the receiver.
+    internal const string ApplyPositional = "\u0001TSNET.RT97/apply/P";
+    internal const string ApplySpread = "\u0001TSNET.RT97/apply/S";
+    internal static bool IsApply(string operand) => operand is ApplyPositional or ApplySpread;
     // The CALL target of a typed call of a method without a body: the prefix and "Class::m". The
     // first argument is the receiver, whose class supplies the function.
     internal const string VirtualPrefix = "\u0001TSNET.RT97/virtual/";

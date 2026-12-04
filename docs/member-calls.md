@@ -41,14 +41,14 @@ Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombra
 - Una llamada ejecuta el método declarado cuando la cadena entre la clase del objeto y la que lo declara pasa por un nombre de clase repetido, una base genérica con argumentos, una expresión de clase anónima o una imagen anterior a las listas de clases.
 - Una llamada tipada sobre un objeto que no es instancia de una subclase, como un literal o una instancia de otra clase pasados por `any`, ejecuta el método declarado.
 - Un `new` de un `Error` builtin escrito en un módulo que no ve la clase del usuario de ese nombre crea un objeto que las llamadas tipadas tratan como instancia de esa clase.
-- Un campo propio con una función no sustituye a un método con cuerpo en una llamada tipada.
+- Un campo propio con una función no sustituye a un método con cuerpo en una llamada tipada sin `?.` ni spread.
 - Un tag de un método sin cuerpo falla en ejecución.
 - La llamada de un método sin cuerpo sobre una instancia cuyo nombre de clase se repite lanza `TypeError` aunque su clase lo declare.
 - La llamada de un método sin cuerpo sobre una instancia de una imagen anterior a las listas de clases ejecuta la función `Clase::m` de su clase o de un antecesor por linaje.
 - Una recarga que quita un método de una clase no sustituye los módulos sin cambios que lo llaman sobre esa clase, que lanzan `Function 'Clase::m' not found` hasta recargarlos.
 - Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
 - Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
-- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo o lea un método tipado como valor: la que tiene listas de clases la rechaza al cargarla y la anterior a ellas falla al ejecutar el sitio.
+- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo, lea un método tipado como valor o use `?.()` o spread sobre un miembro que pueda ser un método: la que tiene listas de clases la rechaza al cargarla y la anterior a ellas falla al ejecutar el sitio.
 
 ## Métodos como valor
 
@@ -73,6 +73,24 @@ Una lectura tipada es un LOAD_FUNC del método declarado y un CALL con un operan
 - Con `ThrowOnNullishMemberRead` desactivado, un método separado que lee un campo de `this` obtiene `undefined` en vez de lanzar.
 - `typeof` de un método `m?()` sin cuerpo responde `"function"` por su tipo estático.
 - Las funciones, los métodos estáticos y los métodos `#m` leídos dos veces son dos claves distintas de `Set` y de `Map`.
+
+## `?.()` y spread sobre métodos
+
+`x.m?.(...)` y `x.m(...xs)`, con `x` de tipo de clase, interfaz, `any`, unión o parámetro de tipo, leen `m` como valor antes de evaluar los argumentos y, si es un método, lo ejecutan con `x` como `this`.
+
+Una llamada que no hace nada porque `m` es `undefined` o `null` no evalúa los argumentos.
+
+Un método leído como valor recibe también el objeto cuando está guardado en otro y se llama por nombre como `o.m()`, `o.m?.()` u `o.m(...xs)`, y cuando un objeto `any` se llama por una clave que no es un literal, como `o[k]()`.
+
+Son un CALL con un operando reservado que recibe el objeto, el valor leído y los argumentos o un arreglo con ellos; un método leído así no cuenta como re-entrada nativa ([`call-depth.md`](call-depth.md)).
+
+### Límites de `?.()` y spread
+
+- El método se ejecuta con `this` `undefined` cuando la clase del objeto no lo declara ni lo hereda en la parte de la cadena que la imagen puede seguir.
+- `o["m"]?.()` con clave literal y `o[k]?.()` sobre un tipo de clase ejecutan el método con `this` `undefined`.
+- Un método guardado en un campo de función de una clase y llamado como `o.cb?.()` u `o.cb(...xs)` se ejecuta con `this` `undefined`.
+- Las funciones que no son métodos de clase, como las de un literal de objeto, no reciben el objeto como `this`.
+- El número y los tipos de los argumentos de una llamada con spread no se comprueban.
 
 ## `super.m()`
 
