@@ -1350,7 +1350,6 @@ public sealed partial class Binder
     {
         _source = sourceFile;
         _repeatedClassNames = null;
-        _ambiguousTypeNames = null;
         SetNarrowingSource(sourceFile);
         using var promiseMask = new PromiseValueMask(this, sourceFile.Members.Any(OwnsPromiseValue));
         _mathClasses.Clear();
@@ -1727,8 +1726,7 @@ public sealed partial class Binder
                     foreach (var p in ctor.Parameters)
                     {
                         if (p.IsPropertyParameter)
-                            classType.Fields[p.Name] = WithExactType(
-                                new TsField(p.Name, CreateParameterSymbol(p).Type), className, p);
+                            classType.Fields[p.Name] = new TsField(p.Name, CreateParameterSymbol(p).Type);
                     }
                     break;
 
@@ -1741,7 +1739,6 @@ public sealed partial class Binder
                         IsPrivateName = field.IsPrivateName,
                         RuntimeName = GetRuntimeFieldName(className, field.Name, field.IsPrivateName)
                     };
-                    WithExactType(classType.Fields[field.Name], className, field);
                     break;
 
                 case MethodDeclarationSyntax method:
@@ -1756,8 +1753,7 @@ public sealed partial class Binder
                         IsOptionalSignature = method.IsOptional,
                         ManagedDeclaration = method,
                         IsPrivateName = method.IsPrivateName,
-                        RuntimeName = GetRuntimeMemberName(className, method.Name, method.IsPrivateName),
-                        Exact = ExactClassMethod(className, classMembers, method)
+                        RuntimeName = GetRuntimeMemberName(className, method.Name, method.IsPrivateName)
                     };
                     classMethod.TypeParameters.AddRange(method.GenericParameters.Select(CreateTypeParameterType));
                     classType.Methods[method.Name] = classMethod;
@@ -1859,15 +1855,15 @@ public sealed partial class Binder
             case InterfaceDeclarationSyntax iface:
             {
                 var ifaceType = _interfaceTypes[iface.Name];
-                ifaceType.IsExact = IsExactInterface(iface);
                 PushTypeParameters(iface.GenericParameters);
                 ResolveExtendedInterfaces(iface, ifaceType);
                 foreach (var m in iface.Members)
                 {
                     if (m is FieldDeclarationSyntax field)
-                        ifaceType.Properties[field.Name] = ExactInterfaceProperty(
-                            new TsProperty(field.Name, ResolveType(field.TypeAnnotation)) { IsReadonly = field.IsReadonly },
-                            iface, field);
+                        ifaceType.Properties[field.Name] = new TsProperty(field.Name, ResolveType(field.TypeAnnotation))
+                        {
+                            IsReadonly = field.IsReadonly
+                        };
                     else if (m is MethodDeclarationSyntax method)
                     {
                         PushTypeParameters(method.GenericParameters);
@@ -1875,10 +1871,8 @@ public sealed partial class Binder
                             ResolveType(method.ReturnType) ?? TsType.Void,
                             method.Parameters.Select(CreateTypeParameter).ToList());
                         interfaceMethod.TypeParameters.AddRange(method.GenericParameters.Select(CreateTypeParameterType));
-                        interfaceMethod.Exact = ExactInterfaceMethod(iface, method);
                         if (method.IsOptional)
-                            ifaceType.Properties[method.Name] =
-                                ExactOptionalMethod(OptionalMethodProperty(interfaceMethod), iface, method);
+                            ifaceType.Properties[method.Name] = OptionalMethodProperty(interfaceMethod);
                         else
                             ifaceType.Methods[method.Name] = interfaceMethod;
                         PopTypeParameters();
@@ -2680,11 +2674,7 @@ public sealed partial class Binder
 
                     // `constructor(private x: T)` also declares field x.
                     if (p.IsPropertyParameter)
-                    {
-                        var property = new TsField(p.Name, paramType);
-                        property.CopyExactType(classType.Fields.GetValueOrDefault(p.Name));
-                        classType.Fields[p.Name] = property;
-                    }
+                        classType.Fields[p.Name] = new TsField(p.Name, paramType);
                 }
 
                 var ctorMethod = new TsMethod("constructor", TsType.Void,
@@ -2793,7 +2783,7 @@ public sealed partial class Binder
                     IsPrivateName = field.IsPrivateName,
                     RuntimeName = GetRuntimeFieldName(classType.Name, field.Name, field.IsPrivateName)
                 };
-                var declaredField = new TsField(field.Name, fieldType)
+                classType.Fields[field.Name] = new TsField(field.Name, fieldType)
                 {
                     IsReadonly = field.IsReadonly,
                     IsStatic = field.IsStatic,
@@ -2801,8 +2791,6 @@ public sealed partial class Binder
                     IsPrivateName = field.IsPrivateName,
                     RuntimeName = fieldSym.RuntimeName
                 };
-                declaredField.CopyExactType(classType.Fields.GetValueOrDefault(field.Name));
-                classType.Fields[field.Name] = declaredField;
                 var boundField = new BoundFieldInitializer(classType.Name, fieldSym);
                 if (boundInitializers.TryGetValue(field.Name, out var preboundInitializer))
                     boundField.Initializer = preboundInitializer;
@@ -2842,8 +2830,7 @@ public sealed partial class Binder
                     IsOptionalSignature = method.IsOptional,
                     ManagedDeclaration = method,
                     IsPrivateName = method.IsPrivateName,
-                    RuntimeName = methodSym.RuntimeName,
-                    Exact = classType.Methods.GetValueOrDefault(method.Name)?.Exact
+                    RuntimeName = methodSym.RuntimeName
                 };
                 tsMethod.TypeParameters.AddRange(methodSym.TypeParameters.Select(CloneTypeParameter));
                 ValidateOverride(classType, methodSym, method.Range.Start);
@@ -3057,7 +3044,7 @@ public sealed partial class Binder
         {
             foreach (var method in current.Methods.Values.Where(m => m.IsAbstract))
             {
-                if (!ImplementsAbstractMethod(classType, current, method))
+                if (!classType.Methods.TryGetValue(method.Name, out var implementation) || implementation.IsAbstract)
                     _diagnostics.Error($"Class '{classType.Name}' must implement abstract method '{method.Name}'", location);
             }
 
@@ -3067,24 +3054,6 @@ public sealed partial class Binder
                     _diagnostics.Error($"Class '{classType.Name}' must implement abstract property '{property.Name}'", location);
             }
         }
-    }
-
-    // The nearest declaration of the name below the class that declares it abstract: a method with a
-    // body, or an instance field or parameter property whose written type is strictly assignable.
-    private static bool ImplementsAbstractMethod(TsClassType classType, TsClassType declarer, TsMethod required)
-    {
-        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
-        for (var current = classType; current != null && !ReferenceEquals(current, declarer) && seen.Add(current);
-             current = current.BaseType)
-        {
-            if (current.Methods.TryGetValue(required.Name, out var method) &&
-                (!method.IsStatic || ReferenceEquals(current, classType)))
-                return !method.IsAbstract;
-            if (current.Fields.TryGetValue(required.Name, out var field) && !field.IsStatic)
-                return !field.IsAbstract && required.Exact != null &&
-                    StrictAssignability.Comparable(field) is { } type && StrictAssignability.IsAssignable(type, required.Exact);
-        }
-        return false;
     }
 
     private void ValidateOverride(TsClassType classType, MethodSymbol method, SourceLocation location)
@@ -3211,7 +3180,6 @@ public sealed partial class Binder
         };
 
         _symbolTable.Define(sym);
-        ifaceType.IsExact = IsExactInterface(iface);
         PushTypeParameters(iface.GenericParameters);
         ResolveExtendedInterfaces(iface, ifaceType);
         CheckConflictingBaseArguments(iface, ifaceType);
@@ -3221,8 +3189,10 @@ public sealed partial class Binder
             if (member is FieldDeclarationSyntax field)
             {
                 var fieldType = ResolveType(field.TypeAnnotation);
-                ifaceType.Properties[field.Name] = ExactInterfaceProperty(
-                    new TsProperty(field.Name, fieldType) { IsReadonly = field.IsReadonly }, iface, field);
+                ifaceType.Properties[field.Name] = new TsProperty(field.Name, fieldType)
+                {
+                    IsReadonly = field.IsReadonly
+                };
             }
             else if (member is MethodDeclarationSyntax method)
             {
@@ -3231,10 +3201,8 @@ public sealed partial class Binder
                 var tsMethod = new TsMethod(method.Name, returnType,
                     method.Parameters.Select(CreateTypeParameter).ToList());
                 tsMethod.TypeParameters.AddRange(method.GenericParameters.Select(CreateTypeParameterType));
-                tsMethod.Exact = ExactInterfaceMethod(iface, method);
                 if (method.IsOptional)
-                    ifaceType.Properties[method.Name] =
-                        ExactOptionalMethod(OptionalMethodProperty(tsMethod), iface, method);
+                    ifaceType.Properties[method.Name] = OptionalMethodProperty(tsMethod);
                 else
                     ifaceType.Methods[method.Name] = tsMethod;
                 PopTypeParameters();
@@ -6180,58 +6148,17 @@ public sealed partial class Binder
         IReadOnlyList<TsFunctionType> overloads,
         out TsFunctionType selected)
     {
-        TsFunctionType? throughFieldOnly = null;
         foreach (var overload in overloads)
         {
             var parameters = overload.Parameters.Select(ToCallParameter).ToList();
-            int throughFields = StrictAssignability.FieldMatches;
-            int belowSubtype = StrictAssignability.FieldMatchesBelowSubtype;
-            if (!IsCallCompatibleWithParameters(args, parameters))
-                continue;
-            if (throughFields != StrictAssignability.FieldMatches)
+            if (IsCallCompatibleWithParameters(args, parameters))
             {
-                // RT-97: an overload that a field lets fit is taken only when no other argument fits
-                // loosely, and when the class is not a subtype of the parameter, as in the first pass
-                // of tsc, only if no later overload fits.
-                if (!NoArgumentFitsLoosely(args, parameters))
-                    continue;
-                if (belowSubtype != StrictAssignability.FieldMatchesBelowSubtype)
-                {
-                    throughFieldOnly ??= overload;
-                    continue;
-                }
-            }
-            selected = overload;
-            return true;
-        }
-
-        selected = throughFieldOnly!;
-        return throughFieldOnly != null;
-    }
-
-    private static bool NoArgumentFitsLoosely(IReadOnlyList<BoundNode> args, IReadOnlyList<CallParameter> expectedParams)
-    {
-        for (int i = 0; i < args.Count; i++)
-        {
-            var parameter = expectedParams[Math.Min(i, expectedParams.Count - 1)];
-            parameter = parameter with { Type = GetCallArgumentExpectedType(parameter) };
-            int throughFields = StrictAssignability.FieldMatches;
-            if (!IsArgumentAssignableToParameter(args[i].Type, parameter) ||
-                throughFields == StrictAssignability.FieldMatches && !FitsPlainly(args[i].Type, parameter.Type))
-                return false;
-        }
-        return true;
-    }
-
-    private static bool FitsPlainly(TsType argument, TsType parameter)
-    {
-        if (parameter is TsAnyType or TsUnknownType || argument.Equals(parameter) ||
-            parameter is TsPrimitiveType && argument is TsPrimitiveType or TsLiteralType)
-            return true;
-        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
-        for (var current = argument as TsClassType; current != null && seen.Add(current); current = current.BaseType)
-            if (ReferenceEquals(current, parameter))
+                selected = overload;
                 return true;
+            }
+        }
+
+        selected = null!;
         return false;
     }
 

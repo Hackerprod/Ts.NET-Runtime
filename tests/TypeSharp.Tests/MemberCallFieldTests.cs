@@ -1,4 +1,5 @@
 using TypeSharp.Hosting;
+using TypeSharp.Hosting.Compilation;
 using TypeSharp.Runtime.Generations;
 using TypeSharp.VM.Bytecode;
 using TypeSharp.VM.Interpreter;
@@ -97,33 +98,26 @@ public sealed class MemberCallFieldTests
             class B { n(k: number): number { return -1; } go(k: number): number { return this.n(k); } }
             class D extends B { n = (k: number): number => k <= 0 ? 0 : 1 + this.go(k - 1); }
             class F extends B { n = function (k: number): number { const b: B = new D(); return b.go(k); }; }
-            abstract class S { abstract n(k: number): number; go(k: number): number { return this.n(k); } }
+            class S { n?(k: number): number; go(k: number): number { return this.n!(k); } }
             class A extends S { n = (k: number): number => k <= 0 ? 0 : 1 + this.go(k - 1); }
             export function run(): string { const d: B = new D(); const s: S = new A();
               let r = d.go(3000) + "," + new F().go(3000) + "," + s.go(3000) + ",";
               try { d.go(400000); } catch (e: any) { r += e instanceof RangeError; } return r; }
             """, "3000,3000,3000,true" },
-        { "abstract_implemented", """
-            abstract class S { abstract m(): string; go(): string { return this.m(); } }
+        { "optional_method_without_body", """
+            class S { m?(): string; go(): string { return this.m!(); } }
             class A extends S { m = (): string => "A"; }
             class P extends S { constructor(public m: () => string) { super(); } }
             class Y extends S { m: any = () => "Y"; }
             class C extends S { declare m: () => string; constructor() { super(); this.m = () => "C"; } }
             class F extends S { m = function (): string { return "F"; }; }
-            export function run(): string { const xs: S[] = [new A(), new P(() => "P"), new Y(), new C(), new F()]; return xs.map(x => x.m() + x.go()).join(""); }
+            export function run(): string { const xs: S[] = [new A(), new P(() => "P"), new Y(), new C(), new F()]; return xs.map(x => x.m!() + x.go()).join(""); }
             """, "AAPPYYCCFF" },
-        { "abstract_never_assigned", """
-            abstract class S { abstract m(): string; go(): string { try { return this.m(); } catch (e: any) { return "" + (e instanceof TypeError); } } }
+        { "optional_method_never_assigned", """
+            class S { m?(): string; go(): string { try { return this.m!(); } catch (e: any) { return "" + (e instanceof TypeError); } } }
             class D extends S { declare m: () => string; }
             export function run(): string { return new D().go(); }
             """, "true" },
-        { "abstract_implemented_between", """
-            abstract class S { abstract m(): string; }
-            class M extends S { m(): string { return "M"; } }
-            class D extends M {}
-            class F extends M { m = (): string => "F"; }
-            export function run(): string { const a: S = new D(); const b: S = new F(); const m: M = new F(); return a.m() + b.m() + m.m(); }
-            """, "MFF" },
         { "anonymous_class_expressions", Base + """
 
             const X = class extends B { m = (): string => "X"; };
@@ -139,17 +133,10 @@ public sealed class MemberCallFieldTests
             class K {}
             class B { m(): string { return "B"; } go(): string { try { return this.m(); } catch (e: any) { return "" + (e instanceof TypeError) + e.message; } } }
             class D extends B { m: any = K; }
-            abstract class S { abstract k(): string; go(): string { try { return this.k(); } catch (e: any) { return "" + (e instanceof TypeError); } } }
+            class S { k?(): string; go(): string { try { return this.k!(); } catch (e: any) { return "" + (e instanceof TypeError); } } }
             class A extends S { k: any = K; }
             export function run(): string { return new D().go() + new A().go(); }
             """, "trueClass constructor K cannot be invoked without 'new'true" },
-        { "interface_implemented_by_fields", """
-            interface J { m(): string; }
-            interface I extends J { v(x: number): string; w?(): string; }
-            class D implements I { m = (): string => "m"; constructor(public v: (x: number) => string) {} }
-            function f(i: I): string { const j: J = i; return i.m() + j.m() + i.v(2) + (i.w?.() ?? "-"); }
-            export function run(): string { return f(new D(x => "v" + x)); }
-            """, "mmv2-" },
     };
 
     [Theory]
@@ -271,7 +258,7 @@ public sealed class MemberCallFieldTests
         Assert.Equal("DDPA", await RunAsync(
             ("base.ts", """
                 export class B { m(): string { return "B"; } go(): string { return this.m(); } }
-                export abstract class S { abstract k(): string; go(): string { return this.k(); } }
+                export class S { k?(): string; go(): string { return this.k!(); } }
                 """),
             ("impl.ts", """
                 import { B, S } from "./base";
@@ -296,17 +283,37 @@ public sealed class MemberCallFieldTests
     // An accessor still cannot redeclare a method.
     [InlineData("class B { m(): string { return \"B\"; } } class D extends B { get m(): () => string { return () => \"D\"; } }",
         "cannot redeclare the method 'm' inherited from 'B' as an accessor")]
-    // A field that cannot hold the abstract method does not implement it.
-    [InlineData("abstract class B { abstract m(): string; } class D extends B { m: number = 1; }", "must implement abstract method 'm'")]
-    [InlineData("abstract class B { abstract m(): string; } class D extends B { m: (x: number) => number = x => x; }", "must implement abstract method 'm'")]
-    [InlineData("abstract class B { abstract m(): string; } class D extends B { m?: () => string; }", "must implement abstract method 'm'")]
-    [InlineData("abstract class B { abstract m(): string; } class D extends B { static m = (): string => \"s\"; }", "must implement abstract method 'm'")]
-    [InlineData("interface I { m(): string; } class D { m: number = 1; } const i: I = new D();", "cannot assign D to I")]
-    [InlineData("interface I { m(): string; } class D { static m = (): string => \"s\"; } const i: I = new D();", "cannot assign D to I")]
     public async Task Rejected(string source, string error)
     {
         var failure = await BuildErrorAsync(("app.ts", source + "\nexport function run(): string { return \"\"; }"));
         Assert.Contains(error, failure);
+    }
+
+    // A local class named as an imported base shares its type: its field is not the base's. The
+    // runtime refuses to link the two classes, so only the compilation is asked.
+    [Fact]
+    public void AMethodOverAnImportedMethodWithALocalHomonym()
+    {
+        var dir = Directory.CreateTempSubdirectory("ts-rt97-");
+        try
+        {
+            File.WriteAllText(Path.Combine(dir.FullName, "base.ts"), "export class B { m(): string { return \"B\"; } }");
+            File.WriteAllText(Path.Combine(dir.FullName, "app.ts"), """
+                import { B } from "./base";
+                function f(): string { class B { m: string = "x"; } return new B().m; }
+                class D extends B { m(): string { return "D"; } }
+                export function run(): string { return f() + new D().m(); }
+                """);
+            var compilation = new TypeScriptCompilation(dir.FullName);
+            foreach (var file in Directory.GetFiles(dir.FullName, "*.ts"))
+                compilation.AddSourceFile(file);
+            compilation.Compile();
+            Assert.False(compilation.Diagnostics.HasErrors);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
     }
 
     // The method belongs to the base module and the field to the module of the subclass.

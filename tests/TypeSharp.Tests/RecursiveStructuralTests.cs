@@ -7,7 +7,7 @@ namespace TypeSharp.Tests;
 public sealed class RecursiveStructuralTests
 {
     [Theory]
-    // A function field that satisfies a recursive interface method.
+    // A function field beside a recursive interface, taken by the class itself.
     [InlineData("""
         interface I { next(): I; }
         class D { next: () => D = (): D => this; k: number = 1; }
@@ -21,16 +21,6 @@ public sealed class RecursiveStructuralTests
         function f(x: D): string;
         function f(x: any): string { return "ok"; }
         export function run(): string { return f(new D()); }
-        """)]
-    [InlineData("""
-        interface I { next(): I; }
-        class D { next: () => D = (): D => this; }
-        export function run(): string { const i: I = new D(); return i.next() === i ? "ok" : "no"; }
-        """)]
-    [InlineData("""
-        interface N { parent(): N | null; }
-        class D { parent: () => D | null = (): D | null => null; }
-        export function run(): string { const n: N = new D(); return n.parent() === null ? "ok" : "no"; }
         """)]
     // The same shapes with methods.
     [InlineData("""
@@ -80,15 +70,52 @@ public sealed class RecursiveStructuralTests
     [InlineData("interface I { next(): I; k(): string } class D { next(): D { return this; } k(): number { return 1; } } const i: I = new D();")]
     // The failure is two steps into the recursion.
     [InlineData("interface I { n(): J } interface J { n(): I; k: string } class D { n(): E { return new E(); } } class E { n(): D { return new D(); } k: number = 1; } const i: I = new D();")]
-    // Type arguments are erased, so a function field cannot be compared with a signature naming one.
-    [InlineData("interface I<T> { map(f: (x: T) => T): I<T> } class D { map: (f: (x: number) => number) => D = (f: (x: number) => number): D => this; } const i: I<number> = new D();")]
-    // tsc compares the parameter of a method in both directions; for a field only one is taken.
-    [InlineData("interface I { eq(o: I): boolean } class D { eq: (o: D) => boolean = (o: D): boolean => true; } const i: I = new D();")]
+    // A function field implements no method of a recursive interface.
+    [InlineData("interface I { next(): I; } class D { next: () => D = (): D => this; } const i: I = new D();")]
+    [InlineData("interface N { parent(): N | null; } class D { parent: () => D | null = (): D | null => null; } const n: N = new D();")]
     // Asked again after it failed under an assumption.
     [InlineData("interface I { a(): J; k: string } interface J { b(): I } class D { a(): E { return new E(); } k: number = 1; } class E { b(): D { return new D(); } } const j: J = new E();")]
     public async Task Rejected(string source)
     {
         var failure = await BuildErrorAsync(("app.ts", source + "\nexport function run(): string { return \"\"; }"));
         Assert.Contains("cannot assign", failure);
+    }
+
+    // Deeper than the stack of the compiling thread holds: the check goes on with more.
+    [Fact]
+    public async Task ALongChainOfInterfacesCompiles()
+    {
+        const int count = 3000;
+        var source = new System.Text.StringBuilder();
+        for (int i = 0; i < count; i++)
+        {
+            var last = i == count - 1;
+            source.Append($"interface I{i} {{ v: number{(last ? "; leaf: string" : $"; next(): I{i + 1}")} }}\n");
+            source.Append($"class C{i} {{ v: number = 1; " +
+                (last ? "leaf: string = \"l\"; }\n" : $"next(): C{i + 1} {{ return new C{i + 1}(); }} }}\n"));
+        }
+        source.Append("export function run(): string { const x: I0 = new C0(); return \"ok\"; }");
+        Assert.Equal("ok", await RunAsync(("app.ts", source.ToString())));
+    }
+
+    // RT-93: tsc reports TS2321 here too; the stack used to overflow, which ends the process.
+    [Fact]
+    public async Task ATooDeepComparisonIsAnError()
+    {
+        const int count = 150;
+        var source = new System.Text.StringBuilder();
+        for (int i = 0; i < count; i++)
+        {
+            string I(int k) => "I" + (i + k) % count;
+            string C(int k) => "C" + (i + k) % count;
+            var last = i == count - 1;
+            source.Append($"interface {I(0)} {{ a(): {I(1)} | {I(2)}; b(): {I(3)} | {I(1)}; c(): {I(2)}" +
+                (last ? "; k: string }\n" : " }\n"));
+            source.Append($"class {C(0)} {{ a(): {C(1)} {{ return new {C(1)}(); }} " +
+                $"b(): {C(2)} {{ return new {C(2)}(); }} c(): {C(3)} {{ return new {C(3)}(); }}" +
+                (last ? " k: string = \"s\"; }\n" : " }\n"));
+        }
+        source.Append("export function run(): string { const x: I0 = new C0(); return \"\"; }");
+        Assert.Contains("Excessive stack depth", await BuildErrorAsync(("app.ts", source.ToString())));
     }
 }

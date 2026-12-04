@@ -103,6 +103,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 95 | RT-101 | **Abierto:** `String(e)` ignora el `toString` de una subclase de `Error` | Da `Name: message`, también en una plantilla, aunque `e.toString()` ejecute el de la clase; node usa el de la clase en los tres casos. |
 | 96 | RT-102 | **Abierto:** llamar a un campo `#privado` que guarda una función, `this.#f()`, lanza `TypeError: #f is not a function` | node ejecuta la función; leerla antes en una variable y llamarla funciona. |
 | 97 | RT-103 | **Abierto:** `this.m = f` o `b.m = f` sobre un método, con tipo de clase, se ignora | No se guarda: las llamadas y las lecturas, también por `any`, siguen dando el método; node ejecuta `f`. `(this as any).m = f` sí se guarda. |
+| 98 | RT-104 | **Abierto:** un campo no implementa un método de una interfaz ni un método `abstract`, y una clase concreta no cuenta el `abstract` que implementa un antecesor intermedio | `tsc` admite ambas formas; aquí son errores de compilación. |
 
 ## Integración y estado comprobado
 

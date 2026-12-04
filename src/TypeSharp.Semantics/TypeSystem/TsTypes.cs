@@ -280,20 +280,11 @@ public abstract class TsType : IEquatable<TsType>
             foreach (var declared in declaring.Methods.Values)
             {
                 var required = declared.WithMap(map);
-                var requiredFunction = new TsFunctionType(required.Parameters, required.ReturnType);
                 if (!TryGetMethod(source, required.Name, out var actualMethod))
-                {
-                    // RT-97: a field stands for the method. Then every member of the interface is
-                    // checked strictly, so that nothing fits here that tsc refuses.
-                    if (!HasInstanceField(source, required.Name) || !StrictAssignability.Satisfies(source, target))
-                        return false;
-                    StrictAssignability.FieldMatches++;
-                    if (!StrictAssignability.Satisfies(source, target, subtype: true))
-                        StrictAssignability.FieldMatchesBelowSubtype++;
-                    return true;
-                }
+                    return false;
 
                 var actualFunction = new TsFunctionType(actualMethod.Parameters, actualMethod.ReturnType);
+                var requiredFunction = new TsFunctionType(required.Parameters, required.ReturnType);
                 if (!IsFunctionAssignable(actualFunction, requiredFunction))
                     return false;
             }
@@ -333,14 +324,6 @@ public abstract class TsType : IEquatable<TsType>
         }
 
         type = Void;
-        return false;
-    }
-
-    private static bool HasInstanceField(TsType source, string name)
-    {
-        for (var current = UnwrapGenericDefinition(source) as TsClassType; current != null; current = current.BaseType)
-            if (current.Fields.TryGetValue(name, out var field))
-                return !field.IsStatic;
         return false;
     }
 
@@ -633,8 +616,6 @@ public sealed class TsInterfaceType : TsType
     public List<TsType> ExtendedInterfaces { get; } = new();
     public List<TsTypeParameter> TypeParameters { get; } = new();
     public bool IsStructural { get; set; } = true;
-    // RT-97: declared by a script interface whose members StrictAssignability all sees.
-    internal bool IsExact { get; set; }
 
     public TsInterfaceType(string name)
     {
@@ -1022,17 +1003,6 @@ public sealed class TsField
     public bool IsPrivateName { get; set; }
     public string? RuntimeName { get; set; }
     public TsAccessModifier AccessModifier { get; set; }
-    // RT-97: the type as written, for StrictAssignability; null when it cannot be compared. The
-    // signature its initial function writes, if any, has to fit it as well.
-    internal TsType? Exact { get; set; }
-    internal TsFunctionType? ExactInitialValue { get; set; }
-    internal bool IsOptional => Exact is TsUnionType union && union.Types.Contains(TsType.Undefined);
-
-    internal void CopyExactType(TsField? declared)
-    {
-        Exact = declared?.Exact;
-        ExactInitialValue = declared?.ExactInitialValue;
-    }
 
     public TsField(string name, TsType type)
     {
@@ -1056,9 +1026,6 @@ public sealed class TsProperty
     public string? RuntimeName { get; set; }
     public string? DeclaringClassName { get; set; }
     public TsAccessModifier AccessModifier { get; set; }
-    // RT-97: for an interface property, its type as written and whether it is declared with `?`.
-    internal TsType? Exact { get; set; }
-    internal bool IsOptional { get; set; }
 
     public TsProperty(string name, TsType type)
     {
@@ -1076,9 +1043,7 @@ public sealed class TsProperty
         {
             IsReadonly = IsReadonly, IsStatic = IsStatic, IsAbstract = IsAbstract, IsPrivateName = IsPrivateName,
             HasGetter = HasGetter, HasSetter = HasSetter, GetterName = GetterName, SetterName = SetterName,
-            RuntimeName = RuntimeName, DeclaringClassName = DeclaringClassName, AccessModifier = AccessModifier,
-            // An exact type names no type parameter, so no map changes it.
-            Exact = Exact, IsOptional = IsOptional
+            RuntimeName = RuntimeName, DeclaringClassName = DeclaringClassName, AccessModifier = AccessModifier
         };
     }
 }
@@ -1089,8 +1054,6 @@ public sealed class TsMethod
     internal bool HasManagedBody { get; set; }
     // RT-97: a class method declared `name?(...)`.
     internal bool IsOptionalSignature { get; init; }
-    // RT-97: the signature as written, for StrictAssignability; null when it cannot be compared.
-    internal TsFunctionType? Exact { get; set; }
     public string Name { get; }
     public TsType ReturnType { get; }
     public List<TsTypeParameter> TypeParameters { get; } = new();
@@ -1126,7 +1089,7 @@ public sealed class TsMethod
         }).ToList())
         {
             ManagedDeclaration = ManagedDeclaration, HasManagedBody = HasManagedBody, IsStatic = IsStatic, IsAsync = IsAsync,
-            IsOptionalSignature = IsOptionalSignature, Exact = Exact,
+            IsOptionalSignature = IsOptionalSignature,
             IsAbstract = IsAbstract, IsPrivateName = IsPrivateName, RuntimeName = RuntimeName, AccessModifier = AccessModifier
         };
         copy.TypeParameters.AddRange(TypeParameters);

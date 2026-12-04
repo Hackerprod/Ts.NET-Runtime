@@ -712,9 +712,7 @@ public sealed class Parser
             mods.Any(m => m.Token.Kind == TokenKind.AbstractKeyword),
             isPrivateName)
         {
-            HasPlainFieldHeader = plainName && !hasGenericList && mods.Count == 0,
-            HasTypeAnnotation = type != null,
-            HasNonPublicAccess = mods.Any(m => m.Token.Kind is TokenKind.PrivateKeyword or TokenKind.ProtectedKeyword)
+            HasPlainFieldHeader = plainName && !hasGenericList && mods.Count == 0
         };
         if (decorators != null)
             field.Decorators.AddRange(decorators);
@@ -730,13 +728,11 @@ public sealed class Parser
         {
             int loopStart = _position;
             bool isPropertyParameter = false;
-            bool isNonPublic = false;
             bool isRest = false;
             while (Check(TokenKind.PrivateKeyword) || Check(TokenKind.PublicKeyword) ||
                    Check(TokenKind.ProtectedKeyword) || Check(TokenKind.ReadonlyKeyword))
             {
                 isPropertyParameter = true;
-                isNonPublic |= Check(TokenKind.PrivateKeyword) || Check(TokenKind.ProtectedKeyword);
                 Advance();
             }
             if (Check(TokenKind.DotDotDot))
@@ -800,7 +796,6 @@ public sealed class Parser
             var parameter = new ParameterSyntax(name, type, defaultVal, paramRange, typeWasInferred, isRest)
             {
                 IsPropertyParameter = isPropertyParameter,
-                HasNonPublicAccess = isNonPublic,
                 HasPlainPrimitiveParameter = plainName && plainType && !isPropertyParameter &&
                     !isRest && !optional && defaultVal == null
             };
