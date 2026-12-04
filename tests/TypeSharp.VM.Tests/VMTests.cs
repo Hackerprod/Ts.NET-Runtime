@@ -6640,7 +6640,7 @@ public class InterpreterTests
     {
         const string source = "class A { v: int32 = 1; constructor() { this.v = 2; } } class B extends A { v: int32 = 3; w: int32; constructor() { this.w = 9; super(); } } function main(): int32 { let b = new B(); return b.v * 100 + b.w; }";
         var result = Run(source);
-        Assert.Equal(209, Assert.IsType<TsInt32Value>(result).Value);
+        Assert.Equal(309, Assert.IsType<TsInt32Value>(result).Value);
         Assert.Empty(BindSourceErrors(source));
     }
 

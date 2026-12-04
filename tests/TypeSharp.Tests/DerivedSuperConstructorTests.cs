@@ -53,7 +53,7 @@ public sealed class DerivedSuperConstructorTests
             """, "r2" },
         { "local_class_value_and_branches", """
             class A {}
-            class B extends A { r: string = "r"; constructor(x: number) { if (x > 0) { super(); } else { super(); } } }
+            class B extends A { r: string; constructor(x: number) { if (x > 0) { super(); } else { super(); } this.r = "r"; } }
             function f(): string { class L { m(): string { return "L"; } } class K extends L { constructor() { super(); } } return new K().m(); }
             export function run(): string { const V = B; return new V(1).r + new B(0).r + f(); }
             """, "rrL" },

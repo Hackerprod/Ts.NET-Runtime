@@ -30,6 +30,8 @@ La VM calcula qué métodos se redeclaran a partir de las listas de clases y del
 
 Un método `abstract` o declarado `m?()` sin cuerpo no tiene función: su llamada es un CALL con un operando reservado, que ejecuta el accessor o el campo propio del objeto o, si no los tiene, el método de su clase o de su antecesor más cercano que lo declare, y si no hay ninguno lanza `TypeError: m is not a function` sin ejecutar nunca el de otra clase.
 
+Solo se redirigen las llamadas sobre objetos creados por un `new` del script: un objeto del anfitrión o un error que lanza el runtime ejecutan el método declarado aunque su tipo se llame como una subclase, y en un método sin cuerpo no ejecutan el de ninguna clase.
+
 Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombran un método sin cuerpo sustituye también ese módulo.
 
 `super.m()` no se redirige.
@@ -38,6 +40,7 @@ Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombra
 
 - Una llamada ejecuta el método declarado cuando la cadena entre la clase del objeto y la que lo declara pasa por un nombre de clase repetido, una base genérica con argumentos, una expresión de clase anónima o una imagen anterior a las listas de clases.
 - Una llamada tipada sobre un objeto que no es instancia de una subclase, como un literal o una instancia de otra clase pasados por `any`, ejecuta el método declarado.
+- Un `new` de un `Error` builtin escrito en un módulo que no ve la clase del usuario de ese nombre crea un objeto que las llamadas tipadas tratan como instancia de esa clase.
 - Un campo propio con una función no sustituye a un método con cuerpo en una llamada tipada.
 - Los métodos leídos como valor, `b.m?.()` y `b.m(...xs)` ejecutan el método declarado y no el de la subclase.
 - Con un método sin cuerpo, leerlo como valor y llamar el valor, `b.m?.()`, `b.m(...xs)` y un tag fallan en ejecución.
@@ -46,7 +49,7 @@ Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombra
 - Una recarga que quita un método de una clase no sustituye los módulos sin cambios que lo llaman sobre esa clase, que lanzan `Function 'Clase::m' not found` hasta recargarlos.
 - Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
 - Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
-- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo: la rechaza al cargarla, o falla al ejecutar la llamada si es anterior a `super.m()`.
+- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo: la que tiene listas de clases la rechaza al cargarla y la anterior a ellas falla al ejecutar la llamada.
 
 ## `super.m()`
 

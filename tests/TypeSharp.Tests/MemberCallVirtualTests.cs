@@ -16,6 +16,50 @@ public sealed class MemberCallVirtualTests
         class E extends B { m(): string { return "E"; } }
         """;
 
+    // The type name of a host object or of an error the runtime throws can be that of a subclass.
+    [Fact]
+    public async Task AHostObjectNamedAsASubclassRunsTheDeclaredMethod()
+    {
+        await using var runtime = await BuildAsync(("app.ts", """
+            class Base { n: number = 0; who(): string { return "base:" + this.n; } }
+            class Dto extends Base { who(): string { return "sub"; } }
+            export function take(d: Base): string { return d.who() + new Dto().who(); }
+            """));
+        Assert.Equal("base:3sub", await runtime.InvokeAsync<string>("app", "take", new Dto { n = 3 }));
+    }
+
+    [Fact]
+    public async Task AHostObjectNamedAsASubclassDoesNotRunItsBodylessMethod()
+    {
+        await using var runtime = await BuildAsync(("app.ts", """
+            abstract class Base { abstract who(): string }
+            class Dto extends Base { who(): string { return "sub"; } }
+            export function take(d: Base): string { try { return d.who(); } catch (e: any) { return e.message; } }
+            """));
+        Assert.Equal("who is not a function", await runtime.InvokeAsync<string>("app", "take", new Dto { n = 3 }));
+    }
+
+    private sealed class Dto
+    {
+        public double n { get; set; }
+    }
+
+    [Theory]
+    [InlineData("class A { m(): string { return \"A\"; } }", "m()")]
+    [InlineData("class A { m(s: TemplateStringsArray): string { return \"A\"; } }", "m`q`")]
+    [InlineData("abstract class A { abstract m(): string }", "m()")]
+    public async Task ARuntimeErrorNamedAsASubclassDoesNotRunItsMethod(string baseClass, string call)
+    {
+        var declared = call == "m()" && baseClass.StartsWith("abstract", StringComparison.Ordinal) ? "!" : "A";
+        var parameters = call == "m()" ? "" : "s: TemplateStringsArray";
+        Assert.Equal(declared + "R", await RunAsync(("app.ts", $$"""
+            {{baseClass}}
+            class RangeError extends A { m({{parameters}}): string { return "R"; } }
+            function f(a: A): string { try { return a.{{call}}; } catch (e) { return "!"; } }
+            export function run(): string { let e: any = null; try { new Array(-1); } catch (x) { e = x; } return f(e) + f(new RangeError()); }
+            """)));
+    }
+
     [Fact]
     public async Task ACallThroughTheBaseTypeRunsTheOverride() =>
         Assert.Equal("EEB", await RunAsync(("app.ts", Pair + """

@@ -713,7 +713,7 @@ public sealed partial class Interpreter
                     var positional = new TsValue[count];
                     for (int i = count - 1; i >= 0; i--) positional[i] = frame.Pop();
                     if (module.Methods.Overridden is { } tags && tags[index] is { } overriddenTag &&
-                        positional is [TsObjectValue tagged, ..])
+                        positional is [TsObjectValue { Value.IsScriptInstance: true } tagged, ..])
                         index = module.Methods.Select(overriddenTag, index, tagged.Value.TypeName);
                     var method = module.Functions[index];
                     _profile.RecordCall(module.Name, method.Name);
@@ -2645,6 +2645,7 @@ public sealed partial class Interpreter
                     var row = module.DeclaredClasses![index];
                     var obj = ctx.Heap.AllocateObject(row.DisplayName);
                     BrandClassAccessors(obj, module);
+                    obj.IsScriptInstance = true;
                     var value = TsValue.FromObject(obj);
                     if (!ctx.IsDisposed)
                     {
@@ -2771,6 +2772,7 @@ public sealed partial class Interpreter
                     }
 
                     var obj = ctx.Heap.AllocateObject(typeName);
+                    obj.IsScriptInstance = !ordinaryLiteral;
                     if (!ordinaryLiteral)
                         BrandClassAccessors(obj, module);
 
@@ -6403,7 +6405,7 @@ public sealed partial class Interpreter
     // class, if it has one. A `super` call names its function whatever the receiver.
     private static int SelectOverride(int declared, string operand, TsValue[] args, BytecodeModule module) =>
         module.Methods.Overridden![declared] is { } method && operand[0] != '\u0001' &&
-        args is [TsObjectValue receiver, ..]
+        args is [TsObjectValue { Value.IsScriptInstance: true } receiver, ..]
             ? module.Methods.Select(method, declared, receiver.Value.TypeName) : declared;
 
     // RT-97: the CALL of a method without a body. Returns the frame it pushed, or null when the value
@@ -6437,7 +6439,8 @@ public sealed partial class Interpreter
     private static bool TryOverriddenMethod(BytecodeFunction body, TsValue receiver, BytecodeModule module, out int target)
     {
         target = -1;
-        if (module.Methods.Overridden is not { } overridden || receiver is not TsObjectValue obj ||
+        if (module.Methods.Overridden is not { } overridden ||
+            receiver is not TsObjectValue { Value.IsScriptInstance: true } obj ||
             !module.FunctionIndex.TryGetValue(body.Name, out int ordinal) || overridden[ordinal] is not { } declared)
             return false;
         target = module.Methods.Select(declared, ordinal, obj.Value.TypeName);
@@ -6471,7 +6474,7 @@ public sealed partial class Interpreter
                     ? text : InvokeCallable(callable, args[1..], module, ctx, caller, invocationReceiver);
                 return false;
             }
-            if (receiver is { NativeDateTimestamp: null, NativeStringBacking: null } && receiver.TypeName != "Object")
+            if (receiver.IsScriptInstance && receiver.TypeName != "Object")
             {
                 target = module.Methods.ResolveSuper(MethodOperand.SuperWalk, receiver.TypeName, member);
                 if (target >= 0)

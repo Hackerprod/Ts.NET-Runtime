@@ -588,6 +588,16 @@ public sealed partial class Binder
     // RT-82: the declared `Generator<T>` / `Iterable<T>` / `IterableIterator<T>` / `Iterator<T>` annotation of the generator being bound.
     private TypeSyntax? _currentYieldAnnotation;
     private bool _inConstructor;
+    // RT-97: the `super()` calls of the constructor body being bound, to place the field
+    // initializers and parameter properties of a derived class.
+    private ConstructorSupers? _constructorSupers;
+    private sealed class ConstructorSupers(BoundReceiver receiver, int depth)
+    {
+        internal readonly BoundReceiver Receiver = receiver;
+        internal readonly int Depth = depth;
+        internal int Calls;
+        internal SourceLocation? EarlyReturn;
+    }
     // RT-97: the receivers `super.method(...)` may be called on, with their class; the two `super`
     // nodes the call being bound allows; and the method calls found.
     private readonly Dictionary<BoundReceiver, TsClassType> _superHomes = new(ReferenceEqualityComparer.Instance);
@@ -2608,6 +2618,26 @@ public sealed partial class Binder
         return declaration;
     }
 
+    // RT-97: inserts the member initialization of a derived class right after its `super()`. It must
+    // run exactly once whenever the constructor completes, so the call has to be the only one and a
+    // statement of the body itself (as tsc requires), with no `return` before it.
+    private void InitializeAfterSuper(BoundBlockStatement body, BoundReceiver receiver, ConstructorSupers supers,
+        ConstructorDeclarationSyntax ctor, List<BoundNode> initialization)
+    {
+        int at = body.Statements.FindIndex(statement => statement is BoundExpressionStatement
+        {
+            Expression: BoundCallExpression { Callee: BoundSuperExpression { IsLexicalReceiver: false } super }
+        } && ReferenceEquals(super.Receiver, receiver));
+        if (at < 0 || supers.Calls != 1)
+            _diagnostics.Error("A derived class with field initializers or parameter properties needs a single " +
+                "'super(...)' call, written as a statement of the constructor body itself", ctor.Range.Start);
+        else if (supers.EarlyReturn is { } early)
+            _diagnostics.Error("A derived class with field initializers or parameter properties cannot return " +
+                "before 'super(...)'", early);
+        else
+            body.Statements.InsertRange(at + 1, initialization);
+    }
+
     private BoundNode? BindClassMember(SyntaxNode member, TsClassType classType,
         Dictionary<string, BoundNode> boundInitializers,
         List<BoundNode> instanceInitializerStatements, BoundReceiver constructorReceiver, int staticOrdinal = 0)
@@ -2648,7 +2678,10 @@ public sealed partial class Binder
                 var prevReturnType = _currentFunctionReturnType;
                 _currentFunctionReturnType = TsType.Void;
                 _inConstructor = true;
+                var outerSupers = _constructorSupers;
+                var supers = _constructorSupers = new ConstructorSupers(constructorReceiver, _functionDepth);
                 var body = BindBodyWithInt64ReturnProvenance(ctor.Body, null, TsType.Void);
+                _constructorSupers = outerSupers;
                 BoundCallExpression? errorInitializer = null;
                 if (_errorConstructors.TryGetValue(ctor, out var errorOwner) &&
                     ReferenceEquals(classType, errorOwner.Type))
@@ -2682,7 +2715,6 @@ public sealed partial class Binder
                 _hoistedBodyDepths.RemoveAt(_hoistedBodyDepths.Count - 1); _functionDepth--;
                 _symbolTable.PopScope();
 
-                // Property parameters assign themselves before the user body.
                 var propertyAssignments = new List<BoundNode>();
                 for (int i = 0; i < ctor.Parameters.Count; i++)
                 {
@@ -2697,36 +2729,22 @@ public sealed partial class Binder
                                 new FieldSymbol(p.Name, paramSym.Type, p.Range)),
                             new BoundVariableExpression(paramSym))));
                 }
-                // Z-D2: número de asignaciones de parámetros de propiedad, capturado
-                // ANTES de añadir el bloque de usuario. 0 cuando no hay parámetros
-                // de propiedad (el `if` no corre y el cuerpo de usuario es el propio
-                // bloque exterior).
-                var propertyAssignmentCount = propertyAssignments.Count;
-                if (propertyAssignments.Count > 0)
-                {
-                    propertyAssignments.Add(body!);
-                    body = new BoundBlockStatement(propertyAssignments);
-                }
 
-                // Z-D2: los inicializadores de instancia corren en orden de declaración,
-                // tras super() si es la primera sentencia de usuario, si no al inicio del
-                // cuerpo (tras las asignaciones de parámetros de propiedad), y siempre
-                // antes del resto del cuerpo. El cuerpo del ctor es siempre un
-                // BoundBlockStatement; con parámetros de propiedad, el cuerpo de usuario
-                // es el último elemento (un bloque anidado). Statements es una List
-                // mutable: la inserción in situ es suficiente, no se reemplaza el nodo.
-                // `propertyAssignmentCount` es el Count capturado arriba, antes del Add.
-                if (instanceInitializerStatements.Count > 0)
+                if (instanceInitializerStatements.Count + propertyAssignments.Count > 0)
                 {
-                    var bodyBlock = (BoundBlockStatement)body!;
-                    var userBlock = propertyAssignmentCount > 0
-                        ? (BoundBlockStatement)bodyBlock.Statements[propertyAssignmentCount]
-                        : bodyBlock;
-                    int insertAt = userBlock.Statements.Count > 0
-                        && userBlock.Statements[0] is BoundExpressionStatement
-                            { Expression: BoundCallExpression { Callee: BoundSuperExpression } }
-                        ? 1 : 0;
-                    userBlock.Statements.InsertRange(insertAt, instanceInitializerStatements);
+                    if (_declaredSuperHome != null && supers.Calls > 0)
+                        // RT-97: a derived class initializes its own members when `super()` returns,
+                        // in the order of the JavaScript tsc emits for ES2020.
+                        InitializeAfterSuper((BoundBlockStatement)body!, constructorReceiver, supers, ctor,
+                            [.. propertyAssignments, .. instanceInitializerStatements]);
+                    else
+                    {
+                        // Z-D2: parameter properties, then the initializers in declaration order,
+                        // then the user body.
+                        ((BoundBlockStatement)body!).Statements.InsertRange(0, instanceInitializerStatements);
+                        if (propertyAssignments.Count > 0)
+                            body = new BoundBlockStatement([.. propertyAssignments, body]);
+                    }
                 }
 
                 var boundConstructor = new BoundConstructorDeclaration(classType.Name, ctorSym, body!) { Receiver = constructorReceiver };
@@ -3907,6 +3925,9 @@ public sealed partial class Binder
     {
         if (_functionDepth == 0 || _inNestedTopLevelStatement && _functionDepth == 1)
             _diagnostics.Error("'return' is not allowed at module top level", ret.Range.Start);
+        if (_constructorSupers is { Calls: 0 } supers && supers.Depth == _functionDepth &&
+            ReferenceEquals(_currentReceiver, supers.Receiver))
+            supers.EarlyReturn ??= ret.Range.Start;
         var expectedReturnType = _currentFunctionReturnType is { } functionReturnType && functionReturnType != TsType.Void
             ? functionReturnType
             : null;
@@ -7810,6 +7831,8 @@ public sealed partial class Binder
             return new BoundLiteralExpression(null, TsType.Any);
         }
         var receiver = _currentReceiver;
+        if (constructorCall && _constructorSupers is { } supers && ReferenceEquals(receiver, supers.Receiver))
+            supers.Calls++;
         var isLexical = receiver?.Symbol is { } symbol
             && _symbolFunctionDepth.TryGetValue(symbol, out int depth) && depth < _functionDepth;
         if (isLexical)

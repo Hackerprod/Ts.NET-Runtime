@@ -18,6 +18,20 @@ El binder sintetiza `constructor(...parámetros de la base) { super(...); <inici
 
 También funciona con la base declarada después, entre módulos y con `new f(3)` sobre un valor de clase. Orden de ejecución, como en JavaScript: inicializadores de A, cuerpo del constructor de A, inicializadores de B, inicializadores de C. Los parámetros reenviados conservan nombre, tipo, valor por defecto y opcionalidad de la base, así que los diagnósticos dicen `parameter 'x'`.
 
+## Campos y propiedades de parámetro
+
+En una clase derivada, justo al volver `super()` se asignan las propiedades de parámetro en orden de parámetro y después se ejecutan los inicializadores de campo en orden de declaración, como en una clase sin `extends` y en el JavaScript que emite tsc para ES2020, así que un inicializador puede leer una propiedad de parámetro.
+
+Las sentencias anteriores a `super()` se ejecutan antes que todos ellos, y lo que el constructor base escribe en esos miembros, también desde un método redefinido, queda sobrescrito.
+
+### Límites de los campos y propiedades de parámetro
+
+- En una clase derivada con inicializadores de campo o propiedades de parámetro es un error de compilación que `super(...)` no sea una única llamada escrita como sentencia del propio cuerpo del constructor, o que haya un `return` antes de ella.
+- Un uso de `this` anterior a `super()` no se detecta y ve el objeto sin esos miembros.
+- Un constructor derivado sin `super()` no es un error y ejecuta las propiedades de parámetro y los inicializadores al empezar el cuerpo.
+- Con `useDefineForClassFields`, el valor por defecto desde ES2022, y en node los campos difieren: los inicializadores corren antes de asignar las propiedades de parámetro y un campo declarado sin inicializador se define como `undefined` al volver `super()`, aunque el constructor base lo haya escrito.
+- Una imagen compilada por un compilador anterior conserva el orden con el que se compiló.
+
 ## `super()` hacia una base sin constructor
 
 Una base sin constructor propio ni heredado y sin inicializadores de instancia no tiene función `A::.ctor`, y `super(...)` hacia ella evalúa sus argumentos y no ejecuta nada.

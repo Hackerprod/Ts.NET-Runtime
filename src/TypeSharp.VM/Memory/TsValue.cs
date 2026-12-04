@@ -473,6 +473,9 @@ public sealed class TsObject
     internal string? ErrorBase { get; set; }
     // RT-87: set at allocation when the class or an ancestor has an accessor dispatched by name.
     internal bool HasClassAccessors;
+    // RT-97: allocated by a script `new`. Host objects and the errors the runtime throws are not, even
+    // when their type name is that of a script class, so typed calls on them are never redirected.
+    internal bool IsScriptInstance;
 
     // String conversion of a URLSearchParams is its query string; of an Error, "Name: message".
     public override string ToString() => NativeUrlSearchParams is { } usp
