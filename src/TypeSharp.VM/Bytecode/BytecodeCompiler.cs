@@ -23,6 +23,16 @@ public sealed class BytecodeFunction
     public double[] DoubleConstants { get; }
     public decimal[] DecimalConstants { get; }
     public int OperandStackCapacity { get; internal set; }
+    private int _staticMethod; // 0 unknown, 1 marked, -1 not marked
+    internal bool IsMarkedStaticMethod
+    {
+        get
+        {
+            if (_staticMethod == 0)
+                _staticMethod = Array.IndexOf(StringConstants, TypeSharp.IR.StaticMethodOperand.Mark) >= 0 ? 1 : -1;
+            return _staticMethod > 0;
+        }
+    }
 
     public BytecodeFunction(string name, byte[] instructions, int parameterCount, int localCount,
         bool isAsync, string[] stringConstants, long[] integerConstants, double[] doubleConstants,
@@ -461,6 +471,8 @@ public static class BytecodeCompiler
         var stringConstants = CollectStringConstants(function);
         if (function.AccessorMark is { } mark)
             stringConstants = [.. stringConstants, mark];
+        if (function.IsStaticMethod)
+            stringConstants = [.. stringConstants, StaticMethodOperand.Mark];
         var intConstants = Array.Empty<long>();
         var doubleConstants = Array.Empty<double>();
         var decimalConstants = CollectDecimalConstants(function);

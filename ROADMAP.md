@@ -96,7 +96,7 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 88 | RT-94 | **Abierto:** `c.run?.()` pierde `this` | El método se llama sin receptor. |
 | 89 | RT-95 | **Abierto:** `for...of` sobre un arreglo mutado desde `any` difiere de node | El recorrido no ve los cambios como node. |
 | 90 | RT-96 | **Abierto:** `"" + arreglo` de `JSON.parse` imprime el nombre de un tipo .NET | node imprime los elementos unidos por comas. |
-| 91 | RT-97 | **Abierto, prioridad alta:** los métodos no son virtuales en llamadas tipadas y un método heredado llamado desde `any` lanza `is not a function` | `const b: B = new D(); b.m()` ejecuta `B::m`; leído como valor desde `any` es `undefined`. La tabla de sustitución de RT-87 es reutilizable; `super.m()` debe seguir siendo estático. |
+| 91 | RT-97 | **Parte 1 hecha, resto abierto con prioridad alta:** una llamada por nombre busca el método en la clase del receptor de cada ejecución. Pendiente: herencia de métodos por nombre, métodos virtuales en llamadas tipadas, `super.m()`, métodos leídos como valor y `?.()` o spread sobre métodos | `const b: B = new D(); b.m()` ejecuta `B::m`; leído como valor desde `any` es `undefined`; un método heredado por nombre solo funciona si el sitio ejecutó antes la clase que lo declara. La tabla de sustitución de RT-87 es reutilizable; `super.m()` debe seguir siendo estático. Ver [`member-calls.md`](docs/member-calls.md). |
 | 92 | RT-98 | **Abierto:** `JSON.stringify` expone los campos `#privados`, `delete` de una clave ausente da `false` y de dos clases locales homónimas se ejecutan los miembros de una sola | Las homónimas con accesores ya son error desde RT-87. |
 
 ## Integración y estado comprobado

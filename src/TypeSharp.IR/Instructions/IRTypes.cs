@@ -42,6 +42,13 @@ internal static class AccessorOperand
     internal const string SharedPrefix = "\u0001TSNET.RT87/shared/";
 }
 
+// RT-97: unused string constant that marks a static method, which a member call on an instance
+// must not prefer over the method the instance inherits.
+internal static class StaticMethodOperand
+{
+    internal const string Mark = "TSNET.RT97/static";
+}
+
 // Internal value operand, outside the script identifier grammar. Not a
 // function name or a general builtin selector.
 internal static class StringValueOperand
@@ -440,6 +447,7 @@ public sealed class FunctionIR
     public bool IsGenerator { get; set; }
     // RT-87: the AccessorOperand mark of an instance accessor; null for every other function.
     internal string? AccessorMark { get; set; }
+    internal bool IsStaticMethod { get; set; }
     internal bool UsesGeneratorRegions { get; set; }
     // Contains an optional chain guard: the bytecode compiler checks its stack joins (ChainDepthVerifier).
     internal bool HasOptionalChain { get; set; }

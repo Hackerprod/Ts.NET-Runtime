@@ -1019,6 +1019,7 @@ public sealed partial class IRGenerator
                     var funcIR = GenerateMethodFunction(
                         cls.Symbol.Name, method.Symbol.RuntimeName ?? method.Symbol.Name, method.Symbol.Type,
                         method.Symbol.Parameters, method.Body, method.Receiver, method.Symbol.IsAsync);
+                    funcIR.IsStaticMethod = method.Symbol.IsStatic;
                     module.AddFunction(funcIR);
                     if (!method.Symbol.IsStatic && !method.Symbol.IsPrivateName && method.Symbol.HasManagedBody &&
                         cls.Symbol.ClassType.Methods.TryGetValue(method.Symbol.Name, out var definition) &&

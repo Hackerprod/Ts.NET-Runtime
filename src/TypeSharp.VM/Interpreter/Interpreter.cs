@@ -2552,8 +2552,8 @@ public sealed partial class Interpreter
                     {
                         frame.Push(InvokeNativeMap(resolvedName, callArgs, module, ctx, frame));
                     }
-                    else if (TryResolveCachedCallee(frame.Function, instructionOffset, resolvedName, module, out int calleeIdx)
-                        || (resolvedName == calleeName && TryResolveCachedCallee(frame.Function, instructionOffset, calleeName, module, out calleeIdx)))
+                    else if (TryResolveMemberCallee(frame.Function, instructionOffset, calleeName, resolvedName,
+                        callArgs, module, out int calleeIdx))
                     {
                         var calleeFunc = module.Functions[calleeIdx];
                         _profile.RecordCall(module.Name, calleeFunc.Name);
@@ -6332,6 +6332,44 @@ public sealed partial class Interpreter
         cache.TryAdd(instructionOffset, calleeIndex);
         return true;
     }
+
+    // RT-97: the method of a member call depends on the receiver, so the site cache answers only while
+    // it names the receiver's method. A class instance whose class has no function of that name (an
+    // inherited method) runs the first function the site resolved.
+    private bool TryResolveMemberCallee(BytecodeFunction caller, int instructionOffset, string selector,
+        string resolvedName, TsValue[] args, BytecodeModule module, out int calleeIndex)
+    {
+        var cache = _callInlineCaches.GetValue(caller, static _ => new ConcurrentDictionary<int, int>());
+        bool seen = cache.TryGetValue(instructionOffset, out int first);
+        if (seen && string.Equals(module.Functions[first].Name, resolvedName, StringComparison.Ordinal))
+        {
+            calleeIndex = first;
+            return true;
+        }
+        if (module.FunctionIndex.TryGetValue(resolvedName, out calleeIndex))
+        {
+            // A static method named after the receiver's class does not replace an inherited method.
+            // With nothing resolved before, it still runs, and the site does not keep it.
+            if (!ReferenceEquals(resolvedName, selector) && module.Functions[calleeIndex].IsMarkedStaticMethod &&
+                IsClassInstanceReceiver(args))
+            {
+                if (seen)
+                    calleeIndex = first;
+                return true;
+            }
+            if (!seen)
+                cache.TryAdd(instructionOffset, calleeIndex);
+            return true;
+        }
+        calleeIndex = first;
+        return seen && IsClassInstanceReceiver(args);
+    }
+
+    // Literals, JSON and host objects are "Object"; the other names below belong to builtins.
+    private static bool IsClassInstanceReceiver(TsValue[] args) =>
+        args.Length > 0 && args[0] is TsObjectValue { Value: { NativeDateTimestamp: null, NativeStringBacking: null } obj } &&
+        obj.TypeName is not ("Object" or "Date" or NativeUrlSearchParams.TypeName) &&
+        !ErrorMembers.IsBuiltinName(obj.TypeName);
 
     private static TsValue? InvokeRegisteredHost(HostFunctionDelegate function, string name, TsValue[] args)
     {
