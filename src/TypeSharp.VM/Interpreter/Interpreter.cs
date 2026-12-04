@@ -2271,6 +2271,13 @@ public sealed partial class Interpreter
                         strings = frame.Function.StringConstants;
                         continue;
                     }
+                    else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsSpreadSuper(calleeName))
+                    {
+                        var superArgs = new TsValue[argCount];
+                        for (int i = argCount - 1; i >= 0; i--)
+                            superArgs[i] = frame.Pop();
+                        frame.Push(InvokeSpreadSuperWithoutFunction(calleeName, superArgs, module));
+                    }
                     else if (MethodOperand.IsSuper(calleeName))
                     {
                         var superArgs = new TsValue[argCount];
@@ -6363,6 +6370,7 @@ public sealed partial class Interpreter
             return true;
         if (!module.FunctionIndex.TryGetValue(calleeName, out calleeIndex) &&
             !TryResolveSuperCallee(calleeName, module, out calleeIndex) &&
+            !TryResolveSpreadSuperCallee(calleeName, module, out calleeIndex) &&
             !TryResolveInheritedConstructor(calleeName, module, out calleeIndex))
             return false;
         cache.TryAdd(instructionOffset, calleeIndex);
@@ -6395,8 +6403,29 @@ public sealed partial class Interpreter
             ? module.Methods.ResolveConstructor(operand[..^ClassMethods.ConstructorSuffix.Length])
             : ClassMethods.UnknownConstructor;
 
+    // RT-97: `super(...xs)` runs the function `super()` would run.
+    private static bool TryResolveSpreadSuperCallee(string operand, BytecodeModule module, out int calleeIndex)
+    {
+        calleeIndex = -1;
+        return MethodOperand.TryParseSpreadSuper(operand, out var target) &&
+            (module.FunctionIndex.TryGetValue(target, out calleeIndex) ||
+             TryResolveInheritedConstructor(target, module, out calleeIndex));
+    }
+
+    // A spread `super(...)` no script constructor answers: that of the builtin Error, or nothing.
+    private static TsValue InvokeSpreadSuperWithoutFunction(string operand, TsValue[] args, BytecodeModule module)
+    {
+        MethodOperand.TryParseSpreadSuper(operand, out var target);
+        if (target == ErrorMembers.InitName)
+            return ErrorMembers.InitBuiltin(SpreadSuperArguments(operand, args));
+        if (IsSuperOfClassesWithoutConstructor(target, module))
+            return TsValue.Void;
+        throw new InvalidOperationException($"Function '{target}' not found");
+    }
+
     // A spread `super` call passes the receiver and one array with the rest of the arguments.
-    private TsValue[] SpreadSuperArguments(string operand, TsValue[] args) =>
+    private static TsValue[] SpreadSuperArguments(string operand, TsValue[] args) =>
+        MethodOperand.IsSpreadSuper(operand) ||
         MethodOperand.TryParseSuper(operand, out _, out bool spread, out _, out _) && spread
             ? [args[0], .. ToArgumentArray(args[1])]
             : args;

@@ -84,6 +84,16 @@ internal static class MethodOperand
     internal const char SuperSpread = 'S';
     internal static string Super(char find, bool spread, string target) =>
         $"{SuperPrefix}{find}{(spread ? SuperSpread : SuperPositional)}:{target}";
+    // The CALL target of `super(...xs)`: the prefix and the function `super()` would name. Its two
+    // arguments are the receiver and one array with the arguments.
+    internal const string SpreadSuperPrefix = "\u0001TSNET.RT97/spread-super/";
+    internal static string SpreadSuper(string target) => SpreadSuperPrefix + target;
+    internal static bool IsSpreadSuper(string operand) => operand.StartsWith(SpreadSuperPrefix, StringComparison.Ordinal);
+    internal static bool TryParseSpreadSuper(string operand, out string target)
+    {
+        target = IsSpreadSuper(operand) ? operand[SpreadSuperPrefix.Length..] : "";
+        return target.IndexOf("::", StringComparison.Ordinal) > 0;
+    }
     // The CALL target of a typed call of a method without a body: the prefix and "Class::m". The
     // first argument is the receiver, whose class supplies the function.
     internal const string VirtualPrefix = "\u0001TSNET.RT97/virtual/";

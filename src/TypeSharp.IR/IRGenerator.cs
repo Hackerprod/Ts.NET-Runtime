@@ -3277,6 +3277,16 @@ public sealed partial class IRGenerator
             return;
         }
 
+        // RT-97: no value stands for a base constructor, so a spread `super(...)` is a call by operand.
+        if (call.Callee is BoundSuperExpression spreadSuper && call.Arguments.Any(argument => argument is BoundSpreadExpression))
+        {
+            EmitSuperReceiver(spreadSuper);
+            GenerateArgumentArray(call.Arguments);
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 2,
+                MethodOperand.SpreadSuper(SuperConstructorTarget(spreadSuper))));
+            return;
+        }
+
         if (call.Callee is BoundMemberAccessExpression member &&
             (IsNativeMapMember(member) || (IsErasedMapReceiver(member.Object.Type) &&
                 IsMapSelector(member.Member.Name))))
@@ -3614,11 +3624,8 @@ public sealed partial class IRGenerator
             for (int i = 0; i < call.Arguments.Count; i++)
                 GenerateExpression(call.Arguments[i]);
 
-            string baseClassName = superExpr.BaseClass.Name;
-            // super(message, options) on the builtin Error family: no script constructor exists.
-            string funcName = superExpr.BaseClass.IsBuiltinError ? ErrorInitOperand : $"{baseClassName}::.ctor";
             int totalArgs = 1 + call.Arguments.Count;
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, totalArgs, funcName));
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, totalArgs, SuperConstructorTarget(superExpr)));
         }
         else if (call.Callee is BoundVariableExpression { Symbol: FunctionSymbol funcSym })
         {
@@ -3656,6 +3663,10 @@ public sealed partial class IRGenerator
             _currentBlock!.Instructions.Add(new Instruction(Opcode.CallDynamic, call.Arguments.Count));
         }
     }
+
+    // super(message, options) on the builtin Error family: no script constructor exists.
+    private static string SuperConstructorTarget(BoundSuperExpression super) =>
+        super.BaseClass.IsBuiltinError ? ErrorInitOperand : $"{super.BaseClass.Name}::.ctor";
 
     // RT-97: `super.m(...)` never depends on the receiver's class. The runtime looks for the method
     // from the lexical base class; where it cannot follow that chain by name, the operand names the

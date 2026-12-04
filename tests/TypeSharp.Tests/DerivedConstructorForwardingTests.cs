@@ -263,14 +263,13 @@ public sealed class DerivedConstructorForwardingTests
     }
 
     [Fact]
-    public async Task RestParameterOnANonErrorBaseNeedsAnExplicitConstructor()
+    public async Task ARestParameterOfANonErrorBaseIsForwarded()
     {
-        var message = await Error("""
+        Assert.Null(await Error("""
             class A { constructor(...xs: number[]) {} }
             class B extends A {}
-            export function run(): string { return "x"; }
-            """);
-        Assert.Contains("Class 'B' needs an explicit constructor: the base constructor has a rest parameter", message);
+            export function run(): string { new B(1, 2); return "x"; }
+            """));
     }
 
     [Fact]

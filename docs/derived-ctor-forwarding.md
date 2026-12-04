@@ -13,6 +13,7 @@ El binder sintetiza `constructor(...parámetros de la base) { super(...); <inici
 | `class B extends A { z = 3 }`, `new B(5)` | `5` (se ejecuta el constructor de `A`, luego el inicializador de `B`) |
 | `C extends B extends A`, todas sin constructor, `new C(1)` | `1,7,3` |
 | `C extends B` (B sin constructor) con `constructor(n) { super(n + 1); }` | `2` |
+| `class A { constructor(...xs: number[]) {} } class B extends A {}`, `new B(1, 2)` | el constructor implícito reenvía el resto desplegado, `super(...xs)` |
 | `new B()` / `new B("s")` con `A(x: number)` | errores de aridad y de tipo |
 | `new B({ a: 1 })` con `A(p: P)` | el literal se tipa por el parámetro reenviado |
 
@@ -42,9 +43,21 @@ Una recarga que cambia los constructores de un módulo cuya fuente no cambió, s
 
 Mientras algún módulo tiene cambios pendientes, una recarga notifica por `ReloadError` cada módulo con clases que heredan de otro módulo cuyos constructores no coinciden con la compilación de las fuentes en ejecución, o, si estas ya no compilan juntas, cada uno de esos módulos que está pendiente o hereda de uno que lo está.
 
+## `super(...xs)`
+
+`super(...)` admite argumentos desplegados, solos o mezclados con otros, con la misma búsqueda de constructor que `super()`: bases con constructor propio o heredado, bases sin constructor, parámetros resto y los `Error` builtin.
+
+Es un CALL con un operando reservado que nombra el constructor y pasa el receptor y un arreglo con los argumentos.
+
+### Límites de `super(...xs)`
+
+- El número y los tipos de los argumentos de una llamada con spread no se comprueban, que `tsc` rechaza (`TS2556`) cuando no van a una tupla o a un parámetro resto.
+- Dos módulos con una subclase de `Error` del mismo nombre exigen que su `super` pase un literal o un parámetro, así que con spread es un error de compilación.
+- Una VM anterior rechaza al cargarla una imagen que usa `super(...xs)`, o falla al ejecutarlo si además es anterior a las listas de clases.
+
 ## Diseño
 
-Sin cambios en el IR ni en la VM. `Binder.PreDeclareImplicitConstructors` registra, tras la predeclaración de miembros y antes de ligar cuerpos, el constructor implícito de cada clase sin constructor propio (primero la base, de modo recursivo), de modo que `new B(..)` y una clase derivada declarada antes que su base ven el mismo constructor sea cual sea el orden de declaración. El ligado del cuerpo añade después la función `B::.ctor` real con los mismos parámetros. `BindNew` toma tipos esperados y aridad de `InheritedConstructor`, no solo de `Constructor`.
+El reenvío no cambia el IR ni la VM. `Binder.PreDeclareImplicitConstructors` registra, tras la predeclaración de miembros y antes de ligar cuerpos, el constructor implícito de cada clase sin constructor propio (primero la base, de modo recursivo), de modo que `new B(..)` y una clase derivada declarada antes que su base ven el mismo constructor sea cual sea el orden de declaración. El ligado del cuerpo añade después la función `B::.ctor` real con los mismos parámetros. `BindNew` toma tipos esperados y aridad de `InheritedConstructor`, no solo de `Constructor`.
 
 ## Bytecode
 
@@ -55,7 +68,6 @@ El bytecode es idéntico cuando ninguna clase derivada sin constructor tiene un 
 - Aridad o tipo incorrectos en `new B(..)` de una clase sin constructor propio.
 - `new B(E.Y)` con un parámetro de enum reenviado y `new B(...xs)` con spread: se rechazan igual que `new A(E.Y)` y `new A(...xs)`.
 - Un literal de objeto en un parámetro de tipo clase (`new B({ ... })` con `A(p: Box)`) se rechaza igual que en `A`.
-- Base con parámetro resto sin constructor propio en la derivada: `Class 'B' needs an explicit constructor: the base constructor has a rest parameter` (una clase `C extends B` posterior da además un segundo error en cascada). `super(...resto)` no está soportado, ni siquiera en constructores explícitos. No se aplica a la familia `Error`.
 - Dos módulos con una clase derivada sin constructor del mismo nombre (pública o privada): el `B::.ctor` sintetizado cuenta como miembro y `DuplicateClassValidator` los rechaza, como a cualquier clase del mismo nombre con miembros (dos `Config::.ctor` del mismo nombre se enlazarían a uno solo).
 
 ## Límites
@@ -63,7 +75,6 @@ El bytecode es idéntico cuando ninguna clase derivada sin constructor tiene un 
 - Los argumentos sobrantes más allá de la lista de parámetros de la base no se reenvían (JavaScript sí; TypeScript los rechaza).
 - Bases genéricas: los tipos reenviados son los `T` sin sustituir (`new B<string>(5)` se acepta); `class B extends A<string> {}` tiene problemas de acceso a miembros.
 - Los constructores `protected`/`private` y los decoradores de la base no tienen tratamiento especial. Los constructores de clases del anfitrión no se tocan (solo ancestros de script).
-- `super(...xs)` con spread no está soportado.
 - `super()` hacia una base sin constructor lanza `Function 'A::.ctor' not found` cuando el nombre de la base o de un antecesor sin constructor se declara más de una vez en la compilación.
 - `super()` hacia una base sin constructor lanza ese mismo error cuando la cadena pasa por una base genérica con argumentos.
 - `super()` hacia una base sin constructor de una imagen anterior a las listas de clases lanza ese mismo error.

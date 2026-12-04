@@ -2509,8 +2509,6 @@ public sealed partial class Binder
             NeedsForwardingConstructor(forwardBase))
         {
             var inheritedParameters = InheritedConstructor(forwardBase)?.Parameters ?? new List<TsParameter>();
-            if (!ReachesBuiltinError(forwardBase) && inheritedParameters.Any(p => p.IsRest))
-                _diagnostics.Error($"Class '{name}' needs an explicit constructor: the base constructor has a rest parameter", range.Start);
             var implicitCtor = new MethodSymbol("constructor", TsType.Void, range)
             {
                 IsStatic = false,
@@ -2529,7 +2527,8 @@ public sealed partial class Binder
                 implicitCtor.Parameters.Add(forwardedSymbol);
                 implicitParameters.Add(new TsParameter(forwardedSymbol.Name, forwardedSymbol.Type)
                     { HasDefault = baseParameter.HasDefault, IsRest = baseParameter.IsRest });
-                forwarded.Add(new BoundVariableExpression(forwardedSymbol));
+                var value = new BoundVariableExpression(forwardedSymbol);
+                forwarded.Add(forwardedSymbol.IsRest ? new BoundSpreadExpression(value) : value);
             }
             classType.Constructor = new TsMethod("constructor", TsType.Void, implicitParameters);
             var implicitBody = new List<BoundNode>

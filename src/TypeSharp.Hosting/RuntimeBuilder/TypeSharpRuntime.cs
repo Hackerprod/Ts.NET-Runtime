@@ -998,6 +998,14 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     ip += OpcodeFormats.InstructionSize(opcode);
                     continue;
                 }
+                // The constructor inside a spread `super(...)` operand follows the rename of its function.
+                if (opcode == Opcodes.Call && MethodOperand.TryParseSpreadSuper(name, out var constructor))
+                {
+                    if (renameMap.TryGetValue(constructor, out var linked) && !reserved.Contains(constructor))
+                        patches.Add((ip + 1, index, MethodOperand.SpreadSuper(linked)));
+                    ip += OpcodeFormats.InstructionSize(opcode);
+                    continue;
+                }
                 bool reservedNativeLoad = opcode == Opcodes.LoadFunc &&
                     (name == BytecodeModule.NativeStringValueOperand || name == BytecodeModule.NativeBigIntValueOperand ||
                      BytecodeModule.IsNativeDateStaticOperand(name));
