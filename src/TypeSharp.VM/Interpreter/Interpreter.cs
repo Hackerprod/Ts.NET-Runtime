@@ -6334,8 +6334,9 @@ public sealed partial class Interpreter
     }
 
     // RT-97: the method of a member call depends on the receiver, so the site cache answers only while
-    // it names the receiver's method. A class instance whose class has no function of that name (an
-    // inherited method) runs the first function the site resolved.
+    // it names the receiver's method. A class instance answers with its own or its nearest inherited
+    // method; when the image cannot vouch for the whole chain and finds none there, the instance runs
+    // the function of its class name, else the first function the site resolved.
     private bool TryResolveMemberCallee(BytecodeFunction caller, int instructionOffset, string selector,
         string resolvedName, TsValue[] args, BytecodeModule module, out int calleeIndex)
     {
@@ -6346,9 +6347,27 @@ public sealed partial class Interpreter
             calleeIndex = first;
             return true;
         }
+        bool instance = !ReferenceEquals(resolvedName, selector) && IsClassInstanceReceiver(args);
+        if (instance)
+        {
+            var receiver = ((TsObjectValue)args[0]).Value;
+            var members = module.Methods.For(receiver.TypeName);
+            if (members.Methods.TryGetValue(selector, out calleeIndex))
+            {
+                // An own field that is not a function hides an inherited method.
+                if (receiver.Fields.ContainsKey(selector) && module.Functions[calleeIndex].Name != resolvedName)
+                    return false;
+                // Kept for the receivers of this site whose chain the image cannot follow.
+                if (!seen)
+                    cache.TryAdd(instructionOffset, calleeIndex);
+                return true;
+            }
+            if (members.Complete)
+                return false;
+        }
         if (module.FunctionIndex.TryGetValue(resolvedName, out calleeIndex))
         {
-            if (!ReferenceEquals(resolvedName, selector) && IsClassInstanceReceiver(args))
+            if (instance)
             {
                 var found = module.Functions[calleeIndex];
                 // A static method named after the receiver's class does not replace an inherited

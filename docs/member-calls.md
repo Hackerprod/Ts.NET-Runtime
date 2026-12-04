@@ -2,35 +2,41 @@
 
 ## Cómo funciona
 
-Una llamada por nombre (`x.m()` con `x` de tipo interfaz, `any`, unión o parámetro de tipo) busca en cada ejecución la función `Clase::m` de la clase del receptor.
+Una llamada por nombre (`x.m()` con `x` de tipo interfaz, `any`, unión o parámetro de tipo) ejecuta en cada llamada el método de instancia `m` de la clase del receptor o, si no lo declara, el de su antecesor más cercano que lo declare.
 
-Cuando el receptor es una instancia cuya clase no tiene esa función, la llamada ejecuta la primera función que ese sitio de llamada resolvió antes; así funciona un método heredado cuando el sitio ya ejecutó la clase que lo declara.
+La VM sigue la cadena de una clase mientras cada nombre se declara una sola vez y cada base se puede nombrar; la cadena está completa cuando termina en una clase que no extiende nada o en un `Error` builtin, y entonces una instancia sin `m` en ella no ejecuta el método de otra clase.
+
+Cuando la cadena está incompleta y la parte conocida no tiene `m`, la llamada ejecuta la función `Clase::m` del receptor y, si no existe, la primera función que ese sitio de llamada resolvió antes.
+
+Un campo propio con una función gana al método, y un campo propio con otro valor oculta un método heredado.
 
 Los literales de objeto, arreglos, primitivos y objetos builtin no reutilizan la función de otro receptor.
 
-Los métodos estáticos llevan en la imagen una cadena constante sin uso, y un estático de la clase del receptor no sustituye a la función que el sitio resolvió antes.
-
-Cuando varias declaraciones de la compilación comparten un nombre de clase y alguna tiene `extends`, incluidas las expresiones de clase anónimas, que se numeran por módulo, los métodos de ese nombre llevan otra cadena constante, y un sitio que ya resolvió una función la conserva para sus instancias.
-
-Los métodos de instancia llevan otra cadena constante, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base no se puede nombrar o si su nombre se declara más de una vez.
+Los métodos de instancia y los estáticos llevan en la imagen cadenas constantes sin uso, y cada módulo con clases lleva además una función que nadie llama cuyas constantes enumeran sus clases y dicen de cada una si no extiende nada, si su base es la de su fila de linaje, si su base no se puede nombrar o si su nombre se declara más de una vez.
 
 Toda clase derivada de nombre único, salvo las expresiones de clase anónimas, tiene fila de linaje, así que la imagen de su módulo es de versión 20.
+
+Cuando varias declaraciones de la compilación comparten un nombre de clase y alguna tiene `extends`, incluidas las expresiones de clase anónimas, que se numeran por módulo, los métodos de ese nombre llevan otra cadena constante, y un sitio que ya resolvió una función la conserva para sus instancias.
 
 Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido en un módulo cuya fuente no cambió sustituye también ese módulo.
 
 ## Límites
 
-- Un método heredado llamado por nombre lanza `TypeError: m is not a function` si el sitio no ejecutó antes una clase que lo declare.
-- Una instancia cuya clase no tiene ni hereda `m` ejecuta la función `m` que el sitio resolvió antes, aunque las clases no tengan relación.
-- Con varios niveles de redefinición, una clase que hereda `m` ejecuta la primera que el sitio resolvió, que puede no ser la de su base.
-- Un estático llamado desde una instancia por nombre se ejecuta cuando el sitio no resolvió antes otra función.
+- La cadena está incompleta para un nombre de clase repetido, una base genérica con argumentos, una expresión de clase usada como base, una expresión de clase anónima que extiende y las clases de una imagen anterior a estas listas.
+- En una cadena incompleta, un método heredado lanza `TypeError: m is not a function` si el sitio no ejecutó antes una función que le sirva.
+- En una cadena incompleta, una instancia cuya clase no tiene ni hereda `m` ejecuta la función `m` que el sitio resolvió antes, aunque las clases no tengan relación.
+- En una cadena incompleta, una clase que hereda `m` ejecuta la primera que el sitio resolvió, que puede no ser la de su base.
+- En una cadena incompleta, un estático llamado desde una instancia se ejecuta cuando el sitio no resolvió antes otra función.
 - En un nombre de clase compartido con alguna declaración con `extends`, un sitio que ya resolvió otra función la ejecuta también para una instancia que declara su propio `m`.
 - Un sitio que no resolvió antes ninguna función puede ejecutar `Clase::m` de otra declaración homónima.
-- La repetición de un nombre solo se comprueba al compilar fuentes, no al combinar imágenes compiladas por separado.
-- Una recarga no sustituye un módulo con cambios pendientes cuando cambia lo que su imagen dice de una clase que sigue declarando; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva lo anterior.
-- Dos imágenes compiladas por separado que dan bases distintas a un mismo nombre de clase no se enlazan.
-- Una recarga que mueve a otro módulo una clase derivada y le cambia la base falla mientras el módulo que la declaraba tiene cambios pendientes.
-- En una imagen compilada antes de esta marca, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
+- Una instancia de clase sin `toString` propio ni heredado lanza `TypeError` al llamarlo por nombre, salvo las subclases de `Error`.
+- Un campo propio que no es una función no oculta un método que declara la propia clase del receptor.
 - Una instancia de una clase del usuario llamada como un builtin, por ejemplo `EvalError` o `URLSearchParams`, que hereda `m` lanza `TypeError`.
-- En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.
 - Los métodos no son virtuales en las llamadas tipadas: `b.m()` con `b: Base` ejecuta `Base::m`.
+- Al combinar imágenes compiladas por separado, un nombre que ambas declaran deja incompletas sus cadenas, pero sus métodos no llevan la cadena de nombre compartido.
+- Dos imágenes compiladas por separado que dan bases distintas a un mismo nombre de clase no se enlazan.
+- Una recarga no sustituye un módulo con cambios pendientes cuando cambia lo que su imagen dice de una clase que sigue declarando; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva lo anterior.
+- Una recarga que mueve a otro módulo una clase derivada y le cambia la base falla mientras el módulo que la declaraba tiene cambios pendientes.
+- En una imagen compilada antes de la marca de nombre compartido, una instancia que hereda `m` puede ejecutar el método de otra clase del mismo nombre.
+- En una imagen compilada antes de la marca de estáticos, un `static m` de una subclase sustituye al método `m` heredado, también en un sitio que ya ejecutó la base.
+- Una VM anterior carga una imagen nueva sin avisar y llama a los miembros como antes.

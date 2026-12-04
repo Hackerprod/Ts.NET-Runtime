@@ -22,6 +22,7 @@ public sealed class ClassMethodTableTests
         { "generic_base", "class G<T> { m(): void {} } class S extends G<number> { n(): void {} }", "S", "n=S?" },
         { "below_a_generic_base", "class G<T> { m(): void {} } class S extends G<number> {} class T extends S { n(): void {} }", "T", "n=T?" },
         { "anonymous_derived", "class A { m(): void {} } const K = class extends A { n(): void {} };", "$class_expr_0", "n=$class_expr_0?" },
+        { "class_expression_base", "const K = class Base { m(): void {} }; class S extends K { n(): void {} }", "S", "n=S?" },
         { "local_homonyms", "class B { m(): void {} } function g(): void { class C extends B {} } function h(): void { class C {} }", "C", "?" },
         { "local_homonyms_with_instanceof", "class B { m(): void {} } function g(): void { class C extends B {} } function h(): boolean { class C {} const o: any = new B(); return o instanceof B; }", "C", "?" },
         { "below_a_shared_name", "class B { m(): void {} } function g(): void { class C extends B {} class D extends C { n(): void {} } } function h(): void { class C {} }", "D", "n=D?" },

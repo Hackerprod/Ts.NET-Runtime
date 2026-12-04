@@ -82,7 +82,8 @@ public sealed class MemberCallResolutionTests
             """, "BBBS" },
     };
 
-    // A method inherited by name works once the site ran the class that declares it.
+    // A method inherited by name, with the declaring class run first (an image without the class tables
+    // needs that order).
     public static TheoryData<string, string, string> Inherited => new()
     {
         { "base_then_subclass", """
@@ -167,13 +168,6 @@ public sealed class MemberCallResolutionTests
             function f(x: any): string { try { return x.toString(); } catch (e: any) { return "!"; } }
             export function run(): string { return f(new A()) + f(5) + f(true) + f("s") + f(new A()); }
             """, "A!!!A" },
-        // Node: "A!"
-        { "class_without_the_member", """
-            class A { m(): string { return "A"; } }
-            class Z {}
-            function f(x: any): string { try { return x.m(); } catch (e) { return "!"; } }
-            export function run(): string { return f(new A()) + f(new Z()); }
-            """, "AA" },
         // Node: "Bc"
         { "same_name_override", """
             class B { m(): string { return "B"; } }
@@ -182,13 +176,6 @@ public sealed class MemberCallResolutionTests
             function h(): string { class C extends B { m(): string { return "c"; } } return f(new B()) + f(new C()); }
             export function run(): string { return g() + h(); }
             """, "BB" },
-        // Node: "BB"
-        { "static_before_any_other_receiver", """
-            class B { m(): string { return "B"; } }
-            class E extends B { static m(): string { return "S"; } }
-            function f(x: any): string { return x.m(); }
-            export function run(): string { return f(new E()) + f(new B()); }
-            """, "SB" },
     };
 
     [Theory]
@@ -210,20 +197,23 @@ public sealed class MemberCallResolutionTests
         Assert.Equal(expected, Run(await ImageAsync(source)));
     }
 
-    // An image compiled before the static mark existed: inherited methods keep working, and a static
-    // method named after the subclass replaces the inherited one.
-    [Fact]
-    public async Task ImagesWithoutTheStaticMark()
+    // As an image of eb6e1c6, without the class tables: inherited methods keep working through the site.
+    // Without the static mark as well, a static method named after the subclass replaces them.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImagesWithoutTheClassTables(bool withoutStaticMark)
     {
+        string[] marks = withoutStaticMark ? [InstanceMark, TableMark, StaticMark] : [InstanceMark, TableMark];
         foreach (var row in Inherited)
         {
             var (source, expected) = ((string)row[1], (string)row[2]);
-            if ((string)row[0] == "static_in_a_grandchild")
+            if (withoutStaticMark && (string)row[0] == "static_in_a_grandchild")
                 expected = "BSB";
-            Assert.Equal(expected, Run(await ImageAsync(source, withoutMark: StaticMark)));
+            Assert.Equal(expected, Run(await ImageAsync(source, marks)));
         }
         var unrelated = ByReceiver.First(row => (string)row[0] == "unrelated_classes");
-        Assert.Equal("43", Run(await ImageAsync((string)unrelated[1], withoutMark: StaticMark)));
+        Assert.Equal("43", Run(await ImageAsync((string)unrelated[1], marks)));
     }
 
     [Fact]
@@ -352,21 +342,28 @@ public sealed class MemberCallResolutionTests
     public async Task ImagesWithoutTheSharedNameMark()
     {
         var row = Inherited.First(r => (string)r[0] == "same_name_local_classes");
-        Assert.Equal("gBg", Run(await ImageAsync((string)row[1], withoutMark: SharedMark)));
+        Assert.Equal("gBg", Run(await ImageAsync((string)row[1], InstanceMark, TableMark, SharedMark)));
     }
 
     private const string StaticMark = "\u0001TSNET.RT97/static";
     private const string SharedMark = "\u0001TSNET.RT97/shared";
+    private const string InstanceMark = "\u0001TSNET.RT97/method";
+    private const string TableMark = "\u0001TSNET.RT97/classes";
 
-    private static async Task<byte[]> ImageAsync(string source, string? withoutMark = null)
+    // The image of a source, with the named method constants blanked.
+    private static async Task<byte[]> ImageAsync(string source, params string[] without)
     {
         await using var runtime = await BuildAsync(("app.ts", source));
         var module = runtime.ActiveGeneration!.Modules["app"].Bytecode;
-        if (withoutMark != null)
-            foreach (var function in module.Functions)
-                for (int i = 0; i < function.StringConstants.Length; i++)
-                    if (function.StringConstants[i] == withoutMark)
-                        function.StringConstants[i] = "unused";
+        foreach (var function in module.Functions)
+            for (int i = 0; i < function.StringConstants.Length; i++)
+                if (without.Contains(function.StringConstants[i]))
+                    function.StringConstants[i] = "unused";
+        // A blanked table keeps its reserved name, which the reader rejects.
+        if (without.Contains(TableMark))
+            module = new BytecodeModule(module.Name, module.Functions
+                .Where(function => !function.Name.EndsWith(TableMark, StringComparison.Ordinal)).ToArray())
+            { ClassLineage = module.ClassLineage };
         using var stream = new MemoryStream();
         BytecodeSerializer.Serialize(stream, module);
         return stream.ToArray();
