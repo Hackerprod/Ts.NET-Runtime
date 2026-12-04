@@ -49,8 +49,8 @@ Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombra
 - Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
 - Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
 - Una VM anterior ejecuta el método declarado.
-- Una VM anterior no admite una imagen que llame a un método sin cuerpo, lea como valor un método tipado o de interfaz o use `?.()` o spread sobre un miembro que pueda ser un método, y la rechaza al cargarla o falla al ejecutar el sitio.
-- Una VM sin esos operandos que carga la imagen no falla en una lectura por nombre ni en `x.m?.()` con `x` de tipo `any` o `m` declarado como propiedad: el método se lee como `undefined` y la llamada no se hace.
+- Una VM anterior no admite una imagen que llame a un método sin cuerpo, lea como valor un método tipado o de interfaz o use `?.()` o spread sobre un miembro que pueda ser un método, y la rechaza al cargarla o falla al ejecutar el sitio, salvo en los casos del límite siguiente.
+- Una VM sin esos operandos que carga la imagen no falla en una lectura por nombre ni en `x.m?.()` o `x["m"]?.()` con `x` de tipo `any` o unión, o `m` declarado como propiedad: el método se lee como `undefined` y la llamada no se hace.
 
 ## Métodos como valor
 
@@ -86,7 +86,7 @@ La lectura de un método de interfaz es un CALL con otro operando reservado que 
 - Un método sin cuerpo que esa parte no resuelve se lee como un valor que falla al llamarlo.
 - Sobre un arreglo, un número, un `Error` builtin u otro valor sin ese miembro, un método de interfaz se lee como el propio receptor, donde node da el método builtin o `undefined`.
 - Un método builtin leído a través de una interfaz sobre un `Map`, `Date`, `RegExp` o string falla al llamarlo con `?.()` o spread.
-- Una lectura de un miembro declarado con un tipo que ninguna función tiene no da el método de una clase.
+- Una lectura de un miembro declarado con un tipo que el compilador no trata como función, entre ellos `object`, `{}` y las interfaces con firma de llamada, no da el método de una clase.
 - Un módulo compilado aparte de la clase que declara el método, sin ningún método de ese nombre en su compilación, lee por nombre solo los campos.
 - Un módulo con cambios pendientes conserva sus marcas de lectura hasta recargarlo.
 - `k in x` con una clave que no es un literal no ve los métodos.
