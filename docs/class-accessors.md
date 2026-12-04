@@ -22,7 +22,6 @@ La VM construye la tabla de accesores con los nombres `Clase::get:x` / `Clase::s
 ## Límites
 
 - Los accesores estáticos solo se ejecutan escribiendo el nombre de la clase; con la clase como valor `any` o con una clave computada se lee `undefined`.
-- Los métodos no son virtuales en las llamadas tipadas: `b.m()` con `b: Base` ejecuta `Base::m`.
 - Los builtins leen solo campos propios, así que no ven un getter `valueOf`, `toString`, `toJSON`, `length` o `name`.
 - `Error.prototype.toString` y el error sin capturar ignoran los accesores `name` y `message`.
 - Los objetos que cruzan al anfitrión llevan solo sus campos propios, y los accesores no se ejecutan.

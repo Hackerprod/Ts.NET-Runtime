@@ -661,7 +661,9 @@ public sealed partial class Interpreter
                     var receiver = frame.Pop();
                     if (!site.Getter && ReferenceEquals(selected, site.Receipt))
                     {
-                        frame.Push(InvokeResolvedTaggedMethod(site.Body, receiver, args, null, module, ctx, frame));
+                        var body = TryOverriddenMethod(site.Body, receiver, module, out int overrideTag)
+                            ? module.Functions[overrideTag] : site.Body;
+                        frame.Push(InvokeResolvedTaggedMethod(body, receiver, args, null, module, ctx, frame));
                         break;
                     }
                     if (selected is not TsFunctionValue callable || callable.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal))
@@ -708,10 +710,13 @@ public sealed partial class Interpreter
                     int count = ReadInt32(bytecode, ref frame.InstructionPointer);
                     if (!module.FunctionIndex.TryGetValue(strings[selector], out int index))
                         throw new InvalidOperationException("Declared template method has no managed target");
-                    var method = module.Functions[index];
-                    _profile.RecordCall(module.Name, method.Name);
                     var positional = new TsValue[count];
                     for (int i = count - 1; i >= 0; i--) positional[i] = frame.Pop();
+                    if (module.Methods.Overridden is { } tags && tags[index] is { } overriddenTag &&
+                        positional is [TsObjectValue tagged, ..])
+                        index = module.Methods.Select(overriddenTag, index, tagged.Value.TypeName);
+                    var method = module.Functions[index];
+                    _profile.RecordCall(module.Name, method.Name);
                     var methodFrame = CreateCallFrame(method, frame, positional, ctx);
                     if (method.IsGenerator)
                         frame.Push(new TsGeneratorValue(module, methodFrame));
@@ -2179,6 +2184,15 @@ public sealed partial class Interpreter
                             intrinsicArgs[i] = frame.Pop();
                         frame.Push(ExecuteHigherOrderIntrinsic(calleeName, intrinsicArgs, module, ctx, frame));
                     }
+                    else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsVirtual(calleeName))
+                    {
+                        if (EnterBodylessCall(calleeName, argCount, module, ctx, frame) is not { } entered)
+                            break;
+                        frame = entered;
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
+                    }
                     else if (!managedBigInt && Builtins.TryGet(calleeName, out var builtin))
                     {
                         var builtinArgs = new TsValue[argCount];
@@ -2238,6 +2252,9 @@ public sealed partial class Interpreter
                             }
                             calleeIdx = redirected;
                         }
+                        // RT-97: a typed method call on an instance of a subclass that overrides it.
+                        else if (module.Methods.Overridden is not null)
+                            calleeIdx = SelectOverride(calleeIdx, calleeName, directArgs, module);
                         var calleeFunc = module.Functions[calleeIdx];
                         _profile.RecordCall(module.Name, calleeFunc.Name);
                         var newFrame = CreateCallFrame(calleeFunc, frame, directArgs, ctx);
@@ -6381,6 +6398,93 @@ public sealed partial class Interpreter
         MethodOperand.TryParseSuper(operand, out _, out bool spread, out _, out _) && spread
             ? [args[0], .. ToArgumentArray(args[1])]
             : args;
+
+    // RT-97: the function a typed call of the function `declared` runs: the override of the receiver's
+    // class, if it has one. A `super` call names its function whatever the receiver.
+    private static int SelectOverride(int declared, string operand, TsValue[] args, BytecodeModule module) =>
+        module.Methods.Overridden![declared] is { } method && operand[0] != '\u0001' &&
+        args is [TsObjectValue receiver, ..]
+            ? module.Methods.Select(method, declared, receiver.Value.TypeName) : declared;
+
+    // RT-97: the CALL of a method without a body. Returns the frame it pushed, or null when the value
+    // of the call is already on the caller's stack.
+    private CallFrame? EnterBodylessCall(string operand, int argCount, BytecodeModule module, ExecutionContext ctx,
+        CallFrame caller)
+    {
+        if (!MethodOperand.TryParseVirtual(operand, out var member) || argCount < 1)
+            throw new InvalidOperationException($"Function '{operand}' not found");
+        var args = new TsValue[argCount];
+        for (int i = argCount - 1; i >= 0; i--)
+            args[i] = caller.Pop();
+        if (!TryResolveBodylessCall(member, args, module, ctx, caller, out int target, out var answer))
+        {
+            caller.Push(answer);
+            return null;
+        }
+        var function = module.Functions[target];
+        _profile.RecordCall(module.Name, function.Name);
+        var frame = CreateCallFrame(function, caller, args, ctx);
+        if (function.IsGenerator)
+        {
+            caller.Push(new TsGeneratorValue(module, frame));
+            return null;
+        }
+        PushInlineFrame(ctx, frame);
+        return frame;
+    }
+
+    // RT-97: a typed tag holds the declared method itself instead of a call by name.
+    private static bool TryOverriddenMethod(BytecodeFunction body, TsValue receiver, BytecodeModule module, out int target)
+    {
+        target = -1;
+        if (module.Methods.Overridden is not { } overridden || receiver is not TsObjectValue obj ||
+            !module.FunctionIndex.TryGetValue(body.Name, out int ordinal) || overridden[ordinal] is not { } declared)
+            return false;
+        target = module.Methods.Select(declared, ordinal, obj.Value.TypeName);
+        return target != ordinal;
+    }
+
+    // RT-97: a typed call of an abstract or body-less optional method. True with the function of the
+    // receiver's class or of its nearest ancestor to run on `args`; false with the answer of a
+    // receiver that holds the member itself. No function of an unrelated class ever runs.
+    private bool TryResolveBodylessCall(string member, TsValue[] args, BytecodeModule module, ExecutionContext ctx,
+        CallFrame caller, out int target, out TsValue answer)
+    {
+        target = -1;
+        answer = TsValue.Void;
+        if (args[0] is TsNull or TsVoid)
+            throw NullishCallError(args[0], member);
+        if (args[0] is TsObjectValue { Value: var receiver })
+        {
+            if (TryClassAccessor(args[0], member, module, out var accessor))
+            {
+                answer = CallAccessorResult(accessor, member, args, module, ctx, caller);
+                return false;
+            }
+            if (receiver.Fields.TryGetValue(member, out var own))
+            {
+                if (own is not TsFunctionValue callable)
+                    throw Builtins.ArrayScriptError("TypeError", $"{member} is not a function");
+                var invocationReceiver = NativeDate.GetIntrinsicMethod(callable) is not null
+                    || NativeMap.IsIntrinsicReference(callable) ? args[0] : null;
+                answer = TryInvokeStringCallable(callable, args.AsSpan(1), module, ctx, caller, out var text)
+                    ? text : InvokeCallable(callable, args[1..], module, ctx, caller, invocationReceiver);
+                return false;
+            }
+            if (receiver is { NativeDateTimestamp: null, NativeStringBacking: null } && receiver.TypeName != "Object")
+            {
+                target = module.Methods.ResolveSuper(MethodOperand.SuperWalk, receiver.TypeName, member);
+                if (target >= 0)
+                    return true;
+            }
+            if (member == "toString" && args.Length == 1 && ErrorMembers.IsErrorObject(receiver))
+            {
+                answer = TsValue.FromString(ErrorMembers.Display(receiver));
+                return false;
+            }
+        }
+        throw Builtins.ArrayScriptError("TypeError", $"{member} is not a function");
+    }
 
     // A `super` call no function answers: Error.prototype.toString, or nothing.
     private static TsValue InvokeSuperWithoutFunction(string operand, TsValue[] args, BytecodeModule module)

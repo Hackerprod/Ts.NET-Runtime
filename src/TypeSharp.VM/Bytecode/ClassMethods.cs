@@ -4,6 +4,13 @@ using TypeSharp.VM.Interpreter;
 
 namespace TypeSharp.VM.Bytecode;
 
+// A method some subclass overrides: the declaring class, the name, and the function each receiver
+// class selects, filled as receivers are seen.
+internal sealed record VirtualMethod(string Owner, string Name)
+{
+    internal ConcurrentDictionary<string, int> Targets { get; } = new(StringComparer.Ordinal);
+}
+
 // What a class name answers by name: the instance methods of the class and of its known ancestors,
 // the nearest one per name (function ordinals), and whether that is the whole chain.
 internal readonly record struct ClassMemberSet(IReadOnlyDictionary<string, int> Methods, bool Complete);
@@ -43,6 +50,69 @@ internal sealed class ClassMethods
                 _own.Add(owner, map = new(StringComparer.Ordinal));
             map[function.Name[(at + 2)..]] = i;
         }
+        Overridden = FindOverridden();
+    }
+
+    // RT-97: indexed by function ordinal, or null when no method of the image is declared again below
+    // its class. A typed call that names such a function runs the receiver's method instead. Built
+    // from the whole image, so every link sees the overrides of the images it holds.
+    internal VirtualMethod?[]? Overridden { get; }
+
+    private VirtualMethod?[]? FindOverridden()
+    {
+        VirtualMethod?[]? table = null;
+        foreach (var (type, own) in _own)
+        {
+            var current = ParentOf(type);
+            for (int steps = 0; current != null && steps < _classes.Count; steps++, current = ParentOf(current))
+            {
+                if (!_own.TryGetValue(current, out var inherited))
+                    continue;
+                foreach (var name in own.Keys)
+                    if (inherited.TryGetValue(name, out int ordinal))
+                    {
+                        table ??= new VirtualMethod?[_module.Functions.Length];
+                        table[ordinal] ??= new(current, name);
+                    }
+            }
+        }
+        return table;
+    }
+
+    // The base of a class when the class tables vouch for it, else null.
+    private string? ParentOf(string type)
+    {
+        if (!_classes.TryGetValue(type, out var kind))
+            return null;
+        if (kind == MethodOperand.DerivedClass)
+            return _module.ClassLineage?.BaseOf(type) is { Length: > 0 } parent ? parent : null;
+        return MethodOperand.ErrorNamedBaseOf(kind) is { } named && _classes.ContainsKey(named) ? named : null;
+    }
+
+    // The function a typed call of `declared` (ordinal) runs on an instance of `type`: that of the
+    // nearest class from `type` up to the declaring one, when the tables show that `type` descends
+    // from it; else the declared one.
+    internal int Select(VirtualMethod declared, int ordinal, string type) =>
+        type == declared.Owner ? ordinal
+        : declared.Targets.TryGetValue(type, out int target) ? target
+        : declared.Targets.GetOrAdd(type, Find(declared, ordinal, type));
+
+    private int Find(VirtualMethod declared, int ordinal, string type)
+    {
+        if (type == "Object") // literals and host objects, whatever a class of that name extends
+            return ordinal;
+        int found = -1;
+        string? current = type;
+        for (int steps = 0; current != null && steps <= _classes.Count; steps++, current = ParentOf(current))
+        {
+            if (current == declared.Owner)
+                return found < 0 ? ordinal : found;
+            if (!_classes.TryGetValue(current, out var kind) || kind == MethodOperand.SharedClass)
+                break;
+            if (found < 0 && _own.TryGetValue(current, out var own) && own.TryGetValue(declared.Name, out int nearest))
+                found = nearest;
+        }
+        return ordinal;
     }
 
     // The linker prefixes the name when several modules of the image have a table.

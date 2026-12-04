@@ -124,6 +124,8 @@ public sealed class PropertySymbol : Symbol
 public sealed class MethodSymbol : Symbol
 {
     internal bool HasManagedBody { get; set; }
+    // RT-97: an abstract or `name?()` instance method of a script class: no function bears its name.
+    internal bool HasNoBody { get; set; }
     public override SymbolKind Kind => SymbolKind.Method;
     public List<TypeSystem.TsTypeParameter> TypeParameters { get; } = new();
     public List<ParameterSymbol> Parameters { get; } = new();

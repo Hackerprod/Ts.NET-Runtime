@@ -3569,6 +3569,16 @@ public sealed partial class IRGenerator
             for (int i = 0; i < call.Arguments.Count; i++)
                 GenerateExpression(call.Arguments[i]);
 
+            // RT-97: no function bears the name of an abstract or body-less optional method, so the
+            // runtime picks one from the receiver. A bare CallVirt would let an older runtime run
+            // whatever its site resolved first; this operand it rejects.
+            if (memberAccess.Member is MethodSymbol { HasNoBody: true, DeclaringClassName: { } declarer } bodyless)
+            {
+                _currentBlock!.Instructions.Add(new Instruction(Opcode.Call, 0, 1 + call.Arguments.Count,
+                    MethodOperand.Virtual($"{declarer}::{bodyless.Name}")));
+                return;
+            }
+
             string funcName = "";
             // AG: el nombre de la clase sale del símbolo que corresponda
             // (`ClassSymbol` o el `ClassValue` de la variable local).

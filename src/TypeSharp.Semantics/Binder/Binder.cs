@@ -1724,6 +1724,7 @@ public sealed partial class Binder
                         IsStatic = method.IsStatic,
                         IsAbstract = method.IsAbstract,
                         HasManagedBody = method.Body != null,
+                        IsOptionalSignature = method.IsOptional,
                         ManagedDeclaration = method,
                         IsPrivateName = method.IsPrivateName,
                         RuntimeName = GetRuntimeMemberName(className, method.Name, method.IsPrivateName)
@@ -2792,6 +2793,7 @@ public sealed partial class Binder
                     IsStatic = method.IsStatic,
                     IsAbstract = method.IsAbstract,
                     HasManagedBody = method.Body != null,
+                    IsOptionalSignature = method.IsOptional,
                     ManagedDeclaration = method,
                     IsPrivateName = method.IsPrivateName,
                     RuntimeName = methodSym.RuntimeName
@@ -6798,7 +6800,10 @@ public sealed partial class Binder
                 {
                     if (method.IsPrivateName && _currentClassType?.Name != current.Name)
                         _diagnostics.Error($"Private method '{member.MemberName}' is not accessible here", member.Range.Start);
-                    memberSym = CreateMethodSymbol(method, current.Name, member.Range, genericMap);
+                    var methodSymbol = CreateMethodSymbol(method, current.Name, member.Range, genericMap);
+                    methodSymbol.HasNoBody = current.IsSourceClass && !method.IsStatic && !method.IsPrivateName &&
+                        !method.HasManagedBody && (method.IsAbstract || method.IsOptionalSignature);
+                    memberSym = methodSymbol;
                     nativeDateMutator = !isStaticAccess && _builtinDateMutators.Contains(method);
                     nativeDateLocalReader = !isStaticAccess && _builtinDateLocalReaders.Contains(method);
                     if (!isStaticAccess && !member.IsNullConditional && !method.IsStatic && !method.IsPrivateName &&

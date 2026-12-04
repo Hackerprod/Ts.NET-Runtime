@@ -527,12 +527,15 @@ public static partial class BytecodeVerifier
                 (opcode != Opcodes.Call || ReadInt32(code, offset + 4) is not (0 or 1)))
                 Fail(function, "native Promise resolve operand requires CALL with zero or one argument");
             // RT-97 constants are never an executable target, also under a linked module prefix. The
-            // exception is a `super` operand as the target of a CALL that passes a receiver.
+            // exceptions are a `super` operand and a bodyless method operand as the target of a CALL
+            // that passes a receiver.
             if ((uint)index < (uint)function.StringConstants.Length &&
                 function.StringConstants[index].Contains(MethodOperand.Prefix, StringComparison.Ordinal) &&
                 !(opcode == Opcodes.Call &&
-                    MethodOperand.TryParseSuper(function.StringConstants[index], out _, out bool spread, out _, out _) &&
-                    (spread ? ReadInt32(code, offset + 4) == 2 : ReadInt32(code, offset + 4) >= 1)))
+                    (MethodOperand.TryParseSuper(function.StringConstants[index], out _, out bool spread, out _, out _)
+                        ? (spread ? ReadInt32(code, offset + 4) == 2 : ReadInt32(code, offset + 4) >= 1)
+                        : MethodOperand.TryParseVirtual(function.StringConstants[index], out _) &&
+                            ReadInt32(code, offset + 4) >= 1)))
                 Fail(function, "reserved member call constant used as a target");
         }
 

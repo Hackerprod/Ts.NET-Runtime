@@ -1046,6 +1046,8 @@ public sealed class TsMethod
 {
     internal object? ManagedDeclaration { get; init; }
     internal bool HasManagedBody { get; set; }
+    // RT-97: a class method declared `name?(...)`.
+    internal bool IsOptionalSignature { get; init; }
     public string Name { get; }
     public TsType ReturnType { get; }
     public List<TsTypeParameter> TypeParameters { get; } = new();
@@ -1081,6 +1083,7 @@ public sealed class TsMethod
         }).ToList())
         {
             ManagedDeclaration = ManagedDeclaration, HasManagedBody = HasManagedBody, IsStatic = IsStatic, IsAsync = IsAsync,
+            IsOptionalSignature = IsOptionalSignature,
             IsAbstract = IsAbstract, IsPrivateName = IsPrivateName, RuntimeName = RuntimeName, AccessModifier = AccessModifier
         };
         copy.TypeParameters.AddRange(TypeParameters);

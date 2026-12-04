@@ -1299,6 +1299,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 !SharedNameMarksDiffer(module.Bytecode, recompiled.Bytecode) &&
                 SuperSites(module.Bytecode).SequenceEqual(SuperSites(recompiled.Bytecode)) &&
                 Constructors(module.Bytecode).SequenceEqual(Constructors(recompiled.Bytecode)) &&
+                VirtualSites(module.Bytecode).SequenceEqual(VirtualSites(recompiled.Bytecode)) &&
                 module.Bytecode.Methods.Classes.Count == recompiled.Bytecode.Methods.Classes.Count &&
                 !module.Bytecode.Methods.Classes.Except(recompiled.Bytecode.Methods.Classes).Any())
                 continue;
@@ -1322,6 +1323,14 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         .Where(function => function.StringConstants.Any(MethodOperand.IsSuper))
         .Select(function => function.Name + "\0" + string.Join("\0",
             function.StringConstants.Where(MethodOperand.IsSuper).Order(StringComparer.Ordinal)))
+        .Order(StringComparer.Ordinal);
+
+    // The typed calls of each function that name a method without a body: a method that gains or
+    // loses its body in another module changes them.
+    private static IEnumerable<string> VirtualSites(BytecodeModule module) => module.Functions
+        .Where(function => function.StringConstants.Any(MethodOperand.IsVirtual))
+        .Select(function => function.Name + "\0" + string.Join("\0",
+            function.StringConstants.Where(MethodOperand.IsVirtual).Order(StringComparer.Ordinal)))
         .Order(StringComparer.Ordinal);
 
     // RT-97: the constructors of a module and the base constructors each calls. With the same source

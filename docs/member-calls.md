@@ -1,4 +1,4 @@
-# Llamadas a miembros por nombre
+# Llamadas a miembros
 
 ## Cómo funciona
 
@@ -21,6 +21,32 @@ Una clase cuya base es una clase de la compilación llamada como un `Error` buil
 Cuando varias declaraciones de la compilación comparten un nombre de clase y alguna tiene `extends`, incluidas las expresiones de clase anónimas, que se numeran por módulo, los métodos de ese nombre llevan otra cadena constante, y un sitio que ya resolvió una función la conserva para sus instancias.
 
 Una recarga que cambia esas listas, el linaje o las cadenas de nombre compartido en un módulo cuya fuente no cambió sustituye también ese módulo.
+
+## Llamadas tipadas
+
+Una llamada escrita sobre una clase, como `b.m()`, `this.m()` o un tag `` this.t`x` ``, ejecuta el método de la clase del objeto o de su antecesor más cercano que lo redeclare por debajo de la clase que declara el método llamado.
+
+La VM calcula qué métodos se redeclaran a partir de las listas de clases y del linaje de la imagen enlazada, así que una recarga que añade o quita en una subclase la redeclaración de un método cambia también las llamadas de los módulos sin cambios, y una llamada a un método que nadie redeclara no mira el objeto.
+
+Un método `abstract` o declarado `m?()` sin cuerpo no tiene función: su llamada es un CALL con un operando reservado, que ejecuta el accessor o el campo propio del objeto o, si no los tiene, el método de su clase o de su antecesor más cercano que lo declare, y si no hay ninguno lanza `TypeError: m is not a function` sin ejecutar nunca el de otra clase.
+
+Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombran un método sin cuerpo sustituye también ese módulo.
+
+`super.m()` no se redirige.
+
+### Límites de las llamadas tipadas
+
+- Una llamada ejecuta el método declarado cuando la cadena entre la clase del objeto y la que lo declara pasa por un nombre de clase repetido, una base genérica con argumentos, una expresión de clase anónima o una imagen anterior a las listas de clases.
+- Una llamada tipada sobre un objeto que no es instancia de una subclase, como un literal o una instancia de otra clase pasados por `any`, ejecuta el método declarado.
+- Un campo propio con una función no sustituye a un método con cuerpo en una llamada tipada.
+- Los métodos leídos como valor, `b.m?.()` y `b.m(...xs)` ejecutan el método declarado y no el de la subclase.
+- Con un método sin cuerpo, leerlo como valor y llamar el valor, `b.m?.()`, `b.m(...xs)` y un tag fallan en ejecución.
+- La llamada de un método sin cuerpo sobre una instancia cuyo nombre de clase se repite lanza `TypeError` aunque su clase lo declare.
+- La llamada de un método sin cuerpo sobre una instancia de una imagen anterior a las listas de clases ejecuta la función `Clase::m` de su clase o de un antecesor por linaje.
+- Una recarga que quita un método de una clase no sustituye los módulos sin cambios que lo llaman sobre esa clase, que lanzan `Function 'Clase::m' not found` hasta recargarlos.
+- Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
+- Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
+- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo: la rechaza al cargarla, o falla al ejecutar la llamada si es anterior a `super.m()`.
 
 ## `super.m()`
 
@@ -48,7 +74,6 @@ Mientras algún módulo tiene cambios pendientes, una recarga compila además la
 - Es un error de compilación llamar por `super` cuando otra clase con el nombre de la que declara el método tiene uno igual.
 - Un `super.m()` anterior a `super()` en un constructor no se detecta y se ejecuta con el objeto sin inicializar.
 - `super.toString()` de un `Error` builtin lee `name` y `message` de los campos, no de accesores.
-- Las llamadas tipadas dentro del método alcanzado por `super` tampoco son virtuales.
 - Al combinar imágenes compiladas por separado, un `super.m()` cuya instrucción nombra la base escrita lanza `TypeError` si se repite algún nombre de clase entre esa base y la que declara `m`, ambas incluidas.
 - Una clase que extiende otra declarada más abajo en el archivo no lanza `ReferenceError` como en node, y sus `super.m()` ejecutan el método.
 - Un módulo notificado por cambios pendientes conserva sus `super`, que hasta recargar los pendientes pueden ejecutar otro método o lanzar `TypeError`.
@@ -71,7 +96,6 @@ Mientras algún módulo tiene cambios pendientes, una recarga compila además la
 - Cuando la compilación emite linaje por un `instanceof` o por una subclase de un `Error` builtin, o la clase derivada tiene accessors, las clases que extienden una del usuario llamada así también se tratan como `Error`.
 - Un campo propio que no es una función no oculta un método que declara la propia clase del receptor.
 - Una instancia de una clase del usuario llamada como un builtin, por ejemplo `EvalError` o `URLSearchParams`, que hereda `m` lanza `TypeError`.
-- Los métodos no son virtuales en las llamadas tipadas: `b.m()` con `b: Base` ejecuta `Base::m`.
 - Al combinar imágenes compiladas por separado, un nombre que ambas declaran deja incompletas sus cadenas, pero sus métodos no llevan la cadena de nombre compartido.
 - Dos imágenes compiladas por separado que dan bases distintas a un mismo nombre de clase no se enlazan.
 - Una recarga no sustituye un módulo con cambios pendientes cuando cambia lo que su imagen dice de una clase que sigue declarando; devuelve `true`, lo notifica por `ReloadError`, y hasta recargarlo conserva lo anterior.

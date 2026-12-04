@@ -155,7 +155,7 @@ public sealed class OrdinaryInstanceofTests
         var missing = Assert.Throws<InvalidOperationException>(() => Compile("class Meter { read(): number { return 4; } } export function main(): number { return new Meter().notAMeterMethod(); }"));
         Assert.Contains("notAMeterMethod", missing.Message);
         Assert.Equal("43", Run("class Meter { read(): number { return 4; } } class Gauge extends Meter { extra(): number { return 3; } } export function main(): number { const item = new Gauge(); return item.read() * 10 + item.extra(); }"));
-        Assert.Equal("44", Run("class Meter { read(): number { return 4; } } class Gauge extends Meter { read(): number { return 7; } } function readMeter(m: Meter): number { return m.read(); } export function main(): number { return readMeter(new Gauge()) * 10 + readMeter(new Meter()); }"));
+        Assert.Equal("74", Run("class Meter { read(): number { return 4; } } class Gauge extends Meter { read(): number { return 7; } } function readMeter(m: Meter): number { return m.read(); } export function main(): number { return readMeter(new Gauge()) * 10 + readMeter(new Meter()); }"));
     }
 
     // RT-12c: what the GC-14 declared-class lane declines is no longer a diagnostic. The same
