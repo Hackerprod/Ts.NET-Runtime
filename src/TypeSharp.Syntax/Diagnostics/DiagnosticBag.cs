@@ -40,6 +40,7 @@ public enum DiagnosticCode
     TS2019 = 2019,
     TS2391 = 2391, // function implementation is missing (the number matches tsc)
     TS2393 = 2393, // duplicate function implementation (the number matches tsc)
+    TS2425 = 2425, // instance property redeclared as a method (the number matches tsc)
     TS2513 = 2513, // abstract method accessed through super (the number matches tsc)
 
     // Compilation (3xxx)

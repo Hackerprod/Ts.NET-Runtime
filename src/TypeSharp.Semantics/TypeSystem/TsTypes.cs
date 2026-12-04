@@ -277,11 +277,15 @@ public abstract class TsType : IEquatable<TsType>
             foreach (var declared in declaring.Methods.Values)
             {
                 var required = declared.WithMap(map);
+                var requiredFunction = new TsFunctionType(required.Parameters, required.ReturnType);
                 if (!TryGetMethod(source, required.Name, out var actualMethod))
+                {
+                    if (HoldsFunctionField(source, required.Name, requiredFunction))
+                        continue;
                     return false;
+                }
 
                 var actualFunction = new TsFunctionType(actualMethod.Parameters, actualMethod.ReturnType);
-                var requiredFunction = new TsFunctionType(required.Parameters, required.ReturnType);
                 if (!IsFunctionAssignable(actualFunction, requiredFunction))
                     return false;
             }
@@ -321,6 +325,16 @@ public abstract class TsType : IEquatable<TsType>
         }
 
         type = Void;
+        return false;
+    }
+
+    // A class implements a method of an interface also with an instance field that holds a function.
+    private static bool HoldsFunctionField(TsType source, string name, TsFunctionType required)
+    {
+        for (var current = UnwrapGenericDefinition(source) as TsClassType; current != null; current = current.BaseType)
+            if (current.Fields.TryGetValue(name, out var field))
+                return !field.IsStatic && field.Type is TsAnyType or TsFunctionType &&
+                    IsCompatibleWith(field.Type, required);
         return false;
     }
 

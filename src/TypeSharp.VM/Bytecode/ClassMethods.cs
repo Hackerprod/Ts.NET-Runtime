@@ -8,6 +8,9 @@ namespace TypeSharp.VM.Bytecode;
 // class selects, filled as receivers are seen.
 internal sealed record VirtualMethod(string Owner, string Name)
 {
+    // A field of a subclass redeclares the method: an own member of the object wins over it.
+    internal bool RedeclaredAsField { get; set; }
+
     internal ConcurrentDictionary<string, int> Targets { get; } = new(StringComparer.Ordinal);
 }
 
@@ -54,7 +57,7 @@ internal sealed class ClassMethods
     }
 
     // RT-97: indexed by function ordinal, or null when no method of the image is declared again below
-    // its class. A typed call that names such a function runs the receiver's method instead. Built
+    // its class. A typed call that names such a function runs the receiver's method or field. Built
     // from the whole image, so every link sees the overrides of the images it holds.
     internal VirtualMethod?[]? Overridden { get; }
 
@@ -76,7 +79,28 @@ internal sealed class ClassMethods
                     }
             }
         }
+        foreach (var name in FieldsOverMethods(_module))
+        {
+            int at = name.IndexOf("::", StringComparison.Ordinal);
+            if (at <= 0 || !_module.FunctionIndex.TryGetValue(name, out int ordinal) ||
+                _module.Functions[ordinal].IsMarkedStaticMethod)
+                continue;
+            table ??= new VirtualMethod?[_module.Functions.Length];
+            (table[ordinal] ??= new(name[..at], name[(at + 2)..])).RedeclaredAsField = true;
+        }
         return table;
+    }
+
+    // "Class::m" for the methods that the class tables say a field redeclares.
+    internal static HashSet<string> FieldsOverMethods(BytecodeModule module)
+    {
+        var methods = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var function in module.Functions)
+            if (IsClassTable(function))
+                foreach (var entry in function.StringConstants.AsSpan(1))
+                    if (entry.Length > 1 && entry[0] == MethodOperand.FieldOverMethod)
+                        methods.Add(entry[1..]);
+        return methods;
     }
 
     // The base of a class when the class tables vouch for it, else null.
@@ -131,7 +155,7 @@ internal sealed class ClassMethods
             for (int i = 1; i < function.StringConstants.Length; i++)
             {
                 var entry = function.StringConstants[i];
-                if (entry.Length < 2)
+                if (entry.Length < 2 || entry[0] == MethodOperand.FieldOverMethod)
                     continue;
                 if (!classes.TryAdd(entry[1..], entry[0]))
                     classes[entry[1..]] = MethodOperand.SharedClass;

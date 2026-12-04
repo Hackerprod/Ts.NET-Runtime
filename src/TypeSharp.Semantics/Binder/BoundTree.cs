@@ -1050,6 +1050,8 @@ public sealed class BoundClassDeclaration : BoundNode
     internal OrdinaryErrorConstruction? OrdinaryErrorConstruction { get; set; }
     // RT-12c: link name of the base class for the runtime lineage table ("" when none).
     internal string LineageBase { get; init; } = "";
+    // RT-97: "Ancestor::m" for each inherited method a field of the class redeclares.
+    internal IReadOnlyList<string> RedeclaredMethods { get; init; } = [];
     internal bool IsUint8LengthOrdinaryClass { get; init; }
     internal bool Uint8LengthHasBaseSyntax { get; init; }
     internal TsClassType? Uint8LengthBaseType { get; init; }

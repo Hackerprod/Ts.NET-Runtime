@@ -78,6 +78,7 @@ public sealed partial class IRGenerator
     private ClassNameIndex _classNames = new([]);
     // RT-97: the class table of this module (name -> kind) and the base of every uniquely named derived class.
     private readonly SortedDictionary<string, char> _classTable = new(StringComparer.Ordinal);
+    private readonly SortedSet<string> _redeclaredAsFields = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _methodClassBases = new(StringComparer.Ordinal);
     private readonly Dictionary<ClassSymbol, string> _laneKeys = new(ReferenceEqualityComparer.Instance);
     private bool _usesClassLineage;
@@ -99,6 +100,7 @@ public sealed partial class IRGenerator
         _classBases.Clear();
         _accessorClassBases.Clear();
         _classTable.Clear();
+        _redeclaredAsFields.Clear();
         _methodClassBases.Clear();
         _classNames = ClassNames ?? new ClassNameIndex(sourceFile.ClassDeclarations);
         _laneKeys.Clear();
@@ -193,7 +195,7 @@ public sealed partial class IRGenerator
         foreach (var function in module.Functions)
             function.ReadsMethodsByName = ReadsMethodsByName(function);
         // Appended last, so that no proof ordinal moves.
-        if (_classTable.Count != 0)
+        if (_classTable.Count != 0 || _redeclaredAsFields.Count != 0)
             module.AddFunction(GenerateClassTable());
         if (_declaredClassRows.Count != 0)
             module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
@@ -1037,6 +1039,7 @@ public sealed partial class IRGenerator
             if (kind == MethodOperand.DerivedClass)
                 _methodClassBases.TryAdd(cls.Symbol.Name, cls.LineageBase);
         }
+        _redeclaredAsFields.UnionWith(cls.RedeclaredMethods);
         FunctionIR? mathValueOf = null, mathToString = null, uint8LengthGetter = null;
         foreach (var member in cls.Members)
         {
@@ -1157,7 +1160,8 @@ public sealed partial class IRGenerator
     {
         var table = new FunctionIR(MethodOperand.ClassTable, TsType.Void, [])
         {
-            ClassTable = _classTable.Select(entry => entry.Value + entry.Key).ToArray()
+            ClassTable = _classTable.Select(entry => entry.Value + entry.Key)
+                .Concat(_redeclaredAsFields.Select(method => MethodOperand.FieldOverMethod + method)).ToArray()
         };
         table.CreateBlock().Instructions.Add(new Instruction(Opcode.ReturnVoid));
         return table;

@@ -185,9 +185,11 @@ public sealed partial class Binder
 
     private enum ClassMemberKind { Field, Accessor, Method }
 
-    // TS2300 / TS2423 / TS2610 / TS2611: an accessor cannot share its name with a field or method,
-    // neither in one class nor along the inheritance chain. A field initializer would otherwise call
-    // the inherited setter, and an inherited getter would hide the redeclared method.
+    // TS2300 / TS2423 / TS2425 / TS2610 / TS2611: an accessor cannot share its name with a field or
+    // method, neither in one class nor along the inheritance chain, and a method cannot redeclare an
+    // inherited field. A field initializer would otherwise call the inherited setter, an inherited
+    // getter would hide the redeclared method, and the inherited field would hide it too. A field may
+    // redeclare an inherited method, as in TypeScript.
     private void ValidateAccessorRedeclarations(TsClassType classType, IReadOnlyList<SyntaxNode> classMembers)
     {
         var members = new List<(string Name, bool IsStatic, ClassMemberKind Kind, SyntaxNode Site)>();
@@ -228,7 +230,8 @@ public sealed partial class Binder
                 continue;
             bool accessorHere = member.Kind == ClassMemberKind.Accessor;
             bool accessorThere = inherited.Kind == ClassMemberKind.Accessor;
-            if (accessorHere == accessorThere)
+            bool methodOverField = member.Kind == ClassMemberKind.Method && inherited.Kind == ClassMemberKind.Field;
+            if (accessorHere == accessorThere && !methodOverField)
                 continue;
             // An abstract field may be implemented by an accessor. An abstract accessor or method
             // implemented by another kind is left to ValidateAbstractImplementation.
@@ -238,7 +241,7 @@ public sealed partial class Binder
             _diagnostics.Error(
                 $"Class '{classType.Name}' cannot redeclare the {Describe(inherited.Kind)} '{member.Name}' " +
                 $"inherited from '{inherited.Owner}' as {(accessorHere ? "an accessor" : "a " + Describe(member.Kind))}",
-                member.Site.Range.Start);
+                member.Site.Range.Start, methodOverField ? DiagnosticCode.TS2425 : DiagnosticCode.None);
         }
 
         static string Describe(ClassMemberKind kind) => kind switch
@@ -247,6 +250,27 @@ public sealed partial class Binder
             ClassMemberKind.Accessor => "accessor",
             _ => "method"
         };
+    }
+
+    // RT-97: "Ancestor::m" for each instance method an instance field or parameter property of the
+    // class redeclares: a typed call of that method must find the field of the object.
+    private static IReadOnlyList<string> MethodsRedeclaredAsFields(TsClassType classType,
+        IReadOnlyList<SyntaxNode> classMembers)
+    {
+        var fields = classMembers.OfType<FieldDeclarationSyntax>().Where(f => !f.IsStatic && !f.IsPrivateName)
+            .Select(f => f.Name)
+            .Concat(classMembers.OfType<ConstructorDeclarationSyntax>().SelectMany(c => c.Parameters)
+                .Where(p => p.IsPropertyParameter).Select(p => p.Name));
+        var methods = new List<string>();
+        foreach (var name in fields)
+        {
+            var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance) { classType };
+            for (var current = classType.BaseType; current != null && !current.IsBuiltinError && seen.Add(current);
+                 current = current.BaseType)
+                if (current.Methods.TryGetValue(name, out var method) && !method.IsStatic && !method.IsAbstract)
+                    methods.Add($"{current.Name}::{method.RuntimeName ?? method.Name}");
+        }
+        return methods;
     }
 
     // The nearest script ancestor that declares the instance member. The builtin Error family is not

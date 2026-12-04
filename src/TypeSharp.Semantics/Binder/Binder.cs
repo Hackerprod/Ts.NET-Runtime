@@ -2594,6 +2594,7 @@ public sealed partial class Binder
         var declaration = new BoundClassDeclaration(sym, members)
         {
             LineageBase = lineageBase,
+            RedeclaredMethods = MethodsRedeclaredAsFields(classType, classMembers),
             Uint8ValueSlot = Slot("valueOf"),
             Uint8TextSlot = Slot("toString"),
             IsUint8LengthOrdinaryClass = defineSymbol && !decorated && genericParameters.Count == 0,
@@ -3027,7 +3028,7 @@ public sealed partial class Binder
         {
             foreach (var method in current.Methods.Values.Where(m => m.IsAbstract))
             {
-                if (!classType.Methods.TryGetValue(method.Name, out var implementation) || implementation.IsAbstract)
+                if (!ImplementsAbstractMethod(classType, current, method))
                     _diagnostics.Error($"Class '{classType.Name}' must implement abstract method '{method.Name}'", location);
             }
 
@@ -3037,6 +3038,24 @@ public sealed partial class Binder
                     _diagnostics.Error($"Class '{classType.Name}' must implement abstract property '{property.Name}'", location);
             }
         }
+    }
+
+    // The nearest declaration of the name below the class that declares it abstract: a method with a
+    // body, or an instance field or parameter property that can hold such a function.
+    private static bool ImplementsAbstractMethod(TsClassType classType, TsClassType declarer, TsMethod required)
+    {
+        var seen = new HashSet<TsClassType>(ReferenceEqualityComparer.Instance);
+        for (var current = classType; current != null && !ReferenceEquals(current, declarer) && seen.Add(current);
+             current = current.BaseType)
+        {
+            if (current.Methods.TryGetValue(required.Name, out var method) &&
+                (!method.IsStatic || ReferenceEquals(current, classType)))
+                return !method.IsAbstract;
+            if (current.Fields.TryGetValue(required.Name, out var field) && !field.IsStatic)
+                return !field.IsAbstract && field.Type is TsAnyType or TsFunctionType &&
+                    TsType.IsCompatibleWith(field.Type, new TsFunctionType(required.Parameters, required.ReturnType));
+        }
+        return false;
     }
 
     private void ValidateOverride(TsClassType classType, MethodSymbol method, SourceLocation location)

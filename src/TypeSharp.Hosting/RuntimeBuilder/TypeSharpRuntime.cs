@@ -1309,6 +1309,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 Constructors(module.Bytecode).SequenceEqual(Constructors(recompiled.Bytecode)) &&
                 VirtualSites(module.Bytecode).SequenceEqual(VirtualSites(recompiled.Bytecode)) &&
                 NameReaders(module.Bytecode).SequenceEqual(NameReaders(recompiled.Bytecode)) &&
+                !FieldsOverMethodsDiffer(module.Bytecode, recompiled.Bytecode) &&
                 module.Bytecode.Methods.Classes.Count == recompiled.Bytecode.Methods.Classes.Count &&
                 !module.Bytecode.Methods.Classes.Except(recompiled.Bytecode.Methods.Classes).Any())
                 continue;
@@ -1430,6 +1431,9 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         running.FunctionIndex.Any(entry => rebuilt.FunctionIndex.TryGetValue(entry.Key, out int index) &&
             running.Functions[entry.Value].IsMarkedSharedNameMethod != rebuilt.Functions[index].IsMarkedSharedNameMethod);
 
+    private static bool FieldsOverMethodsDiffer(BytecodeModule running, BytecodeModule rebuilt) =>
+        !ClassMethods.FieldsOverMethods(running).SetEquals(ClassMethods.FieldsOverMethods(rebuilt));
+
     // The differences that concern what the running image of a module with pending changes holds.
     private static bool PendingClassesDiffer(BytecodeModule running, BytecodeModule rebuilt)
     {
@@ -1440,6 +1444,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             (running.ClassLineage?.Rows ?? []).Concat(rebuilt.ClassLineage?.Rows ?? []).Any(row => !Added(row.Name) &&
                 (running.ClassLineage?.BaseOf(row.Name) ?? "") != (rebuilt.ClassLineage?.BaseOf(row.Name) ?? "")) ||
             !ClassAccessors.Marks(running).SetEquals(ClassAccessors.Marks(rebuilt)) ||
+            FieldsOverMethodsDiffer(running, rebuilt) ||
             SharedNameMarksDiffer(running, rebuilt);
     }
 

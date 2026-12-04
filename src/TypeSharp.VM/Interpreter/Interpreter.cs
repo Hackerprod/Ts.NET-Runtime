@@ -2302,8 +2302,22 @@ public sealed partial class Interpreter
                             calleeIdx = redirected;
                         }
                         // RT-97: a typed method call on an instance of a subclass that overrides it.
-                        else if (module.Methods.Overridden is not null)
+                        else if (module.Methods.Overridden is { } methods)
+                        {
+                            // RT-97: a typed method call on an object whose field redeclares the method.
+                            if (methods[calleeIdx] is { RedeclaredAsField: true } hidden && calleeName[0] != '\u0001' &&
+                                directArgs is [TsObjectValue { Value: { IsScriptInstance: true } holder }, ..] &&
+                                holder.Fields.TryGetValue(hidden.Name, out var shadowing))
+                            {
+                                if (EnterOwnMember(shadowing, hidden.Name, directArgs, module, ctx, frame) is not { } own)
+                                    break;
+                                frame = own;
+                                bytecode = frame.Function.Instructions;
+                                strings = frame.Function.StringConstants;
+                                continue;
+                            }
                             calleeIdx = SelectOverride(calleeIdx, calleeName, directArgs, module);
+                        }
                         var calleeFunc = module.Functions[calleeIdx];
                         _profile.RecordCall(module.Name, calleeFunc.Name);
                         var newFrame = CreateCallFrame(calleeFunc, frame, directArgs, ctx);
@@ -6517,8 +6531,10 @@ public sealed partial class Interpreter
         var args = new TsValue[argCount];
         for (int i = argCount - 1; i >= 0; i--)
             args[i] = caller.Pop();
-        if (!TryResolveBodylessCall(member, args, module, ctx, caller, out int target, out var answer))
+        if (!TryResolveBodylessCall(member, args, module, ctx, caller, out int target, out var answer, out var own))
         {
+            if (own != null)
+                return EnterOwnMember(own, member, args, module, ctx, caller);
             caller.Push(answer);
             return null;
         }
@@ -6546,14 +6562,51 @@ public sealed partial class Interpreter
         return target != ordinal;
     }
 
+    // A typed method call answered by the own member `own` of the receiver, `args[0]`. An arrow or
+    // function expression and a method value run as a frame of their own, like the method they stand
+    // for; any other function is called as a value. Returns the frame it pushed, or null when the value
+    // of the call is already on the caller's stack.
+    private CallFrame? EnterOwnMember(TsValue own, string member, TsValue[] args, BytecodeModule module,
+        ExecutionContext ctx, CallFrame caller)
+    {
+        if (own is not TsFunctionValue callable)
+            throw Builtins.ArrayScriptError("TypeError", $"{member} is not a function");
+        var name = callable.FunctionName;
+        // The linker prefixes the names of arrows.
+        if ((callable.IsMethodValue || name.Contains("$lambda_", StringComparison.Ordinal) &&
+                !name.Contains("::", StringComparison.Ordinal)) &&
+            module.FunctionIndex.TryGetValue(name, out int ordinal))
+        {
+            var function = module.Functions[ordinal];
+            _profile.RecordCall(module.Name, function.Name);
+            var frame = callable.IsMethodValue
+                ? CreateCallFrame(function, caller, args, ctx, null, args[0])
+                : CreateCallFrame(function, caller, args[1..], ctx, callable.Captured);
+            if (function.IsGenerator)
+            {
+                caller.Push(new TsGeneratorValue(module, frame));
+                return null;
+            }
+            PushInlineFrame(ctx, frame);
+            return frame;
+        }
+        var receiver = NativeDate.GetIntrinsicMethod(callable) is not null
+            || NativeMap.IsIntrinsicReference(callable) ? args[0] : null;
+        caller.Push(TryInvokeStringCallable(callable, args.AsSpan(1), module, ctx, caller, out var text)
+            ? text : InvokeCallable(callable, args[1..], module, ctx, caller, receiver));
+        return null;
+    }
+
     // RT-97: a typed call of an abstract or body-less optional method. True with the function of the
-    // receiver's class or of its nearest ancestor to run on `args`; false with the answer of a
-    // receiver that holds the member itself. No function of an unrelated class ever runs.
+    // receiver's class or of its nearest ancestor to run on `args`; false with the own member of a
+    // receiver that holds one, or with the answer of its accessor. No function of an unrelated class
+    // ever runs.
     private bool TryResolveBodylessCall(string member, TsValue[] args, BytecodeModule module, ExecutionContext ctx,
-        CallFrame caller, out int target, out TsValue answer)
+        CallFrame caller, out int target, out TsValue answer, out TsValue? held)
     {
         target = -1;
         answer = TsValue.Void;
+        held = null;
         if (args[0] is TsNull or TsVoid)
             throw NullishCallError(args[0], member);
         if (args[0] is TsObjectValue { Value: var receiver })
@@ -6565,12 +6618,7 @@ public sealed partial class Interpreter
             }
             if (receiver.Fields.TryGetValue(member, out var own))
             {
-                if (own is not TsFunctionValue callable)
-                    throw Builtins.ArrayScriptError("TypeError", $"{member} is not a function");
-                var invocationReceiver = NativeDate.GetIntrinsicMethod(callable) is not null
-                    || NativeMap.IsIntrinsicReference(callable) ? args[0] : MethodReceiver(callable, args[0]);
-                answer = TryInvokeStringCallable(callable, args.AsSpan(1), module, ctx, caller, out var text)
-                    ? text : InvokeCallable(callable, args[1..], module, ctx, caller, invocationReceiver);
+                held = own;
                 return false;
             }
             if (receiver.IsScriptInstance && receiver.TypeName != "Object")

@@ -60,6 +60,9 @@ internal static class MethodOperand
     // The name and first constant of the function that lists the classes a module declares. Each other
     // constant is a kind below followed by the class name.
     internal const string ClassTable = "\u0001TSNET.RT97/classes";
+    // A table entry of its own kind, followed by "Class::m": a field of a subclass redeclares that
+    // instance method, so a typed call of it finds the field of the object.
+    internal const char FieldOverMethod = 'F';
     // Extends nothing / extends the base its lineage row names / extends something no row can name /
     // the name is declared more than once.
     internal const char RootClass = 'R';
