@@ -48,7 +48,9 @@ Una recarga que cambia qué llamadas de un módulo cuya fuente no cambió nombra
 - Una recarga que quita un método de una clase no sustituye los módulos sin cambios que lo llaman sobre esa clase, que lanzan `Function 'Clase::m' not found` hasta recargarlos.
 - Un módulo con cambios pendientes que llama a un método que pierde su cuerpo lanza ese mismo error hasta recargarlo.
 - Una imagen compilada con listas de clases por un compilador sin operando de `super.m()` redirige el `super.m()` de sus constructores.
-- Una VM anterior ejecuta el método declarado, y no admite una imagen que llame a un método sin cuerpo, lea un método tipado como valor o use `?.()` o spread sobre un miembro que pueda ser un método: la que tiene listas de clases la rechaza al cargarla y la anterior a ellas falla al ejecutar el sitio.
+- Una VM anterior ejecuta el método declarado.
+- Una VM anterior no admite una imagen que llame a un método sin cuerpo, lea como valor un método tipado o de interfaz o use `?.()` o spread sobre un miembro que pueda ser un método, y la rechaza al cargarla o falla al ejecutar el sitio.
+- Una VM sin esos operandos que carga la imagen no falla en una lectura por nombre ni en `x.m?.()` con `x` de tipo `any` o `m` declarado como propiedad: el método se lee como `undefined` y la llamada no se hace.
 
 ## Métodos como valor
 
@@ -60,23 +62,46 @@ El valor no lleva receptor: llamado como función se ejecuta con `this` `undefin
 
 Dos lecturas que eligen el mismo método son iguales con `===` y son una sola clave de `Set` y de `Map`.
 
+Una lectura que da el método de la clase del objeto solo consume memoria lógica la primera vez de cada método en un contexto de ejecución.
+
+Un método leído como valor responde su nombre en `name`, y `JSON.stringify` lo omite de un objeto, escribe `null` en un arreglo y no da texto cuando es el valor entero.
+
 Solo los objetos creados por un `new` del script dan su método: en los demás una lectura tipada da el miembro propio o el método declarado.
 
+Una lectura de un método de interfaz da el miembro del receptor; cuando no lo encuentra da `undefined` si el receptor es un objeto literal o una instancia cuya cadena de clases está completa y el nombre no es de los que todo objeto hereda, como `toString`, y en cualquier otro caso da el propio receptor.
+
+Las lecturas por nombre (`x.m` sin método declarado en el tipo, `x["m"]`, la desestructuración e `in`) solo dan métodos en las funciones que la imagen marca con una cadena constante sin uso: las que leen así el nombre de un método de instancia de alguna clase de la compilación, leen por una clave que no es un número o llaman un miembro con `?.()` o spread.
+
+Una función sin la marca lee por nombre solo los campos, así que las imágenes de un compilador anterior se comportan igual, también enlazadas con imágenes nuevas.
+
+Una recarga que cambia qué funciones de un módulo cuya fuente no cambió llevan la marca sustituye también ese módulo.
+
 Una lectura tipada es un LOAD_FUNC del método declarado y un CALL con un operando reservado que recibe el objeto y ese valor, así que una recarga que cambia las redeclaraciones se ve también en los módulos sin cambios.
+
+La lectura de un método de interfaz es un CALL con otro operando reservado que recibe el objeto.
 
 ### Límites de los métodos como valor
 
 - Cuando la clase del objeto no declara ni hereda el método en la parte de la cadena que la imagen puede seguir, una lectura tipada da el método declarado y una por nombre da `undefined`.
 - Un método sin cuerpo que esa parte no resuelve se lee como un valor que falla al llamarlo.
+- Sobre un arreglo, un número, un `Error` builtin u otro valor sin ese miembro, un método de interfaz se lee como el propio receptor, donde node da el método builtin o `undefined`.
+- Un método builtin leído a través de una interfaz sobre un `Map`, `Date`, `RegExp` o string falla al llamarlo con `?.()` o spread.
+- Una lectura de un miembro declarado con un tipo que ninguna función tiene no da el método de una clase.
+- Un módulo compilado aparte de la clase que declara el método, sin ningún método de ese nombre en su compilación, lee por nombre solo los campos.
+- Un módulo con cambios pendientes conserva sus marcas de lectura hasta recargarlo.
+- `k in x` con una clave que no es un literal no ve los métodos.
 - Dentro de un getter que resuelve un tag, una lectura tipada da el método declarado.
 - Un método separado de su objeto que solo usa `this` para llamar a otro método que no lee `this` se ejecuta, donde node lanza `TypeError`.
 - Con `ThrowOnNullishMemberRead` desactivado, un método separado que lee un campo de `this` obtiene `undefined` en vez de lanzar.
 - `typeof` de un método `m?()` sin cuerpo responde `"function"` por su tipo estático.
-- Las funciones, los métodos estáticos y los métodos `#m` leídos dos veces son dos claves distintas de `Set` y de `Map`.
+- Las funciones que no son métodos de clase, y los métodos estáticos y `#m`, leídos dos veces son dos claves distintas de `Set` y de `Map`.
+- Las funciones que no son métodos leídos como valor siguen sin `name` y `JSON.stringify` las escribe como texto.
 
 ## `?.()` y spread sobre métodos
 
 `x.m?.(...)` y `x.m(...xs)`, con `x` de tipo de clase, interfaz, `any`, unión o parámetro de tipo, leen `m` como valor antes de evaluar los argumentos y, si es un método, lo ejecutan con `x` como `this`.
+
+Lo mismo hacen `x["m"](...)`, con o sin `?.` y spread, cuando la clave literal es el nombre de un método de instancia de la compilación, y la llamada de un campo escrita sobre `x.h!` o `(x.h as F)` cuando la compilación tiene métodos de instancia.
 
 Una llamada que no hace nada porque `m` es `undefined` o `null` no evalúa los argumentos.
 
@@ -87,7 +112,8 @@ Son un CALL con un operando reservado que recibe el objeto, el valor leído y lo
 ### Límites de `?.()` y spread
 
 - El método se ejecuta con `this` `undefined` cuando la clase del objeto no lo declara ni lo hereda en la parte de la cadena que la imagen puede seguir.
-- `o["m"]?.()` con clave literal y `o[k]?.()` sobre un tipo de clase ejecutan el método con `this` `undefined`.
+- `o[k]?.()` sobre un tipo de clase ejecuta el método con `this` `undefined`.
+- Un método guardado bajo un nombre que ningún método de la compilación tiene y llamado como `o["cb"]()` se ejecuta con `this` `undefined`.
 - Un método guardado en un campo de función de una clase y llamado como `o.cb?.()` u `o.cb(...xs)` se ejecuta con `this` `undefined`.
 - Las funciones que no son métodos de clase, como las de un literal de objeto, no reciben el objeto como `this`.
 - El número y los tipos de los argumentos de una llamada con spread no se comprueban.

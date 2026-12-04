@@ -114,6 +114,21 @@ public sealed class ExecutionContext : IDisposable
         ReferenceEquals(token, image);
     internal bool IsDisposed => _disposed;
 
+    // RT-97: the one value of each method read in an image, so that reading it again allocates nothing.
+    private ConditionalWeakTable<BytecodeModule, TsFunctionValue?[]>? _methodValues;
+    private Tuple<BytecodeModule, TsFunctionValue?[]>? _lastMethodValues;
+
+    internal TsFunctionValue?[] MethodValues(BytecodeModule module)
+    {
+        var last = _lastMethodValues;
+        if (last != null && ReferenceEquals(last.Item1, module))
+            return last.Item2;
+        var table = LazyInitializer.EnsureInitialized(ref _methodValues)
+            .GetValue(module, static image => new TsFunctionValue?[image.Functions.Length]);
+        _lastMethodValues = Tuple.Create(module, table);
+        return table;
+    }
+
     public long InstructionCount { get; set; }
     public Stack<CallFrame> CallStack { get; } = new();
     public CancellationToken CancellationToken => _cts.Token;
@@ -842,8 +857,13 @@ public sealed partial class Interpreter
                         _ => ReadFieldValue(receiver, fieldName),
                     };
                     // RT-97: a name no field holds may be a method of the receiver's class.
-                    if (loaded is TsVoid && TryReadMethod(receiver, fieldName, module, ctx, out var named))
-                        loaded = named;
+                    if (loaded is TsVoid)
+                    {
+                        if (frame.Function.ReadsMethodsByName && TryReadMethod(receiver, fieldName, module, ctx, out var named))
+                            loaded = named;
+                        else if (receiver is TsFunctionValue { IsMethodValue: true } function && fieldName == "name")
+                            loaded = MethodName(function);
+                    }
                     frame.Push(loaded);
                     break;
                 }
@@ -868,7 +888,8 @@ public sealed partial class Interpreter
                     // Only TsObject gets own-key semantics; preserve the old read/compare
                     // result for other receivers.
                     bool hasField = TryClassAccessor(receiver, fieldName, module, out _) ||
-                        TryFindMethod(receiver, fieldName, module, out _) || (receiver is TsObjectValue objVal
+                        frame.Function.ReadsMethodsByName && TryFindMethod(receiver, fieldName, module, out _) ||
+                        (receiver is TsObjectValue objVal
                         ? objVal.Value.Fields.ContainsKey(fieldName) ||
                             (objVal.Value.NativeStringBacking != null && NativeString.IsVirtualBoxProperty(objVal.Value, fieldName))
                         : receiver is TsSetValue
@@ -1023,7 +1044,7 @@ public sealed partial class Interpreter
                         throw NullishReadError(restReceiver, raw);
                     frame.Push(TryElementAccessor(restReceiver, raw, module, out _, out var restAccessor)
                         ? ReadThroughGetter(restAccessor, restReceiver, module, ctx, frame)
-                        : raw is TsStringValue restName &&
+                        : raw is TsStringValue restName && frame.Function.ReadsMethodsByName &&
                             TryReadMethod(restReceiver, restName.Value, module, ctx, out var restMethod)
                             ? restMethod
                             : ReadObjectRestKey(restReceiver, raw, normalized));
@@ -2026,6 +2047,26 @@ public sealed partial class Interpreter
                             break;
                         }
                     }
+                    // RT-97: the member constants that run on every read or call of a member skip the chain below.
+                    if (calleeName.Length > 0 && calleeName[0] == '\u0001' &&
+                        frame.Function.MemberOperandAt(funcIdx) is { Kind: not MemberOperandKind.Other } member)
+                    {
+                        if (member.Kind == MemberOperandKind.MethodValue)
+                        {
+                            var declared = frame.Pop();
+                            var target = frame.Pop();
+                            frame.Push(ReadMethodValue(member.Member, target, declared, module, ctx, frame));
+                            break;
+                        }
+                        if ((member.Kind == MemberOperandKind.Apply
+                                ? EnterApply(calleeName, argCount, module, ctx, frame)
+                                : ReadInterfaceMember(member, argCount, module, ctx, frame)) is not { } entered)
+                            break;
+                        frame = entered;
+                        bytecode = frame.Function.Instructions;
+                        strings = frame.Function.StringConstants;
+                        continue;
+                    }
                     if (calleeName == BytecodeModule.NativePromiseResolveCallOperand)
                     {
                         if (argCount is not (0 or 1))
@@ -2279,22 +2320,6 @@ public sealed partial class Interpreter
                         strings = frame.Function.StringConstants;
                         continue;
                     }
-                    else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsApply(calleeName))
-                    {
-                        if (EnterApply(calleeName, argCount, module, ctx, frame) is { } applied)
-                        {
-                            frame = applied;
-                            bytecode = frame.Function.Instructions;
-                            strings = frame.Function.StringConstants;
-                            continue;
-                        }
-                    }
-                    else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsMethodValue(calleeName))
-                    {
-                        var declared = frame.Pop();
-                        var receiver = frame.Pop();
-                        frame.Push(ReadMethodValue(calleeName, receiver, declared, module, ctx, frame));
-                    }
                     else if (calleeName.Length > 0 && calleeName[0] == '\u0001' && MethodOperand.IsSpreadSuper(calleeName))
                     {
                         var superArgs = new TsValue[argCount];
@@ -2337,6 +2362,9 @@ public sealed partial class Interpreter
                         break;
                     }
                     var provedTarget = ctx.IsDisposed ? null : module.TaggedReferences?.AtLoad(frame.Function, instructionOffset);
+                    // RT-97: a typed read of a method that the receiver's class answers needs no declared one.
+                    if (provedTarget == null && TryFuseMethodValue(bytecode, strings, module, ctx, frame))
+                        break;
                     if (frame.IsTaggedGetterLookup && provedTarget != null)
                     {
                         // Only this proof-backed getter frame may override a
@@ -2992,7 +3020,7 @@ public sealed partial class Interpreter
                         _ => ReadElementValue(target, index)
                     };
                     // RT-97: as LOAD_FIELD, a key no field holds may name a method.
-                    if (element is TsVoid && index is TsStringValue memberName &&
+                    if (element is TsVoid && index is TsStringValue memberName && frame.Function.ReadsMethodsByName &&
                         TryReadMethod(target, memberName.Value, module, ctx, out var elementMethod))
                         element = elementMethod;
                     frame.Push(element);

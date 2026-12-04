@@ -11,7 +11,7 @@ namespace TypeSharp.Semantics.Binder;
 // RT-97 also uses it to find shared names; `Heritage` is the base written in the source (null without
 // an `extends` clause) and `Methods` the methods declared with a body.
 internal sealed record ClassDeclarationRecord(string Name, TsClassType Type, SourceLocation Location,
-    string? Heritage, IReadOnlySet<string> Methods)
+    string? Heritage, IReadOnlySet<string> Methods, IReadOnlyList<string> InstanceMethods)
 {
     internal bool Extends => Heritage != null;
 }
@@ -35,8 +35,14 @@ internal sealed class ClassNameIndex
             var seen = _names.GetValueOrDefault(declaration.Name);
             _names[declaration.Name] = (seen.Count + 1, seen.Extends || declaration.Extends);
             _types.Add(declaration.Type);
+            _instanceMethods.UnionWith(declaration.InstanceMethods);
         }
     }
+
+    // RT-97: the names a read by name can find a method under.
+    internal bool HasInstanceMethods => _instanceMethods.Count != 0;
+    internal bool IsInstanceMethod(string name) => _instanceMethods.Contains(name);
+    private readonly HashSet<string> _instanceMethods = new(StringComparer.Ordinal);
 
     internal bool IsDeclared(string name) => _names.ContainsKey(name);
     internal bool Declares(TsClassType type) => _types.Contains(type);
@@ -98,7 +104,9 @@ public sealed partial class Binder
         _classDeclarations.TryAdd((name, range.Start.Line, range.Start.Column), new(name, type, range.Start,
             heritage == null ? null : heritage is NamedTypeSyntax named ? named.Name : heritage.GetType().Name,
             members.OfType<MethodDeclarationSyntax>().Where(m => m.Body != null).Select(m => m.Name)
-                .ToHashSet(StringComparer.Ordinal)));
+                .ToHashSet(StringComparer.Ordinal),
+            members.OfType<MethodDeclarationSyntax>().Where(m => m.Body != null && !m.IsStatic && !m.IsPrivateName)
+                .Select(m => m.Name).ToArray()));
 
     // Own or inherited public/protected/`private` instance accessor ("#name" ones are static dispatch only).
     internal static bool HasInstanceAccessors(TsClassType type)

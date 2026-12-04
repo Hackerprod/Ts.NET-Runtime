@@ -54,6 +54,9 @@ internal static class MethodOperand
     internal const string Instance = "\u0001TSNET.RT97/method";
     internal const string Static = "\u0001TSNET.RT97/static";
     internal const string SharedName = "\u0001TSNET.RT97/shared";
+    // Unused constant that marks a function whose reads by name give the methods of a class instance:
+    // images without it read them as before.
+    internal const string ReadsByName = "\u0001TSNET.RT97/reads";
     // The name and first constant of the function that lists the classes a module declares. Each other
     // constant is a kind below followed by the class name.
     internal const string ClassTable = "\u0001TSNET.RT97/classes";
@@ -102,6 +105,16 @@ internal static class MethodOperand
     internal static bool TryParseMethodValue(string operand, out string member)
     {
         member = IsMethodValue(operand) ? operand[MethodValuePrefix.Length..] : "";
+        return member.Length != 0;
+    }
+    // The CALL target of a read of an interface method as a value: the prefix and the member name. Its
+    // argument is the receiver, which is the value when it cannot tell whether it has the member.
+    internal const string InterfaceReadPrefix = "\u0001TSNET.RT97/iface/";
+    internal static string InterfaceRead(string member) => InterfaceReadPrefix + member;
+    internal static bool IsInterfaceRead(string operand) => operand.StartsWith(InterfaceReadPrefix, StringComparison.Ordinal);
+    internal static bool TryParseInterfaceRead(string operand, out string member)
+    {
+        member = IsInterfaceRead(operand) ? operand[InterfaceReadPrefix.Length..] : "";
         return member.Length != 0;
     }
     // The CALL target of `x.m?.(...)` and `x.m(...xs)`: the receiver, the member value read from it
@@ -449,6 +462,8 @@ public sealed class Instruction
     internal bool AllowOrdinaryIndexKey { get; init; }
     internal bool AllowOrdinaryOwnDelete { get; init; }
     internal bool IsOrdinaryIn { get; init; }
+    // RT-97: a LOAD_FIELD of a member the source reads, declared with a type a function can have.
+    internal bool ReadsMember { get; init; }
     public Opcode Opcode { get; }
     public int Operand0 { get; set; }
     public int Operand1 { get; set; }
@@ -542,6 +557,9 @@ public sealed class FunctionIR
     internal string? AccessorMark { get; set; }
     internal bool IsStaticMethod { get; set; }
     internal bool IsSharedNameMethod { get; set; }
+    // RT-97: reads of this function by a computed key, and whether it carries the by-name read mark.
+    internal bool ReadsComputedKey { get; set; }
+    internal bool ReadsMethodsByName { get; set; }
     internal bool IsInstanceMethod { get; set; }
     // RT-97: the class entries of the module's class table function; null for every other function.
     internal IReadOnlyList<string>? ClassTable { get; set; }

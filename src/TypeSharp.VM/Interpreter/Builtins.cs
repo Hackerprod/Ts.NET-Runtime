@@ -214,7 +214,7 @@ public static class Builtins
             ["console::error"] = args => { Console.Error.WriteLine(string.Join(" ", args.Select(FormatConsoleArgument))); return TsValue.Void; },
             ["console::warn"] = args => { Console.Error.WriteLine(string.Join(" ", args.Select(FormatConsoleArgument))); return TsValue.Void; },
 
-            ["JSON::stringify"] = args => args.Length == 0 || args[0] is TsVoid
+            ["JSON::stringify"] = args => args.Length == 0 || args[0] is TsVoid or TsFunctionValue { IsMethodValue: true }
                 ? TsValue.Void
                 : TsValue.FromString(JsonStringify(args[0])),
             [NativeJsonParse.Name] = NativeJsonParse.Standalone,
@@ -1472,6 +1472,8 @@ public static class Builtins
     {
         TsVoid => null,
         TsNull => null,
+        // RT-97: JSON has no functions; a method read as a value is left out of objects, as by node.
+        TsFunctionValue { IsMethodValue: true } => null,
         TsBoolValue boolean => boolean.Value,
         TsInt32Value number => number.Value,
         TsInt64Value number => number.Value,
@@ -1499,7 +1501,7 @@ public static class Builtins
             double.IsNaN(timestamp) ? null : new NativeDateJson(NativeDate.FormatIso(timestamp)),
         TsObjectValue obj => ConvertComposite(obj.Value, ancestors, depth, () =>
         {
-            var members = obj.Value.Fields.Where(pair => pair.Value is not TsVoid &&
+            var members = obj.Value.Fields.Where(pair => pair.Value is not (TsVoid or TsFunctionValue { IsMethodValue: true }) &&
                 !ErrorMembers.IsHiddenKey(obj.Value, pair.Key)).ToDictionary(
                 pair => pair.Key,
                 pair => ToJsonCompatible(pair.Value, ancestors, depth + 1),

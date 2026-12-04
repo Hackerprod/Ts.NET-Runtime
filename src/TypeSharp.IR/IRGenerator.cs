@@ -190,6 +190,8 @@ public sealed partial class IRGenerator
                 .Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
         else if (_accessorClassBases.Count != 0)
             module.ClassBases = _accessorClassBases.Select(pair => new ClassBaseIR(pair.Key, pair.Value)).ToArray();
+        foreach (var function in module.Functions)
+            function.ReadsMethodsByName = ReadsMethodsByName(function);
         // Appended last, so that no proof ordinal moves.
         if (_classTable.Count != 0)
             module.AddFunction(GenerateClassTable());
@@ -197,6 +199,37 @@ public sealed partial class IRGenerator
             module.DeclaredClasses = sourceFile.InstanceofDeclarations.Select(symbol =>
                 new DeclaredClassIR(symbol.Name, _declaredClassConstructors.GetValueOrDefault(symbol))).ToArray();
         return module;
+    }
+
+    // RT-97: whether a function reads by name something that can be a method of a class of the
+    // compilation, or has a `?.()` or spread call on a member.
+    private bool ReadsMethodsByName(FunctionIR function) =>
+        function.ReadsComputedKey && _classNames.HasInstanceMethods ||
+        function.Blocks.Any(block => block.Instructions.Any(instruction => instruction.Opcode switch
+        {
+            Opcode.LoadField => instruction.ReadsMember && instruction.OperandObject is string name &&
+                _classNames.IsInstanceMethod(name),
+            Opcode.HasFieldLiteral => instruction.OperandObject is string key && _classNames.IsInstanceMethod(key),
+            Opcode.LoadObjectRestKey => _classNames.HasInstanceMethods,
+            Opcode.Call => instruction.OperandObject is string target && MethodOperand.IsApply(target),
+            _ => false
+        }));
+
+    private static bool MayHoldFunction(TsType type) => type switch
+    {
+        TsNullableType nullable => MayHoldFunction(nullable.ElementType),
+        TsUnionType union => union.Types.Any(MayHoldFunction),
+        TsInterfaceType shape => shape.Name == "Function",
+        TsPrimitiveType or TsLiteralType or TsEnumType or TsArrayType or TsTupleType or TsMapType or TsSetType or
+            TsPromiseType or TsClassType or TsRecordType or TsNullType or TsUndefinedType => false,
+        _ => true
+    };
+
+    // A read by a key that can spell a method: a literal that names one, or any key that is not a number.
+    private void NoteElementRead(BoundNode key)
+    {
+        if (key is BoundLiteralExpression { Value: string name } ? _classNames.IsInstanceMethod(name) : !key.Type.IsNumeric)
+            _currentFunction!.ReadsComputedKey = true;
     }
 
     private void VerifyErrorConstructions(BoundSourceFile source, ModuleIR module)
@@ -3476,6 +3509,18 @@ public sealed partial class IRGenerator
             GenerateMethodApply(call, applied, receiverSlot, hasSpread);
             return;
         }
+        // RT-97: as is `x["m"](...)`, written with any of those, when `m` names a method.
+        if (call.Callee is BoundIndexExpression element && NamesMethod(element))
+        {
+            GenerateElementApply(call, element, receiverSlot, keySlot, hasSpread);
+            return;
+        }
+        // RT-97: a call written over `x.h!` or `(x.h as F)` reads the member on `x` like `x.h()`.
+        if (AssertedMember(call.Callee) is { } asserted)
+        {
+            GenerateMethodApply(call, asserted, receiverSlot, hasSpread);
+            return;
+        }
         if (call.IsNullConditional)
         {
             GenerateOptionalCall(call, receiverSlot, keySlot);
@@ -4244,7 +4289,8 @@ public sealed partial class IRGenerator
             // This call already guarded an optional receiver; look up the
             // callable on the capture, not via the detached value shortcut.
             EmitLoadLocal(receiverSlot);
-            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
+            _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member))
+            { ReadsMember = true });
         }
         else
             GenerateMemberAccess((BoundMemberAccessExpression)call.Callee, receiverSlot);
@@ -4309,7 +4355,8 @@ public sealed partial class IRGenerator
         {
             // The extra receiver produces the member value, leaving the
             // original receiver underneath for the existing Call adapter.
-            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, member.Member.Name));
+            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, member.Member.Name)
+            { ReadsMember = true });
             EmitMemberReferenceInvocation(call.Arguments, InvokeSetMemberReference);
         }
         else
@@ -4507,6 +4554,7 @@ public sealed partial class IRGenerator
 
     private void GenerateIndex(BoundIndexExpression index, int? objectSlot = null, int? indexSlot = null, bool allowMapDispatch = true, bool ordinaryKey = false)
     {
+        NoteElementRead(index.Index);
         GenerateExpressionOrLoadCaptured(index.Object, objectSlot);
         if (!index.IsNullConditional)
         {
@@ -4922,9 +4970,15 @@ public sealed partial class IRGenerator
             return;
         }
 
-        if (member.Member is not (FieldSymbol or PropertySymbol) && !IsInterfaceMethodRead(member) &&
-            !nativeSetMember && !nativeStringMember && !nativeMapMember && !nativeDateMember)
+        bool native = nativeSetMember || nativeStringMember || nativeMapMember || nativeDateMember;
+        if (member.Member is not (FieldSymbol or PropertySymbol) && !IsInterfaceMethodRead(member) && !native)
             return;
+        var read = !native && IsInterfaceMethodRead(member)
+            ? new Instruction(Opcode.Call, 0, 1, MethodOperand.InterfaceRead(GetRuntimeFieldName(member.Member)))
+            : new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member))
+            {
+                ReadsMember = member.Member is not (FieldSymbol or PropertySymbol) || MayHoldFunction(member.Member.Type)
+            };
 
         if (member.IsNullConditional)
         {
@@ -4948,14 +5002,14 @@ public sealed partial class IRGenerator
 
             _currentBlock = loadBlock;
             _currentBlock.Instructions.Add(new Instruction(Opcode.Pop)); // duplicated obj
-            _currentBlock.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
+            _currentBlock.Instructions.Add(read);
             EmitBranch(endBlock.Id);
 
             _currentBlock = endBlock;
             return;
         }
 
-        _currentBlock!.Instructions.Add(new Instruction(Opcode.LoadField, 0, 0, GetRuntimeFieldName(member.Member)));
+        _currentBlock!.Instructions.Add(read);
     }
 
     // RT-97: a member that can be a method of the receiver: an instance method of a script class, or
@@ -4968,7 +5022,11 @@ public sealed partial class IRGenerator
             member.Member is not (FieldSymbol { IsStatic: false } or PropertySymbol { IsStatic: false } or
                 MethodSymbol { IsStatic: false, DeclaringClassName: null }))
             return false;
-        var type = member.Object.Type;
+        return MayHaveMethods(member.Object.Type);
+    }
+
+    private static bool MayHaveMethods(TsType type)
+    {
         while (type is TsNullableType nullable) type = nullable.ElementType;
         if (type is TsGenericType generic) type = generic.Definition;
         return type is TsAnyType or TsInterfaceType or TsUnionType or TsTypeParameter or TsIntersectionType;
@@ -4977,14 +5035,71 @@ public sealed partial class IRGenerator
     private void GenerateMethodApply(BoundCallExpression call, BoundMemberAccessExpression member,
         int? receiverSlot, bool hasSpread)
     {
+        // A variable or `this` is read twice; any other receiver is evaluated once into a temporary.
+        if (receiverSlot is null && member.Object is BoundThisExpression or
+            BoundVariableExpression { Symbol: not (ClassSymbol or FunctionSymbol) })
+        {
+            GenerateExpression(member.Object);
+            GenerateMemberAccess(member);
+        }
+        else
+        {
+            int receiver = receiverSlot ?? _tempCounter++;
+            if (receiverSlot is null)
+            {
+                GenerateExpression(member.Object);
+                EmitStoreLocal(receiver);
+            }
+            EmitLoadLocal(receiver);
+            GenerateMemberAccess(member, receiver);
+        }
+        GenerateApply(call, hasSpread);
+    }
+
+    // The field or property under the type assertions a callee is written with, when the compilation
+    // has methods it can hold. These assertions emit nothing.
+    private BoundMemberAccessExpression? AssertedMember(BoundNode callee)
+    {
+        if (!_classNames.HasInstanceMethods || callee is not BoundCastExpression)
+            return null;
+        while (callee is BoundCastExpression { TruncatesToInteger: false, RequiresNonNullish: false, CoercesToBigInt: false } cast)
+            callee = cast.Operand;
+        return callee is BoundMemberAccessExpression
+        {
+            IsNullConditional: false, Member: FieldSymbol { IsStatic: false } or PropertySymbol { IsStatic: false },
+            Object: not (BoundSuperExpression or BoundVariableExpression { Symbol: ClassSymbol or LocalSymbol { ClassValue: not null } })
+        } member && (member.Object.Type is TsClassType or TsNullableType { ElementType: TsClassType } ||
+            MayHaveMethods(member.Object.Type)) ? member : null;
+    }
+
+    private bool NamesMethod(BoundIndexExpression element)
+    {
+        if (element is not { IsMapStorage: false, Index: BoundLiteralExpression { Value: string name } } ||
+            !_classNames.IsInstanceMethod(name) ||
+            element.Object is BoundVariableExpression { Symbol: ClassSymbol or LocalSymbol { ClassValue: not null } })
+            return false;
+        var type = element.Object.Type;
+        while (type is TsNullableType nullable) type = nullable.ElementType;
+        return type is TsClassType || MayHaveMethods(type);
+    }
+
+    private void GenerateElementApply(BoundCallExpression call, BoundIndexExpression element, int? receiverSlot,
+        int? keySlot, bool hasSpread)
+    {
         int receiver = receiverSlot ?? _tempCounter++;
         if (receiverSlot is null)
         {
-            GenerateExpression(member.Object);
+            GenerateExpression(element.Object);
             EmitStoreLocal(receiver);
         }
         EmitLoadLocal(receiver);
-        GenerateMemberAccess(member, receiver);
+        GenerateIndex(element, receiver, keySlot, allowMapDispatch: false);
+        GenerateApply(call, hasSpread);
+    }
+
+    // The receiver and the value read from it are on the stack.
+    private void GenerateApply(BoundCallExpression call, bool hasSpread)
+    {
         BasicBlock? end = null;
         if (call.IsNullConditional)
         {

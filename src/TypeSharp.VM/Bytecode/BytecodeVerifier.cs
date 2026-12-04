@@ -537,6 +537,8 @@ public static partial class BytecodeVerifier
                         : MethodOperand.TryParseSpreadSuper(function.StringConstants[index], out _) ||
                             MethodOperand.TryParseMethodValue(function.StringConstants[index], out _)
                             ? ReadInt32(code, offset + 4) == 2
+                            : MethodOperand.TryParseInterfaceRead(function.StringConstants[index], out _)
+                            ? ReadInt32(code, offset + 4) == 1
                             : MethodOperand.IsApply(function.StringConstants[index])
                             ? (function.StringConstants[index] == MethodOperand.ApplySpread
                                 ? ReadInt32(code, offset + 4) == 3 : ReadInt32(code, offset + 4) >= 2)

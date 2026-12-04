@@ -28,10 +28,20 @@ public sealed class BytecodeFunction
     internal bool IsMarkedStaticMethod => (MethodMarks & 2) != 0;
     internal bool IsMarkedSharedNameMethod => (MethodMarks & 4) != 0;
     internal bool IsMarkedInstanceMethod => (MethodMarks & 8) != 0;
+    internal bool ReadsMethodsByName => (MethodMarks & 16) != 0;
     private int MethodMarks => _methodMarks != 0 ? _methodMarks : _methodMarks = 1 |
         (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.Static) >= 0 ? 2 : 0) |
         (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.SharedName) >= 0 ? 4 : 0) |
-        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.Instance) >= 0 ? 8 : 0);
+        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.Instance) >= 0 ? 8 : 0) |
+        (Array.IndexOf(StringConstants, TypeSharp.IR.MethodOperand.ReadsByName) >= 0 ? 16 : 0);
+    // RT-97: the parsed member operands of the constants, filled as their CALLs run.
+    private MemberOperand?[]? _memberOperands;
+    internal MemberOperand MemberOperandAt(int constant)
+    {
+        var operands = _memberOperands ?? LazyInitializer.EnsureInitialized(ref _memberOperands,
+            () => new MemberOperand?[StringConstants.Length]);
+        return operands[constant] ??= MemberOperand.Parse(StringConstants[constant]);
+    }
 
     public BytecodeFunction(string name, byte[] instructions, int parameterCount, int localCount,
         bool isAsync, string[] stringConstants, long[] integerConstants, double[] doubleConstants,
@@ -50,6 +60,38 @@ public sealed class BytecodeFunction
         DoubleConstants = doubleConstants;
         DecimalConstants = decimalConstants ?? Array.Empty<decimal>();
         OperandStackCapacity = operandStackCapacity;
+    }
+}
+
+internal enum MemberOperandKind { Other, MethodValue, InterfaceRead, Apply }
+
+// RT-97: what the CALL of a reserved member constant does, and the last method its site selected for
+// a receiver class of an image.
+internal sealed class MemberOperand
+{
+    private static readonly MemberOperand None = new(MemberOperandKind.Other, "");
+    internal MemberOperandKind Kind { get; }
+    internal string Member { get; }
+    internal sealed record Selection(ClassMethods Image, string Type, int Ordinal);
+    private Selection? _last;
+
+    private MemberOperand(MemberOperandKind kind, string member) { Kind = kind; Member = member; }
+
+    internal static MemberOperand Parse(string constant) =>
+        MethodOperand.TryParseMethodValue(constant, out var value) ? new(MemberOperandKind.MethodValue, value)
+        : MethodOperand.TryParseInterfaceRead(constant, out var read) ? new(MemberOperandKind.InterfaceRead, read)
+        : MethodOperand.IsApply(constant) ? new(MemberOperandKind.Apply, "")
+        : None;
+
+    // The function ordinal of the member in the class of `type`, or -1.
+    internal int Select(ClassMethods image, string type)
+    {
+        var last = Volatile.Read(ref _last);
+        if (last != null && ReferenceEquals(last.Image, image) && ReferenceEquals(last.Type, type))
+            return last.Ordinal;
+        int ordinal = image.For(type).Methods.TryGetValue(Member, out int found) ? found : -1;
+        Volatile.Write(ref _last, new(image, type, ordinal));
+        return ordinal;
     }
 }
 
@@ -484,6 +526,8 @@ public static class BytecodeCompiler
             stringConstants = [.. stringConstants, MethodOperand.SharedName];
         if (function.IsInstanceMethod)
             stringConstants = [.. stringConstants, MethodOperand.Instance];
+        if (function.ReadsMethodsByName)
+            stringConstants = [.. stringConstants, MethodOperand.ReadsByName];
         if (function.ClassTable is { } classes)
             stringConstants = [MethodOperand.ClassTable, .. classes];
         var intConstants = Array.Empty<long>();
