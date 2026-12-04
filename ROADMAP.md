@@ -92,16 +92,17 @@ Prioridad: cerrar los pendientes que detectó el validador del Game Coordinator 
 | 84 | RT-90 | **Abierto:** un mapped type sobre un parámetro de tipo acepta cualquier valor | Los valores incorrectos no se diagnostican. |
 | 85 | RT-91 | **Abierto:** `type` e `interface` declarados dentro de una función no se parsean | Es un error de sintaxis. |
 | 86 | RT-92 | **Abierto:** `readonly` se salta con `r["v"] = ...`, con desestructuración y con `delete` |  |
-| 87 | RT-93 | **Abierto:** asignar entre interfaces recursivas isomorfas desborda la pila del compilador | `StackOverflowException`, que cierra el proceso. |
+| 87 | RT-93 | **Cerrado en este alcance:** comprobar tipos recursivos contra una interfaz termina | Antes, `StackOverflowException`, que cerraba el proceso. Ver [`member-calls.md`](docs/member-calls.md). |
 | 88 | RT-94 | **Cerrado en este alcance:** `c.run?.()` sobre un método de clase lo ejecuta con `this`, igual que el spread `c.run(...xs)` | Ver los límites en [`member-calls.md`](docs/member-calls.md). |
 | 89 | RT-95 | **Abierto:** `for...of` sobre un arreglo mutado desde `any` difiere de node | El recorrido no ve los cambios como node. |
 | 90 | RT-96 | **Abierto:** `"" + arreglo` de `JSON.parse` imprime el nombre de un tipo .NET | node imprime los elementos unidos por comas. |
-| 91 | RT-97 | **Cerrado en este alcance:** una llamada ejecuta el método del receptor, por nombre, tipada o como valor, `super.m()` el de la base y un campo que redeclara un método heredado lo sustituye; declarar como método un campo heredado es `TS2425` | `const b: B = new D(); b.m()` ejecuta el campo `m` de `D`, como node. Sin opcode ni versión de imagen nuevos; hay que recompilar. Los límites, entre ellos que `this.m = f` sobre un método no redeclarado no se ve en una llamada tipada, están en [`member-calls.md`](docs/member-calls.md). |
+| 91 | RT-97 | **Cerrado en este alcance:** una llamada ejecuta el método del receptor, por nombre, tipada o como valor, `super.m()` el de la base y un campo que redeclara un método heredado lo sustituye; declarar como método un campo heredado es `TS2425` | `const b: B = new D(); b.m()` ejecuta el campo `m` de `D`, como node. Sin opcode ni versión de imagen nuevos; hay que recompilar. Los límites, entre ellos que sobre nombres de clase repetidos se ejecuta el método y que `(b as any).m = f` sobre un método no redeclarado no se ve en una llamada tipada, están en [`member-calls.md`](docs/member-calls.md). |
 | 92 | RT-98 | **Abierto:** `JSON.stringify` expone los campos `#privados`, `delete` de una clave ausente da `false` y de dos clases locales homónimas se ejecutan los miembros de una sola | Las homónimas con accesores ya son error desde RT-87. |
 | 93 | RT-99 | **Abierto:** un miembro numérico sin asignar leído desde un método que el constructor base llama de forma virtual se comporta como `0` | `this.n + 1` da `1` y `typeof this.n` `'number'`; node da `NaN` y `'undefined'`. |
 | 94 | RT-100 | **Abierto:** `e.constructor === Failure` es `false` | node da `true`. |
 | 95 | RT-101 | **Abierto:** `String(e)` ignora el `toString` de una subclase de `Error` | Da `Name: message`, también en una plantilla, aunque `e.toString()` ejecute el de la clase; node usa el de la clase en los tres casos. |
 | 96 | RT-102 | **Abierto:** llamar a un campo `#privado` que guarda una función, `this.#f()`, lanza `TypeError: #f is not a function` | node ejecuta la función; leerla antes en una variable y llamarla funciona. |
+| 97 | RT-103 | **Abierto:** `this.m = f` o `b.m = f` sobre un método, con tipo de clase, se ignora | No se guarda: las llamadas y las lecturas, también por `any`, siguen dando el método; node ejecuta `f`. `(this as any).m = f` sí se guarda. |
 
 ## Integración y estado comprobado
 
