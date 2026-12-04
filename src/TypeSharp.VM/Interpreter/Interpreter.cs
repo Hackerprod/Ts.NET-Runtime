@@ -189,6 +189,31 @@ public sealed class ExecutionContext : IDisposable
         CancellationToken.ThrowIfCancellationRequested();
     }
 
+    // RT-85: whether `bytes` more fit in the quota, asked before allocating them.
+    internal void EnsureAllocatable(long bytes)
+    {
+        long limit = Math.Min(Heap.MaxBytes, Limits.MaximumMemoryBytes);
+        long used = Heap.LogicalBytes;
+        long pending = checked(PendingNativeStringBytes + PendingBigIntBytes + PendingUint8ArrayBytes);
+        if (used > limit || pending > limit - used || bytes > limit - used - pending)
+            throw new InvalidOperationException("Memory limit exceeded while materializing values");
+    }
+
+    internal void Charge(long bytes)
+    {
+        EnsureAllocatable(bytes);
+        Heap.AccountNativeBytes(bytes);
+    }
+
+    // Instructions for the elements a native loop is about to visit.
+    internal void Debit(long work)
+    {
+        CheckCancellation();
+        if (InstructionCount > Limits.MaximumInstructions || work > Limits.MaximumInstructions - InstructionCount)
+            throw new InvalidOperationException("Execution limit exceeded");
+        InstructionCount += work;
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -1019,13 +1044,25 @@ public sealed partial class Interpreter
                     // RT-61: a string, Set, Map or typed-array source is iterated like `[...source]`; a
                     // non-iterable (5, {}, true) throws a script TypeError.
                     if (source is not TsArrayValue arrayValue)
-                        arrayValue = new TsArrayValue(MaterializeIterable(source, module, ctx, frame));
+                    {
+                        arrayValue = new TsArrayValue(MaterializeIterable(source, module, ctx, frame, ordinary: true));
+                        if (start <= 0) // the fresh array is already the whole rest
+                        {
+                            frame.Push(arrayValue);
+                            break;
+                        }
+                    }
                     // Allocate only the observable suffix; do not retain a backing
                     // array or expose host collections through the rest binding.
                     int first = Math.Clamp(start, 0, arrayValue.Value.Count);
-                    var suffix = ctx.Heap.AllocateArray(arrayValue.Value.Count - first);
-                    for (int i = first; i < arrayValue.Value.Count; i++)
-                        suffix.Add(arrayValue.Value.Get(i));
+                    int remaining = arrayValue.Value.Count - first;
+                    ctx.Debit(remaining);
+                    var suffix = ctx.Heap.AllocateArray(remaining);
+                    for (int i = 0; i < remaining; i++)
+                    {
+                        CheckpointCancellation(ctx, i);
+                        suffix.Add(arrayValue.Value.Get(first + i));
+                    }
                     frame.Push(new TsArrayValue(suffix));
                     break;
                 }
@@ -2128,7 +2165,7 @@ public sealed partial class Interpreter
                     }
                     else if (calleeName == DateMemberOperand.InvokeSelected)
                     {
-                        var positional = ToArgumentArray(frame.Pop());
+                        var positional = ToArgumentArray(frame.Pop(), ctx);
                         var selected = frame.Pop();
                         var receiver = frame.Pop();
                         // Existing mutators and strict own-callable dispatch
@@ -2140,7 +2177,7 @@ public sealed partial class Interpreter
                     }
                     else if (calleeName == DateMemberOperand.Invoke)
                     {
-                        var positional = ToArgumentArray(frame.Pop());
+                        var positional = ToArgumentArray(frame.Pop(), ctx);
                         var selected = frame.Pop();
                         var receiver = frame.Pop();
                         // This adapter never re-reads the property. A managed
@@ -2160,7 +2197,7 @@ public sealed partial class Interpreter
                     }
                     else if (calleeName == TypeSharp.IR.BigIntValueOperand.Invoke)
                     {
-                        var positional = ToArgumentArray(frame.Pop());
+                        var positional = ToArgumentArray(frame.Pop(), ctx);
                         var selected = frame.Pop();
                         var receiver = frame.Pop();
                         if (selected is not TsFunctionValue)
@@ -2177,7 +2214,7 @@ public sealed partial class Interpreter
                         var root = frame.Pop();
                         if (ctx.IsDisposed || !ReferenceEquals(root, NativeString.Root) || packed is not TsArrayValue)
                             throw NativeString.ReceiverError();
-                        var backing = (TsStringValue)InvokeStringValue(ToArgumentArray(packed), module, ctx, frame);
+                        var backing = (TsStringValue)InvokeStringValue(ToArgumentArray(packed, ctx), module, ctx, frame);
                         NativeString.Conversion.CheckActiveSpace(ctx, 192 + 2L * backing.Value.Length);
                         frame.Push(TsValue.FromObject(ctx.Heap.AllocateNativeString(backing, ctx.MathIdentity)));
                     }
@@ -2196,7 +2233,7 @@ public sealed partial class Interpreter
                                 NativeRegex.InvokeMemberReference => "RegExp member-reference call requires three operands",
                                 _ => "String member-reference call requires three operands",
                             });
-                        var positional = ToArgumentArray(frame.Pop());
+                        var positional = ToArgumentArray(frame.Pop(), ctx);
                         var callable = frame.Pop();
                         var receiver = frame.Pop();
                         if (calleeName == NativeString.InvokeMemberReference && IsLiveStringBox(receiver, ctx))
@@ -2221,7 +2258,7 @@ public sealed partial class Interpreter
                     {
                         if (argCount != 1)
                             throw new InvalidOperationException("Packed native Array call requires one operand");
-                        var positional = ToArgumentArray(frame.Pop());
+                        var positional = ToArgumentArray(frame.Pop(), ctx);
                         if (calleeName == PackedArrayFromCall)
                             frame.Push(ExecuteHigherOrderIntrinsic("Array::from", positional, module, ctx, frame));
                         else if (Builtins.TryGet("Array::ctor", out var arrayConstructor))
@@ -2290,7 +2327,7 @@ public sealed partial class Interpreter
                         for (int i = argCount - 1; i >= 0; i--)
                             directArgs[i] = frame.Pop();
                         if (calleeName[0] == '\u0001')
-                            directArgs = SpreadSuperArguments(calleeName, directArgs);
+                            directArgs = SpreadSuperArguments(calleeName, directArgs, ctx);
                         // RT-87: a typed accessor call on an instance of a subclass that redeclares it.
                         if (module.Accessors.Overridden is { } overridden && overridden[calleeIdx] is { } declared &&
                             argCount > 0 && module.Accessors.TryOverride(declared, calleeIdx, directArgs[0], out int redirected))
@@ -2343,7 +2380,7 @@ public sealed partial class Interpreter
                         var superArgs = new TsValue[argCount];
                         for (int i = argCount - 1; i >= 0; i--)
                             superArgs[i] = frame.Pop();
-                        frame.Push(InvokeSpreadSuperWithoutFunction(calleeName, superArgs, module));
+                        frame.Push(InvokeSpreadSuperWithoutFunction(calleeName, superArgs, module, ctx));
                     }
                     else if (MethodOperand.IsSuper(calleeName))
                     {
@@ -2451,7 +2488,7 @@ public sealed partial class Interpreter
                     var argumentArray = frame.Pop();
                     var calleeValue = frame.Pop();
                     if (calleeValue is not TsFunctionValue) throw NotAFunctionError(calleeValue);
-                    frame.Push(InvokeCallable(calleeValue, ToArgumentArray(argumentArray), module, ctx, frame));
+                    frame.Push(InvokeCallable(calleeValue, ToArgumentArray(argumentArray, ctx), module, ctx, frame));
                     break;
                 }
 
@@ -2477,7 +2514,7 @@ public sealed partial class Interpreter
 
                 case Opcodes.GCallMember:
                 {
-                    var positional = ToArgumentArray(frame.Pop());
+                    var positional = ToArgumentArray(frame.Pop(), ctx);
                     var callable = frame.Pop();
                     var receiver = frame.Pop();
                     var intrinsicReceiver = receiver is TsGeneratorValue native && native.Frame?.Function.IsAsync != true
@@ -2943,7 +2980,7 @@ public sealed partial class Interpreter
                     if (target is not TsArrayValue arrayValue)
                         throw new InvalidOperationException("Array spread requires an array target");
                     arrayValue.Value.ChargeGrowthTo(ctx.Heap);
-                    AppendSpread(arrayValue.Value, MaterializeIterable(source, module, ctx, frame));
+                    AppendSpread(arrayValue.Value, source, module, ctx, frame);
                     ctx.CheckMemory();
                     break;
                 }
@@ -2957,7 +2994,7 @@ public sealed partial class Interpreter
                     if (source is TsGeneratorValue)
                         throw Builtins.ArrayScriptError("TypeError",
                             "for...of over a generator is not supported yet; use [...generator] or Array.from(generator)");
-                    frame.Push(new TsArrayValue(MaterializeIterableValues(source)));
+                    frame.Push(new TsArrayValue(MaterializeForOf(source, ctx)));
                     break;
                 }
 
@@ -2968,7 +3005,7 @@ public sealed partial class Interpreter
                     var operand = frame.Pop();
                     if (iterOp == 0)
                     {
-                        frame.Push(operand is TsGeneratorValue ? operand : new TsGeneratorValue(MaterializeIterableValues(operand)));
+                        frame.Push(operand is TsGeneratorValue ? operand : new TsGeneratorValue(MaterializeForOf(operand, ctx)));
                         break;
                     }
                     if (operand is not TsGeneratorValue iterator)
@@ -3523,7 +3560,7 @@ public sealed partial class Interpreter
         if (name == NativeMap.IsReceiver) return new TsBoolValue(frame.Pop() is TsMapValue);
         if (name == NativeMap.InvokeMemberReference)
         {
-            var args = ToArgumentArray(frame.Pop());
+            var args = ToArgumentArray(frame.Pop(), ctx);
             var callable = frame.Pop();
             if (frame.Pop() is not TsMapValue map) throw NativeMap.TypeError("Receiver is not a Map");
             return InvokeMapMember(map, callable, args, module, ctx, frame);
@@ -3587,14 +3624,14 @@ public sealed partial class Interpreter
 
     // Array members that take callbacks execute here, where the interpreter
     // can re-enter script functions for each element.
-    // Local Array.from coercion. Compare exact integral/decimal carriers before narrowing;
-    // this policy must not change spread, for-of, Number(), or object property defaults.
-    private static int ArrayFromLength(TsValue value)
+    // Array-like length coercion of Array.from, spread, array rest and for-of. Compare exact
+    // integral/decimal carriers before narrowing; Number() and object property defaults differ.
+    internal static int ArrayFromLength(TsValue value, string operation = "Array.from")
     {
-        static TsThrownException TooLong() =>
-            Builtins.ArrayScriptError("RangeError", "Array.from length exceeds the supported range");
+        TsThrownException TooLong() =>
+            Builtins.ArrayScriptError("RangeError", $"{operation} length exceeds the supported range");
 
-        static int FromBinary64(double number)
+        int FromBinary64(double number)
         {
             if (double.IsNaN(number) || number <= 0)
                 return 0;
@@ -3616,7 +3653,7 @@ public sealed partial class Interpreter
             _ => 0
         };
 
-        static int DecimalLength(decimal number)
+        int DecimalLength(decimal number)
         {
             if (number <= 0)
                 return 0;
@@ -3699,9 +3736,15 @@ public sealed partial class Interpreter
                 throw Builtins.ArrayScriptError("TypeError", "Array.from source is null or undefined");
 
             var thisArg = args.Length > 2 ? args[2] : TsValue.Void;
-            var result = new TsArray();
+            // RT-85: every result belongs to the ledger and a known length is paid before it is built.
+            TsArray result = null!;
+            void Start(int length) => result = ctx.Heap.AllocateNativeArray(length);
+            TsValue Finish() => new TsArrayValue(result);
+            // A mapper may be a native that runs no instruction, and a live source may grow under it.
             void AddMapped(TsValue value, int index)
             {
+                ctx.Debit(1);
+                ctx.CheckMemory();
                 result.Add(mapFn is null ? value :
                     InvokeCallable(mapFn, [value, TsValue.FromInt32(index)], module, ctx, frame, thisArg));
             }
@@ -3717,53 +3760,66 @@ public sealed partial class Interpreter
 
                 // Only a supported ordinary function uses live indexed reads. Preserve
                 // the historical snapshot before invoking a supplied null or class guard.
-                if (mapFn is null || hasLiveMapper)
+                if (hasLiveMapper)
                 {
+                    Start(length);
                     for (int i = 0; i < length; i++)
                         AddMapped(ReadField(i), i);
+                    return Finish();
                 }
-                else
+
+                ctx.Debit(length);
+                var snapshot = ctx.Heap.AllocateNativeArray(length);
+                for (int i = 0; i < length; i++)
                 {
-                    var snapshot = new TsArray();
-                    for (int i = 0; i < length; i++)
-                        snapshot.Add(ReadField(i));
-                    for (int i = 0; i < snapshot.Count; i++)
-                        AddMapped(snapshot.Get(i), i);
+                    CheckpointCancellation(ctx, i);
+                    snapshot.Add(ReadField(i));
                 }
-                return new TsArrayValue(result);
+                if (mapFn is null)
+                    return new TsArrayValue(snapshot);
+                Start(0);
+                for (int i = 0; i < snapshot.Count; i++)
+                    AddMapped(snapshot.Get(i), i);
+                return Finish();
             }
 
             if (source is TsBoolValue or TsInt32Value or TsInt64Value or TsUInt64Value
                 or TsFloat32Value or TsFloat64Value or TsDecimalValue or TsBigIntValue)
-                return new TsArrayValue(result);
+            {
+                Start(0);
+                return Finish();
+            }
 
             if (hasLiveMapper)
             {
                 switch (source)
                 {
                     case TsArrayValue arrayValue:
+                        Start(arrayValue.Value.Count);
                         for (int i = 0; i < arrayValue.Value.Count; i++)
                             AddMapped(arrayValue.Value.Get(i), i);
-                        return new TsArrayValue(result);
+                        return Finish();
                     case TsUint8ArrayValue bytesValue:
+                        Start(bytesValue.Length);
                         for (int i = 0; i < bytesValue.Length; i++)
                             AddMapped(TsValue.FromInt32(bytesValue.Get(i)), i);
-                        return new TsArrayValue(result);
+                        return Finish();
                     case TsMapValue mapValue:
                     {
                         var map = mapValue.Value;
+                        Start(map.Count);
                         var cursor = map.BeginForEach();
                         try
                         {
                             int index = 0;
                             while (map.TryReadForEachEntry(cursor, out var entry))
                             {
-                                var pair = new TsArray(2);
+                                var pair = ctx.Heap.AllocateNativeArray(2);
                                 pair.Add(entry.Key);
                                 pair.Add(entry.Value);
                                 AddMapped(new TsArrayValue(pair), index++);
                             }
-                            return new TsArrayValue(result);
+                            return Finish();
                         }
                         finally
                         {
@@ -3773,13 +3829,14 @@ public sealed partial class Interpreter
                     case TsSetValue setValue:
                     {
                         var set = setValue.Value;
+                        Start(set.Count);
                         var cursor = set.BeginForEach();
                         try
                         {
                             int index = 0;
                             while (set.TryReadForEachValue(cursor, out var value))
                                 AddMapped(value, index++);
-                            return new TsArrayValue(result);
+                            return Finish();
                         }
                         finally
                         {
@@ -3789,10 +3846,13 @@ public sealed partial class Interpreter
                 }
             }
 
-            var values = MaterializeIterable(source, module, ctx, frame);
+            var values = MaterializeIterable(source, module, ctx, frame, ordinary: false);
+            if (mapFn is null)
+                return new TsArrayValue(values);
+            Start(values.Count);
             for (int i = 0; i < values.Count; i++)
                 AddMapped(values.Get(i), i);
-            return new TsArrayValue(result);
+            return Finish();
         }
 
         if (name == "Map::forEach")
@@ -4672,7 +4732,7 @@ public sealed partial class Interpreter
                     set.Add(array.Value.Get(i));
                 return;
             case TsStringValue text:
-                var values = MaterializeIterableValues(text);
+                var values = MaterializeIterableValues(text, ctx, ordinary: false, debit: true);
                 for (int i = 0; i < values.Count; i++)
                     set.Add(values.Get(i));
                 return;
@@ -6337,13 +6397,14 @@ public sealed partial class Interpreter
     // RT-61: spread, array rest and Array.from consume everything, so a generator is drained through its protocol
     // (same per-step accounting as the Set constructor, so an infinite generator stops at the execution limits).
     // Everything else is materialised by the static helper, which throws a script TypeError for non-iterables.
-    private TsArray MaterializeIterable(TsValue source, BytecodeModule module, ExecutionContext ctx, CallFrame caller)
+    private TsArray MaterializeIterable(TsValue source, BytecodeModule module, ExecutionContext ctx, CallFrame caller,
+        bool ordinary)
     {
         if (source is not TsGeneratorValue generator)
-            return MaterializeIterableValues(source);
+            return MaterializeIterableValues(source, ctx, ordinary, debit: true);
         if (generator.Frame?.Function.IsAsync == true)
             throw NotIterableError(source);
-        var result = new TsArray();
+        var result = ordinary ? ctx.Heap.AllocateArray(0) : ctx.Heap.AllocateNativeArray(0);
         while (true)
         {
             ctx.IncrementInstruction();
@@ -6357,73 +6418,161 @@ public sealed partial class Interpreter
         }
     }
 
-    private static void AppendSpread(TsArray target, TsArray values)
+    // `[...source]`: the elements go straight into the array under construction. Its count is taken
+    // first, so appending an array to itself ends.
+    private void AppendSpread(TsArray target, TsValue source, BytecodeModule module, ExecutionContext ctx,
+        CallFrame caller)
     {
-        for (int i = 0; i < values.Count; i++)
-            target.Add(values.Get(i));
+        if (source is TsGeneratorValue)
+        {
+            // A generator runs script, which must not see a half-built array: drain it first.
+            var drained = MaterializeIterable(source, module, ctx, caller, ordinary: false);
+            if (target.TryTakeOver(drained))
+                return;
+            source = new TsArrayValue(drained);
+        }
+
+        int count = IterableCount(source, ctx);
+        ctx.Debit(count);
+        long elements = IterableElementBytes(source, count);
+        if (elements != 0) ctx.Charge(elements);
+        target.ReserveAppend(count);
+        AppendIterableValues(target, source, count, ctx, prepaid: true);
     }
 
-    private static TsArray MaterializeIterableValues(TsValue source)
+    // for...of copies its source before the first iteration. An array-like object states its own length,
+    // so its copy is charged like any other. The copy of a collection the script holds only has to fit:
+    // a loop that leaves early would otherwise spend the whole quota and instruction budget on copies
+    // that are garbage at once.
+    private static TsArray MaterializeForOf(TsValue source, ExecutionContext ctx)
     {
-        var result = new TsArray();
+        if (source is TsObjectValue { Value.NativeUrlSearchParams: null })
+            return MaterializeIterableValues(source, ctx, ordinary: false, debit: true);
+        int count = IterableCount(source, ctx);
+        ctx.EnsureAllocatable(checked(64 + 8L * count + IterableElementBytes(source, count)));
+        var copy = new TsArray(count);
+        AppendIterableValues(copy, source, count, ctx, prepaid: false);
+        return copy;
+    }
+
+    private static TsArray MaterializeIterableValues(TsValue source, ExecutionContext ctx, bool ordinary, bool debit)
+    {
+        int count = IterableCount(source, ctx);
+        if (debit) ctx.Debit(count);
+        long elements = IterableElementBytes(source, count);
+        ctx.EnsureAllocatable(checked(64 + 8L * count + elements));
+        if (elements != 0) ctx.Charge(elements);
+        var result = ordinary ? ctx.Heap.AllocateArray(count) : ctx.Heap.AllocateNativeArray(count);
+        AppendIterableValues(result, source, count, ctx, prepaid: true);
+        return result;
+    }
+
+    private static int IterableCount(TsValue source, ExecutionContext ctx)
+    {
         switch (source)
         {
-            case TsArrayValue arrayValue:
-                for (int i = 0; i < arrayValue.Value.Count; i++)
-                    result.Add(arrayValue.Value.Get(i));
-                return result;
-            case TsStringValue stringValue:
-                for (int i = 0; i < stringValue.Value.Length; i++)
-                {
-                    char unit = stringValue.Value[i];
-                    if (char.IsHighSurrogate(unit) && i + 1 < stringValue.Value.Length &&
-                        char.IsLowSurrogate(stringValue.Value[i + 1]))
-                    {
-                        result.Add(TsValue.FromString(stringValue.Value.Substring(i, 2)));
-                        i++;
-                    }
-                    else
-                    {
-                        result.Add(TsValue.FromString(unit.ToString()));
-                    }
-                }
-                return result;
-            case TsUint8ArrayValue bytesValue:
-                for (int i = 0; i < bytesValue.Length; i++)
-                    result.Add(TsValue.FromInt32(bytesValue.Get(i)));
-                return result;
-            case TsSetValue setValue:
-                foreach (var value in setValue.Value.Entries)
-                    result.Add(value);
-                return result;
-            case TsMapValue mapValue:
-                foreach (var entry in mapValue.Value.Entries)
-                {
-                    var pair = new TsArray(2);
-                    pair.Add(entry.Key);
-                    pair.Add(entry.Value);
-                    result.Add(new TsArrayValue(pair));
-                }
-                return result;
-            case TsObjectValue { Value.NativeUrlSearchParams: { } uspState }:
-                return ((TsArrayValue)NativeUrlSearchParams.Entries(uspState)).Value;
-            case TsObjectValue objectValue when objectValue.Value.GetField("length") is not TsNull and not TsVoid:
+            case TsArrayValue array:
+                return array.Value.Count;
+            case TsStringValue text:
             {
-                int length = AsInt32(objectValue.Value.GetField("length"));
-                for (int i = 0; i < length; i++)
-                    result.Add(objectValue.Value.GetField(i.ToString(CultureInfo.InvariantCulture)));
-                return result;
+                int count = 0;
+                for (int i = 0; i < text.Value.Length; i += CodePointUnits(text.Value, i))
+                    CheckpointCancellation(ctx, count++);
+                return count;
             }
+            case TsUint8ArrayValue bytes:
+                return bytes.Length;
+            case TsSetValue set:
+                return set.Value.Count;
+            case TsMapValue map:
+                return map.Value.Count;
+            case TsObjectValue { Value.NativeUrlSearchParams: { } uspState }:
+                return uspState.Pairs.Count;
+            case TsObjectValue obj when obj.Value.GetField("length") is var length and not (TsNull or TsVoid):
+                return ArrayFromLength(length, "Array-like");
             default:
                 throw NotIterableError(source);
         }
     }
 
-    private static TsValue[] ToArgumentArray(TsValue argumentArray)
+    // What the elements allocate beyond their slots: a string for each character, an array for each entry.
+    private static long IterableElementBytes(TsValue source, int count) => source switch
+    {
+        TsStringValue text => 24L * count + 2L * text.Value.Length,
+        TsMapValue => EntryPairBytes * count,
+        TsObjectValue { Value.NativeUrlSearchParams: not null } => EntryPairBytes * count,
+        _ => 0
+    };
+
+    private const long EntryPairBytes = 64 + 2 * 8;
+
+    private static int CodePointUnits(string text, int index) =>
+        char.IsHighSurrogate(text[index]) && index + 1 < text.Length && char.IsLowSurrogate(text[index + 1]) ? 2 : 1;
+
+    private static void CheckpointCancellation(ExecutionContext ctx, int index)
+    {
+        if ((index & 255) == 0) ctx.CheckCancellation();
+    }
+
+    // Appends the first `count` values of a source that IterableCount accepted. The caller has made room
+    // for the slots and for IterableElementBytes, and says whether it paid for them.
+    private static void AppendIterableValues(TsArray target, TsValue source, int count, ExecutionContext ctx,
+        bool prepaid)
+    {
+        TsValue Pair(TsValue key, TsValue value)
+        {
+            var pair = prepaid ? ctx.Heap.CreatePrepaidArray(2) : new TsArray(2);
+            pair.Add(key);
+            pair.Add(value);
+            return new TsArrayValue(pair);
+        }
+
+        for (int i = 0, unit = 0; i < count; i++)
+        {
+            CheckpointCancellation(ctx, i);
+            switch (source)
+            {
+                case TsArrayValue array:
+                    target.Add(array.Value.Get(i));
+                    break;
+                case TsStringValue text:
+                {
+                    int units = CodePointUnits(text.Value, unit);
+                    target.Add(TsValue.FromString(text.Value.Substring(unit, units)));
+                    unit += units;
+                    break;
+                }
+                case TsUint8ArrayValue bytes:
+                    target.Add(TsValue.FromInt32(bytes.Get(i)));
+                    break;
+                case TsSetValue set:
+                    target.Add(set.Value.GetAt(i));
+                    break;
+                case TsMapValue map:
+                {
+                    var entry = map.Value.GetEntryAt(i);
+                    target.Add(Pair(entry.Key, entry.Value));
+                    break;
+                }
+                case TsObjectValue { Value.NativeUrlSearchParams: { } uspState }:
+                {
+                    var entry = uspState.Pairs[i];
+                    target.Add(Pair(TsValue.FromString(entry.Key), TsValue.FromString(entry.Value)));
+                    break;
+                }
+                case TsObjectValue obj:
+                    target.Add(obj.Value.GetField(i.ToString(CultureInfo.InvariantCulture)));
+                    break;
+            }
+        }
+    }
+
+    private static TsValue[] ToArgumentArray(TsValue argumentArray, ExecutionContext ctx)
     {
         if (argumentArray is not TsArrayValue arrayValue)
             throw new InvalidOperationException("Spread call requires an argument array");
 
+        ctx.EnsureAllocatable(8L * arrayValue.Value.Count); // a second copy, gone once the callee takes it
         var args = new TsValue[arrayValue.Value.Count];
         for (int i = 0; i < args.Length; i++)
             args[i] = arrayValue.Value.Get(i);
@@ -6517,21 +6666,22 @@ public sealed partial class Interpreter
     }
 
     // A spread `super(...)` no script constructor answers: that of the builtin Error, or nothing.
-    private static TsValue InvokeSpreadSuperWithoutFunction(string operand, TsValue[] args, BytecodeModule module)
+    private static TsValue InvokeSpreadSuperWithoutFunction(string operand, TsValue[] args, BytecodeModule module,
+        ExecutionContext ctx)
     {
         MethodOperand.TryParseSpreadSuper(operand, out var target);
         if (target == ErrorMembers.InitName)
-            return ErrorMembers.InitBuiltin(SpreadSuperArguments(operand, args));
+            return ErrorMembers.InitBuiltin(SpreadSuperArguments(operand, args, ctx));
         if (IsSuperOfClassesWithoutConstructor(target, module))
             return TsValue.Void;
         throw new InvalidOperationException($"Function '{target}' not found");
     }
 
     // A spread `super` call passes the receiver and one array with the rest of the arguments.
-    private static TsValue[] SpreadSuperArguments(string operand, TsValue[] args) =>
+    private static TsValue[] SpreadSuperArguments(string operand, TsValue[] args, ExecutionContext ctx) =>
         MethodOperand.IsSpreadSuper(operand) ||
         MethodOperand.TryParseSuper(operand, out _, out bool spread, out _, out _) && spread
-            ? [args[0], .. ToArgumentArray(args[1])]
+            ? [args[0], .. ToArgumentArray(args[1], ctx)]
             : args;
 
     // RT-97: the function a typed call of the function `declared` runs: the override of the receiver's

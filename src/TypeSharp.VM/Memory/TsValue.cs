@@ -1448,6 +1448,23 @@ public sealed class TsHeap
         return array;
     }
 
+    internal TsArray AllocateNativeArray(int capacity)
+    {
+        long bytes = 64 + (long)capacity * 8;
+        EnsureArrayAllocatable(bytes);
+        var array = CreatePrepaidArray(capacity);
+        Interlocked.Add(ref _logicalBytes, bytes);
+        return array;
+    }
+
+    // For a caller that has already charged the array with the rest of one result.
+    internal TsArray CreatePrepaidArray(int capacity)
+    {
+        var array = TsArray.CreateNative(this, capacity);
+        Interlocked.Increment(ref _arraysCreated);
+        return array;
+    }
+
     private int _activeExecutions;
 
     internal void EnterExecution() => Interlocked.Increment(ref _activeExecutions);

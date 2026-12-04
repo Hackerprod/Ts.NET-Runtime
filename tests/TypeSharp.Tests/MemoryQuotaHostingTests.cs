@@ -1,5 +1,6 @@
 using System.Reflection;
 using TypeSharp.Hosting;
+using TypeSharp.VM.Interpreter;
 using TypeSharp.VM.Memory;
 using Xunit;
 using VmEngine = TypeSharp.VM.Interpreter.Interpreter;
@@ -113,6 +114,58 @@ public sealed class MemoryQuotaHostingTests
         for (int i = 0; i < 100; i++) owned.Add(TsValue.FromInt32(i));
         Assert.True(owned.IsLiveOrdinaryArray(vm.Heap));
     }
+
+    // Only the coercion runs here: nothing of these lengths is ever allocated.
+    [Fact]
+    public void ArrayLikeLengthsAboveTheClrArrayLimitAreRangeErrors()
+    {
+        TsValue[] huge =
+        [
+            TsValue.FromInt64(3_000_000_000), TsValue.FromInt64(long.MaxValue), TsValue.FromUInt64(ulong.MaxValue),
+            TsValue.FromFloat64(double.PositiveInfinity), TsValue.FromFloat64(1e300), TsValue.FromFloat32(3e9f),
+            TsValue.FromDecimal(decimal.MaxValue), TsValue.FromString("Infinity"), TsValue.FromString("3000000000"),
+            TsValue.FromInt32(int.MaxValue),
+        ];
+        foreach (var length in huge)
+        {
+            var refused = Assert.ThrowsAny<Exception>(() => VmEngine.ArrayFromLength(length, "Array-like"));
+            Assert.Contains("Array-like length exceeds the supported range", TypeSharpScriptMessage(refused));
+        }
+        Assert.Equal(Array.MaxLength, VmEngine.ArrayFromLength(TsValue.FromInt32(Array.MaxLength)));
+        Assert.Equal(0, VmEngine.ArrayFromLength(TsValue.FromFloat64(double.NegativeInfinity)));
+        Assert.Equal(0, VmEngine.ArrayFromLength(TsValue.FromInt64(long.MinValue)));
+    }
+
+    // The compiler only spreads into a fresh literal, but an image may name the source as the target.
+    [Fact]
+    public void SpreadingAnArrayIntoItselfAppendsTheElementsItHadAtTheStart()
+    {
+        var vm = new VmEngine(new VMRuntimeLimits { MaximumMemoryBytes = 100_000, MaximumInstructions = 10_000 });
+        using var context = vm.CreateContext();
+        var array = vm.Heap.AllocateArray(0);
+        for (int i = 0; i < 3; i++) array.Add(TsValue.FromInt32(i));
+        var append = typeof(VmEngine).GetMethod("AppendSpread", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        append.Invoke(vm, [array, new TsArrayValue(array), null, context, null]);
+        Assert.Equal("0,1,2,0,1,2", string.Join(",", Enumerable.Range(0, array.Count).Select(i => array.Get(i).ToString())));
+    }
+
+    // Object.keys and Object.fromEntries accept script literals, spreads and rests. An Array.from result
+    // was not one of them before RT-85 and is not now, although the ledger owns it.
+    [Fact]
+    public async Task CopiesKeepTheirOrdinaryArrayAdmission() => Assert.Equal("a|0,1|0,1|refused", await Rt08Harness.Run<string>("""
+        export function main(): string {
+            const m = new Map<string, number>([['a', 1]]);
+            const spread = Object.keys(Object.fromEntries([...m])).join();
+            const [...rest] = 'xy'; const [head, ...tail] = [1, 2, 3];
+            let other = 'admitted';
+            try { Object.fromEntries(Array.from(m)); } catch (e: any) { other = 'refused'; }
+            return spread + '|' + Object.keys(rest).join() + '|' + Object.keys(tail).join() + '|' + other;
+        }
+        """));
+
+    private static string TypeSharpScriptMessage(Exception exception) =>
+        exception.GetType().GetProperty("Value")?.GetValue(exception) is TsObjectValue { Value: var error }
+            ? error.GetField("message").ToString()! : exception.Message;
 
     private static void Refusal(Action action) =>
         Assert.StartsWith("Memory limit exceeded", Assert.Throws<InvalidOperationException>(action).Message);

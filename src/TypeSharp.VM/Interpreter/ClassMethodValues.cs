@@ -168,7 +168,7 @@ public sealed partial class Interpreter
         TsValue[] args;
         if (spread)
         {
-            args = ToArgumentArray(caller.Pop());
+            args = ToArgumentArray(caller.Pop(), context);
             if (first != 0)
                 args = [TsValue.Void, .. args];
         }

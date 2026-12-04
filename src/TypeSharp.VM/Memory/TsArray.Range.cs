@@ -36,6 +36,29 @@ public sealed partial class TsArray
     // created it. This grants no ordinary provenance.
     internal void ChargeGrowthTo(TsHeap heap) => _growthHeap = heap;
 
+    private TsArray(TsHeap owner, int capacity) : this(capacity)
+    {
+        _elementCharge = new BufferCharge(owner);
+        _growthHeap = owner;
+    }
+
+    // An array a native builds for script: its ledger owns it, without ordinary-array provenance. The
+    // caller charges the 64 + 8 * capacity bytes.
+    internal static TsArray CreateNative(TsHeap owner, int capacity) => new(owner, capacity);
+
+    // Pays for all of a known number of appends before any of them.
+    internal void ReserveAppend(int extra) => EnsureCapacity((long)_count + extra);
+
+    // An empty array without buffers can take over the ones a drained source has already paid for.
+    internal bool TryTakeOver(TsArray drained)
+    {
+        if (_count != 0 || _elements.Length != 0 || _presence != null) return false;
+        CheckTemplateWrite();
+        (_elements, _presence, _count) = (drained._elements, drained._presence, drained._count);
+        (_elementCharge, _presenceCharge) = (drained._elementCharge, drained._presenceCharge);
+        return true;
+    }
+
     private TsArray(TsValue[] elements, bool[]? presence, int count, TsHeap owner, bool ordinaryAllocation = true)
     {
         _elements = elements;
