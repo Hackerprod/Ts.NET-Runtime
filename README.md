@@ -322,17 +322,34 @@ The embedding host controls the execution environment:
 
 - Which services are exposed.
 - Which source directories are loaded.
-- Maximum instruction count.
-- Maximum logical memory allocation.
+- `ExecutionTimeout` (30 seconds by default) bounds each call, and `Timeout.InfiniteTimeSpan` disables it.
+- A `CancellationToken` passed to `InvokeAsync`, `Invoke`, `InvokeWithLease`, `TypeSharpFunctionHandle.Invoke` or
+  `Interpreter.CreateContext` cancels that call.
+- `MaximumInstructions` and `MaximumMemoryBytes` are off by default (`VMRuntimeLimits.Unlimited`), so a host that runs
+  untrusted scripts must set them.
+- `MaximumMemoryBytes` is an approximate safety net on what one call allocates, not a limit on live or process memory.
 - Maximum call-stack depth (`MaximumCallStackDepth`, default 10,000 frames).
 - Maximum frames nested on the host stack (`MaximumNativeReentryDepth`, default 1,024).
-- Execution timeout.
+- The hard limit on the process belongs to .NET: `DOTNET_GCHeapHardLimit` (bytes, in hexadecimal) or
+  `System.GC.HeapHardLimit` in `runtimeconfig.json` caps the whole garbage-collected heap, the host's own allocations
+  included, exhausting it raises `OutOfMemoryException`, and native memory needs an operating-system container or job limit.
+
+```csharp
+var result = await runtime.InvokeAsync<string>("app", "main", cancellationToken);
+if (!runtime.IsReusable) { /* module initialization failed: discard the runtime */ }
+```
+
+Any exception that escapes module initialization makes that generation unusable: the failing call receives the original
+exception, later calls throw `TypeSharpModuleInitializationException` with it as `InnerException`, and
+`TypeSharpRuntime.IsReusable` is false while `InitializationFailure` holds the original. With hot reload, publishing a
+generation from changed sources or rolling back to one that did not fail recovers. See
+[docs/ejecucion-interrumpida.md](docs/ejecucion-interrumpida.md) and [docs/memory-quota.md](docs/memory-quota.md).
 
 Runaway recursion is a catchable script `RangeError: Maximum call stack size exceeded` (a
 `TypeSharpScriptException` with `ScriptClassName == "RangeError"` on the host), never a host stack overflow.
 `MaximumCallStackDepth(int)` (or `ConfigureLimits(l => l.MaximumRecursionDepth = n)`) sets the total number of live
-frames and rejects values below 1; each frame is charged against `MaximumMemoryBytes`, so a host that raises the depth
-must size the memory limit to match. Frames entered from native code (array callbacks, constructors, generators) are
+frames and rejects values below 1; when a memory quota is set each frame is charged against it, so a host that raises
+the depth must size the quota to match. Frames entered from native code (array callbacks, constructors, generators) are
 also bounded by `MaximumNativeReentryDepth` (`HostStackSafetyFrameLimit` is its obsolete alias) and by the real
 remaining stack. See [docs/call-depth.md](docs/call-depth.md).
 

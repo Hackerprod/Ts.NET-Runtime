@@ -37,10 +37,10 @@ var runtime = await new TypeSharpRuntimeBuilder()
 - La recursión a través de constructores, generadores, accesores ejecutados desde código nativo, callbacks de `Array` y métodos de literales de objeto la limitan `MaximumNativeReentryDepth` y la pila del hilo, y no es independiente del tamaño de esa pila: un hilo pequeño alcanza menos niveles.
 - Una compilación Debug necesita varias veces más pila por nivel de re-entrada nativa que una Release.
 - Superada la pila real, la re-entrada nativa lanza `RangeError` aunque `MaximumNativeReentryDepth` no se haya alcanzado, por lo que ese contador solo recorta una profundidad que la pila ya permite.
-- Cada marco se carga contra `MaximumMemoryBytes` (unos 2,5 KB) al apilarse, la comprobación se hace cada 32 marcos y la recursión termina con el mismo `RangeError` cuando la memoria disponible no alcanza para otro marco; un anfitrión que sube `MaximumRecursionDepth` debe dimensionar también `MaximumMemoryBytes`.
+- Si hay cuota de memoria, cada marco se carga contra ella (unos 2,5 KB) al apilarse, la comprobación se hace cada 32 marcos y la recursión termina con el mismo `RangeError` cuando no alcanza para otro marco; un anfitrión que sube `MaximumRecursionDepth` debe dimensionar también la cuota.
 - `JSON.stringify` admite 1000 niveles de anidamiento, menos en un hilo con poca pila, y el exceso es siempre un `RangeError` (`Maximum JSON serialization depth exceeded`).
 - `JSON.parse` admite 64 niveles, y el exceso es un `RangeError` (`JSON.parse exceeds supported limits`).
 - El `Marshaller` admite 128 niveles de objetos del anfitrión y rechaza un ciclo (`Converting circular host object graph`) o un exceso con un `RangeError`.
 - La recursión del pipeline de compilación (parser, binder y emisor) tiene su propio límite de anidamiento, que esta guarda no cubre.
 - Un ciclo en `JSON.stringify` y un `RegexMatchTimeoutException` siguen siendo excepciones del anfitrión que el `try/catch` del script no captura.
-- Agotar `MaximumInstructions` o el tiempo de ejecución sigue siendo `InvalidOperationException("Execution limit exceeded")` o una cancelación, no un `RangeError`.
+- Agotar el tiempo de ejecución, o `MaximumInstructions` si el anfitrión lo fija (no hay límite por defecto), es una `OperationCanceledException` o una `InvalidOperationException("Execution limit exceeded")`, no un `RangeError`.
