@@ -21,6 +21,7 @@ using var context = interpreter.CreateContext(token); // también CreateContext(
 - Un token ya cancelado detiene la llamada antes de ejecutar nada.
 - Agotar `ExecutionTimeout` lanza también una `OperationCanceledException`.
 - El `try/catch/finally` del script no captura la cancelación, el tiempo, la cuota ni el límite de instrucciones, y sus `finally` no se ejecutan.
+- La recursión que la cuota no deja crecer y algunos límites de URI lanzan en cambio un `RangeError` capturable.
 - Un contexto creado con un token debe liberarse, porque hasta entonces sigue registrado en él.
 
 ## Tamaños que no se pueden construir
