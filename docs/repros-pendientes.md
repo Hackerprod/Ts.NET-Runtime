@@ -256,7 +256,6 @@ export function main(): string { const x = (1n << 500000n) - 1n; const s = Strin
 - La llamada lanza `OperationCanceledException` a los 540 ms, cuando la conversión a texto ya terminó.
 - Por lectura de código, tampoco se interrumpen una sola llamada de .NET (ordenar claves, `indexOf`, `includes`, `replace` y `split` de cadenas, invertir un arreglo, mayúsculas, minúsculas y normalización), multiplicar, dividir, leer y formatear `BigInt`, una búsqueda en `Map`/`Set` (lineal), la conversión de argumentos y resultados del anfitrión, la construcción de `Uint8Array` y `JSON.parse` sin contexto, una coincidencia de expresión regular, una función síncrona del anfitrión y la compilación.
 - `reverse` no consulta mientras escribe en el arreglo, y una llamada directa a `fill` o `splice` consulta en cada escritura y la cuenta como instrucción.
-- `splice?.()` sobre un valor `any` no cuenta ni consulta mientras escribe.
 
 ## RT-117
 
@@ -422,3 +421,14 @@ export function concatB(): number { let n = 0; for (let k = 0; k < 100; k++) n +
 | `concatB` | 8,2 ms | 9,2 ms |
 
 El costo viene de las consultas de cancelación y de la comprobación de techos dentro de los bucles nativos.
+
+## RT-132
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `const a: number[] = [1, 2]; a.fill?.(7); return a.join();` | `7,7` | `Receiver is not an array, got number:int32` |
+| `const a: number[] = [1, 2]; a.reverse?.(); return a.join();` | `2,1` | `Index was outside the bounds of the array.` |
+| `const a: number[] = [1, 2]; return a.map?.((x: number) => x * 2).join() ?? "";` | `2,4` | `Function 'Array::map' not found` |
+| `const a: any = [1, 2]; const r = a.push?.(3); return String(r) + "\|" + a.join();` | `3\|1,2,3` | `undefined\|1,2` |
+
+`a?.fill(7)` sí ejecuta el método.
