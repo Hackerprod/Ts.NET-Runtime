@@ -470,7 +470,7 @@ internal static class Uint8ArrayOperations
         internal byte[] Destination(int count)
         {
             Reserve(count + (long)ArrayOverhead);
-            return new byte[count];
+            return EngineCeilings.NewArray<byte>(count);
         }
 
         public void Dispose() => Release(_owned);
@@ -497,7 +497,7 @@ internal static class Uint8ArrayOperations
         {
             _work.Reserve(Bytes(capacity));
             var previous = _items;
-            var next = new T[capacity];
+            var next = EngineCeilings.NewArray<T>(capacity);
             Array.Copy(previous, next, Count);
             _items = next;
             if (previous.Length != 0) _work.Release(Bytes(previous.Length));
@@ -590,7 +590,7 @@ internal static class Uint8ArrayOperations
         return (byte)(remainder < 0 ? remainder + 256 : remainder);
     }
 
-    private static byte[] Allocate(double length) => new byte[CheckedLength(length)];
+    private static byte[] Allocate(double length) => EngineCeilings.NewArray<byte>(CheckedLength(length));
 
     private static int CheckedLength(double length)
     {

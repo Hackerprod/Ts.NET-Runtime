@@ -994,8 +994,7 @@ internal static partial class NativeDate
         {
             long needed = (long)_length + additional;
             if (needed <= (_chars?.Length ?? 0)) return;
-            if (needed > Array.MaxLength)
-                throw new InvalidOperationException("Memory limit exceeded while joining Date argument");
+            EngineCeilings.StringLength(needed);
             int capacity = Growth(_chars?.Length ?? 0, (int)needed);
             Reserve(AllocationOverhead + (long)capacity * sizeof(char), scratch);
             Charge(context, _length);

@@ -98,8 +98,8 @@ public sealed partial class Interpreter
 
         // All no-allocation fast paths above work across the full ToIndex range.
         // Only a result that needs wrapping reaches the CLR shift and size limits.
-        if (width > int.MaxValue - 32)
-            throw new InvalidOperationException("Memory limit exceeded while materializing BigInt width");
+        if (width > EngineCeilings.MaxBigIntBits)
+            throw EngineCeilings.BigIntTooLarge();
         long outputBytes = 64 + 4 * (width / 32 + 2);
         long inputBytes = 64 + 4 * (bits / 32 + 2);
         long scratch = 6 * outputBytes + 4 * inputBytes;

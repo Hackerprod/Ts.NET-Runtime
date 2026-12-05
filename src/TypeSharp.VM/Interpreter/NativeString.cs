@@ -753,10 +753,10 @@ internal static partial class NativeString
         internal void Append(StringBuilder target, ReadOnlySpan<char> piece)
         {
             Charge(piece.Length);
-            int size = checked(target.Length + piece.Length);
+            int size = EngineCeilings.StringLength((long)target.Length + piece.Length);
             if (size > target.Capacity)
             {
-                int capacity = (int)Math.Max(size, Math.Min(int.MaxValue, target.Capacity * 2L));
+                int capacity = (int)Math.Max(size, Math.Min(EngineCeilings.MaxStringLength, target.Capacity * 2L));
                 Reserve(64 + capacity * 2L);
                 target.EnsureCapacity(capacity);
             }
@@ -803,14 +803,17 @@ internal static partial class NativeString
     private static string ArrayText(TsArray array)
     {
         var running = ExecutionContext.Running;
-        long allowance = running?.TextAllowance() ?? long.MaxValue;
+        long quota = running?.TextAllowance() ?? long.MaxValue;
+        long allowance = Math.Min(quota, EngineCeilings.MaxStringLength);
         long visited = 0;
         var buffer = new StringBuilder();
 
         void Admit(int units)
         {
             if (units > allowance - buffer.Length)
-                throw new InvalidOperationException("Memory limit exceeded while converting an Array to text");
+                throw quota < EngineCeilings.MaxStringLength
+                    ? new InvalidOperationException("Memory limit exceeded while converting an Array to text")
+                    : EngineCeilings.StringTooLong();
             if ((visited++ & 1023) == 0) running?.CheckCancellation();
         }
 
@@ -952,8 +955,9 @@ internal static partial class NativeString
         if (!double.IsFinite(count)) throw Error("RangeError", "Invalid String.repeat count");
         if (count == 0d || text.Length == 0) return TsValue.FromString("");
         if (count > int.MaxValue / text.Length) throw Error("RangeError", "Invalid String.repeat length");
-        conversion?.Output(text.Length * (int)count);
-        return TsValue.FromString(string.Create(text.Length * (int)count, text, static (destination, original) =>
+        int length = EngineCeilings.StringLength(text.Length * (long)count);
+        conversion?.Output(length);
+        return TsValue.FromString(NewString(length, text, static (destination, original) =>
         {
             for (int offset = 0; offset < destination.Length; offset += original.Length)
                 original.AsSpan().CopyTo(destination[offset..]);
@@ -968,7 +972,7 @@ internal static partial class NativeString
         if (conversion == null)
         {
             var legacy = new StringBuilder(receiver);
-            for (int i = 1; i < args.Length; i++) legacy.Append(Text(args[i]));
+            for (int i = 1; i < args.Length; i++) EngineCeilings.Append(legacy, Text(args[i]));
             return TsValue.FromString(legacy.ToString());
         }
         conversion.Reserve(128);
@@ -1113,9 +1117,10 @@ internal static partial class NativeString
         string fill = fillValue is TsVoid ? " " : conversion == null ? Text(fillValue) : conversion.ToText(fillValue);
         if (fill.Length == 0) return TsValue.FromString(text);
         if (width > int.MaxValue) throw Error("RangeError", "Invalid String padding length");
+        int length = EngineCeilings.StringLength((long)width);
 
-        conversion?.Output((int)width);
-        return TsValue.FromString(string.Create((int)width, (text, fill, before), static (destination, state) =>
+        conversion?.Output(length);
+        return TsValue.FromString(NewString(length, (text, fill, before), static (destination, state) =>
         {
             int pad = destination.Length - state.text.Length;
             var part = state.before ? destination[..pad] : destination[state.text.Length..];
@@ -1127,6 +1132,13 @@ internal static partial class NativeString
                 offset += count;
             }
         }));
+    }
+
+    // The span action allocates nothing, so the one allocation is the string.
+    private static string NewString<TState>(int length, TState state, System.Buffers.SpanAction<char, TState> fill)
+    {
+        try { return string.Create(length, state, fill); }
+        catch (OutOfMemoryException) when (length >= 1 << 20) { throw EngineCeilings.AllocationFailed(); }
     }
 
     private static uint SplitLimit(TsValue value, Conversion? conversion)

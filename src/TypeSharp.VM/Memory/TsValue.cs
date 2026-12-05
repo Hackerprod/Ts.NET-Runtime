@@ -275,8 +275,7 @@ public sealed class TsUint8ArrayValue : TsValue
     {
         long units = TextLength;
         if (units == 0) return string.Empty;
-        if (units > MaxTextLength)
-            throw new InvalidOperationException("Memory limit exceeded while converting a Uint8Array to text");
+        Interpreter.EngineCeilings.StringLength(units);
         return string.Create((int)units, this, static (text, source) =>
         {
             var bytes = source.Window;
@@ -292,8 +291,6 @@ public sealed class TsUint8ArrayValue : TsValue
             }
         });
     }
-
-    private const int MaxTextLength = 0x3FFFFFDF; // the longest CLR string
 
     // The text for an exception message or snapshot: the leading bytes of a long array.
     internal string DiagnosticText() => Length <= DiagnosticBytes
@@ -655,7 +652,7 @@ public sealed partial class TsArray
 
     public TsArray(int initialCapacity = 4)
     {
-        _elements = new TsValue[initialCapacity];
+        _elements = Interpreter.EngineCeilings.NewArray<TsValue>(initialCapacity);
         _count = 0;
     }
 
@@ -785,7 +782,7 @@ public sealed partial class TsArray
     private void Grow(long required, bool needsPresence)
     {
         if (required > Array.MaxLength)
-            throw new InvalidOperationException("Array length exceeds the supported range");
+            throw Interpreter.EngineCeilings.ArrayTooLong();
 
         var heap = _growthHeap;
         bool withPresence = _presence != null || needsPresence;
@@ -805,12 +802,12 @@ public sealed partial class TsArray
             delta = checked(perSlot * capacity - held);
         }
 
-        var elements = new TsValue[capacity];
+        var elements = Interpreter.EngineCeilings.NewArray<TsValue>(capacity);
         Array.Copy(_elements, elements, _count);
         bool[]? presence = null;
         if (withPresence)
         {
-            presence = new bool[capacity];
+            presence = Interpreter.EngineCeilings.NewArray<bool>(capacity);
             if (_presence != null) Array.Copy(_presence, presence, _count);
             else Array.Fill(presence, true, 0, _count);
         }
@@ -833,7 +830,7 @@ public sealed partial class TsArray
         bool afterSpread = false)
     {
         if (required > Array.MaxLength)
-            throw new InvalidOperationException("Array length exceeds the supported range");
+            throw Interpreter.EngineCeilings.ArrayTooLong();
         long affordable = headroom > long.MaxValue - held ? long.MaxValue : (headroom + held) / perSlot;
         long grown = afterSpread ? current + Math.Max(4L, current / 8) : 2L * current;
         long capacity = Math.Min(Array.MaxLength, Math.Max(grown, required));
@@ -850,7 +847,7 @@ public sealed partial class TsArray
         {
             var heap = _growthHeap;
             heap?.EnsureArrayAllocatable(_elements.Length);
-            var presence = new bool[_elements.Length];
+            var presence = Interpreter.EngineCeilings.NewArray<bool>(_elements.Length);
             Array.Fill(presence, true, 0, _count);
             _presence = presence;
             if (heap != null)

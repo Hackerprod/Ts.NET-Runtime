@@ -103,7 +103,7 @@ internal static class NumericOps
     internal static TsValue Plus(TsValue l, TsValue r)
     {
         if (l is TsStringValue || r is TsStringValue)
-            return TsValue.FromString(Text(l) + Text(r));
+            return TsValue.FromString(EngineCeilings.Concat(Text(l), Text(r)));
         return Arith(DynKind.Add, l, r);
     }
 

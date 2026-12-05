@@ -95,7 +95,7 @@ public sealed partial class TsArray
     internal static int CheckRangeLength(long length)
     {
         if (length < 0 || length > Array.MaxLength)
-            throw new InvalidOperationException("Array length exceeds the supported range");
+            throw TypeSharp.VM.Interpreter.EngineCeilings.ArrayTooLong();
         return (int)length;
     }
 

@@ -504,9 +504,17 @@ public static class Builtins
                 var arr = Arr(args[0]);
                 string sep = args.Length > 1 && args[1] is not TsVoid ? S(args[1]) : ",";
                 AdmitByteArrayJoin(arr, sep);
+                long units = 0;
                 return TsValue.FromString(string.Join(sep, Enumerable.Range(0, arr.Count).Select(i =>
                 {
-                    var element = arr.Get(i);
+                    string piece = JoinElement(arr.Get(i));
+                    units += piece.Length + (i == 0 ? 0 : sep.Length);
+                    EngineCeilings.StringLength(units);
+                    return piece;
+                })));
+
+                static string JoinElement(TsValue element)
+                {
                     if (element is TsArrayValue nested && TryFormatNestedArrayJoin(nested.Value, out string inner))
                         return inner;
                     return element switch
@@ -516,9 +524,9 @@ public static class Builtins
                         TsFloat32Value f32 => Uint8ArrayOperations.CanonicalFloatText(f32.Value),
                         TsFloat64Value f64 => Uint8ArrayOperations.CanonicalNumberText(f64.Value),
                         TsDecimalValue dec when dec.Value != 0m => dec.Value.ToString(CultureInfo.InvariantCulture),
-                        _ => element.ToString()
+                        _ => element.ToString() ?? string.Empty
                     };
-                })));
+                }
             },
             ["Array::slice"] = args =>
             {
@@ -833,19 +841,19 @@ public static class Builtins
             while (frame.NextIndex < frame.Length)
             {
                 int index = frame.NextIndex++;
-                if (index != 0) text.Append(',');
+                if (index != 0) EngineCeilings.Append(text, ",");
                 switch (frame.Array.Get(index))
                 {
                     case TsArrayValue nested when active.Add(nested.Value):
                         frames.Push(frame);
                         frame = (nested.Value, nested.Value.Count, 0);
                         break;
-                    case TsInt32Value n: text.Append(n.Value.ToString(CultureInfo.InvariantCulture)); break;
+                    case TsInt32Value n: EngineCeilings.Append(text, n.Value.ToString(CultureInfo.InvariantCulture)); break;
                     case TsFloat64Value n when double.IsFinite(n.Value):
-                        text.Append(Uint8ArrayOperations.CanonicalNumberText(n.Value));
+                        EngineCeilings.Append(text, Uint8ArrayOperations.CanonicalNumberText(n.Value));
                         break;
-                    case TsStringValue field: text.Append(field.Value); break;
-                    case TsBoolValue flag: text.Append(flag.Value ? "true" : "false"); break;
+                    case TsStringValue field: EngineCeilings.Append(text, field.Value); break;
+                    case TsBoolValue flag: EngineCeilings.Append(text, flag.Value ? "true" : "false"); break;
                     case TsNull or TsVoid: break;
                     default:
                         // Neither a partial field nor an ineligible child escapes to the outer join.
@@ -1394,6 +1402,7 @@ public static class Builtins
 
     private static void WriteJsonValue(StringBuilder output, object? value, int depth, ref bool needsLegacyDepthGuard)
     {
+        EngineCeilings.StringLength(output.Length);
         switch (value)
         {
             case null: output.Append("null"); break;

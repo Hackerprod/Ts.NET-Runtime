@@ -113,10 +113,10 @@ public sealed class MemoryQuotaHostingTests
         Assert.Equal(2_000_000_000, TsArray.PlanCapacity(4, 2_000_000_000, 9, 0, long.MaxValue));
         Refusal(() => TsArray.PlanCapacity(4, 2_000_000_000, 8, 32, 100_000));
         Refusal(() => TsArray.PlanCapacity(1 << 29, (1L << 29) + 1, 9, 0, 1L << 20));
-        Assert.Contains("Array length", Assert.Throws<InvalidOperationException>(
-            () => TsArray.PlanCapacity(Array.MaxLength, Array.MaxLength + 1L, 8, 0, long.MaxValue)).Message);
-        Assert.Contains("Array length", Assert.Throws<InvalidOperationException>(
-            () => TsArray.PlanCapacity(4, int.MaxValue + 1L, 8, 0, long.MaxValue)).Message);
+        Assert.Equal("Invalid array length", TypeSharpScriptMessage(Assert.Throws<TsThrownException>(
+            () => TsArray.PlanCapacity(Array.MaxLength, Array.MaxLength + 1L, 8, 0, long.MaxValue))));
+        Assert.Equal("Invalid array length", TypeSharpScriptMessage(Assert.Throws<TsThrownException>(
+            () => TsArray.PlanCapacity(4, int.MaxValue + 1L, 8, 0, long.MaxValue))));
     }
 
     [Fact]

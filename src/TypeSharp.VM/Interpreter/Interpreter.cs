@@ -1406,20 +1406,18 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    var shift = AsInt32(right);
                     frame.Push(UsesBigIntSemantics(left, right)
-                        ? TsValue.FromBigInt(AsBigInteger(left) << shift)
-                        : TsValue.FromUInt64(AsUInt64(left) << shift));
+                        ? TsValue.FromBigInt(EngineCeilings.Shift(AsBigInteger(left), ShiftCount(right), left: true))
+                        : TsValue.FromUInt64(AsUInt64(left) << AsInt32(right)));
                     break;
                 }
                 case Opcodes.ShrU64: // SHR_U64
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    var shift = AsInt32(right);
                     frame.Push(UsesBigIntSemantics(left, right)
-                        ? TsValue.FromBigInt(AsBigInteger(left) >> shift)
-                        : TsValue.FromUInt64(AsUInt64(left) >> shift));
+                        ? TsValue.FromBigInt(EngineCeilings.Shift(AsBigInteger(left), ShiftCount(right), left: false))
+                        : TsValue.FromUInt64(AsUInt64(left) >> AsInt32(right)));
                     break;
                 }
 
@@ -2041,7 +2039,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) << (int)NumericOps.BigOf(right))); break; }
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(EngineCeilings.Shift(NumericOps.BigOf(left), NumericOps.BigOf(right), left: true))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) << AsInt32(right)));
                     break;
                 }
@@ -2049,7 +2047,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(NumericOps.BigOf(left) >> (int)NumericOps.BigOf(right))); break; }
+                    if (NumericOps.IsBig(left) || NumericOps.IsBig(right)) { frame.Push(TsValue.FromBigInt(EngineCeilings.Shift(NumericOps.BigOf(left), NumericOps.BigOf(right), left: false))); break; }
                     frame.Push(TsValue.FromInt64(AsInt64(left) >> AsInt32(right)));
                     break;
                 }
@@ -3189,7 +3187,7 @@ public sealed partial class Interpreter
                 {
                     var right = frame.Pop();
                     var left = frame.Pop();
-                    frame.Push(TsValue.FromString(ToJsString(left) + ToJsString(right)));
+                    frame.Push(TsValue.FromString(EngineCeilings.Concat(ToJsString(left), ToJsString(right))));
                     break;
                 }
 
@@ -4833,6 +4831,9 @@ public sealed partial class Interpreter
     private static bool UsesBigIntSemantics(TsValue left, TsValue right) =>
         left is TsBigIntValue || right is TsBigIntValue;
 
+    private static BigInteger ShiftCount(TsValue value) =>
+        value is TsBigIntValue or TsUInt64Value ? AsBigInteger(value) : AsInt32(value);
+
     private static BigInteger AsBigInteger(TsValue value) => value switch
     {
         TsInt32Value v => v.Value,
@@ -5534,8 +5535,8 @@ public sealed partial class Interpreter
                 case TsDecimalValue n: AppendDouble((double)n.Value); break;
                 case TsBigIntValue n:
                     long bits = n.Value.GetBitLength();
-                    if (bits > int.MaxValue - 3)
-                        throw new InvalidOperationException("Execution limit exceeded");
+                    if (bits > EngineCeilings.MaxBigIntBits)
+                        throw EngineCeilings.BigIntTooLarge();
                     long digits = bits / 3 + 3;
                     Charge(bits + 1 + (bits / 32) * (bits / 32));
                     Reserve(64 + 32 * digits); // bounded decimal formatting scratch
@@ -5579,8 +5580,7 @@ public sealed partial class Interpreter
         {
             long needed = (long)_length + additional;
             if (needed <= (_text?.Length ?? 0)) return;
-            if (needed > Array.MaxLength)
-                throw new InvalidOperationException("Memory limit exceeded while joining Math argument");
+            EngineCeilings.StringLength(needed);
             int size = Growth(_text?.Length ?? 0, (int)needed);
             Reserve(64 + sizeof(char) * (long)size);
             Charge(_length);
@@ -5610,13 +5610,13 @@ public sealed partial class Interpreter
     {
         // String + bigint-class concatenates with the bigint's decimal text ("a" + 5n === "a5").
         if ((left is TsStringValue && NumericOps.IsBig(right)) || (NumericOps.IsBig(left) && right is TsStringValue))
-            return TsValue.FromString(BigText(left) + BigText(right));
+            return TsValue.FromString(EngineCeilings.Concat(BigText(left), BigText(right)));
         if (fallback != OrdinaryPlusFallback.Concat && (NumericOps.IsBig(left) || NumericOps.IsBig(right)) && !(left is TsStringValue || right is TsStringValue) && (NumericOps.IsNumber(left) || NumericOps.IsBig(left)) && (NumericOps.IsNumber(right) || NumericOps.IsBig(right)))
             return NumericOps.Arith(NumericOps.DynKind.Add, left, right);
         if (IsOrdinaryPlusPrimitive(left) && IsOrdinaryPlusPrimitive(right))
         {
             if (left is TsStringValue || right is TsStringValue)
-                return TsValue.FromString(PrimitiveText(left) + PrimitiveText(right));
+                return TsValue.FromString(EngineCeilings.Concat(PrimitiveText(left), PrimitiveText(right)));
             return NumericOps.Arith(NumericOps.DynKind.Add, left, right);
         }
 
@@ -5626,7 +5626,7 @@ public sealed partial class Interpreter
         {
             OrdinaryPlusFallback.Int64 => TsValue.FromInt64(AsInt64(left) + AsInt64(right)),
             OrdinaryPlusFallback.Float64 => TsValue.FromFloat64(AsFloat64(left) + AsFloat64(right)),
-            OrdinaryPlusFallback.Concat => TsValue.FromString(ToJsString(left) + ToJsString(right)),
+            OrdinaryPlusFallback.Concat => TsValue.FromString(EngineCeilings.Concat(ToJsString(left), ToJsString(right))),
             _ => throw new InvalidOperationException("Invalid ordinary plus fallback")
         };
 
@@ -5836,8 +5836,8 @@ public sealed partial class Interpreter
                 case TsDecimalValue n: AppendDouble((double)n.Value); break;
                 case TsBigIntValue n:
                     long bits = n.Value.GetBitLength();
-                    if (bits > int.MaxValue - 3)
-                        throw new InvalidOperationException("Execution limit exceeded");
+                    if (bits > EngineCeilings.MaxBigIntBits)
+                        throw EngineCeilings.BigIntTooLarge();
                     long digits = bits / 3 + 3;
                     Charge(bits + 1 + (bits / 32) * (bits / 32));
                     Reserve(64 + 32 * digits); // bounded decimal formatting scratch
@@ -5881,8 +5881,7 @@ public sealed partial class Interpreter
         {
             long needed = (long)_length + additional;
             if (needed <= (_text?.Length ?? 0)) return;
-            if (needed > Array.MaxLength)
-                throw new InvalidOperationException("Memory limit exceeded while coercing Number argument");
+            EngineCeilings.StringLength(needed);
             int size = Growth(_text?.Length ?? 0, (int)needed);
             Reserve(64 + sizeof(char) * (long)size);
             Charge(_length);
