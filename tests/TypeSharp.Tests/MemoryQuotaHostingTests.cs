@@ -130,6 +130,9 @@ public sealed class MemoryQuotaHostingTests
         Assert.Equal(1500, TsArray.PlanCapacity(4, 1500, 8, 32, 8 * 1500 - 32));
         Assert.Equal(1, TsArray.PlanCapacity(0, 1, 8, 0, 8));
         Refusal(() => TsArray.PlanCapacity(0, 1, 8, 0, -5));
+        Assert.Equal(1125, TsArray.PlanCapacity(1000, 1001, 8, 8000, long.MaxValue, afterSpread: true));
+        Assert.Equal(12, TsArray.PlanCapacity(8, 9, 8, 64, long.MaxValue, afterSpread: true));
+        Assert.Equal(5000, TsArray.PlanCapacity(1000, 5000, 8, 8000, long.MaxValue, afterSpread: true));
     }
 
     [Fact]

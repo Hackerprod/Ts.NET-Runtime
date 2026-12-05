@@ -789,6 +789,7 @@ public sealed partial class TsArray
 
         var heap = _growthHeap;
         bool withPresence = _presence != null || needsPresence;
+        bool afterSpread = _sizedBySpread;
         int capacity;
         long delta = 0;
         if (heap == null)
@@ -800,7 +801,7 @@ public sealed partial class TsArray
             long perSlot = ElementBytes + (withPresence ? 1 : 0);
             long held = (_elementCharge.IsCurrent(heap) ? ElementBytes * _elements.Length : 0) +
                 (_presenceCharge.IsCurrent(heap) ? _presence?.LongLength ?? 0 : 0);
-            capacity = PlanCapacity(_elements.Length, required, perSlot, held, heap.ArrayHeadroom);
+            capacity = PlanCapacity(_elements.Length, required, perSlot, held, heap.ArrayHeadroom, afterSpread);
             delta = checked(perSlot * capacity - held);
         }
 
@@ -816,22 +817,26 @@ public sealed partial class TsArray
 
         _elements = elements;
         _presence = presence;
+        _sizedBySpread = false;
         _elementCharge = heap == null ? default : new BufferCharge(heap);
         _presenceCharge = heap == null || presence == null ? default : new BufferCharge(heap);
         heap?.AccountArrayBuffers(delta);
     }
 
     /// <summary>
-    /// The capacity a charged array grows to: double, or an eighth more when the quota cannot take the
-    /// double, and never less than <paramref name="required"/>. Only the bytes above <paramref name="held"/>,
+    /// The capacity a charged array grows to: double (an eighth more, and at least four slots, right after
+    /// a spread sized it), or an eighth more when the quota cannot take that, and never less than
+    /// <paramref name="required"/>. Only the bytes above <paramref name="held"/>,
     /// which the array has already paid for, have to fit in <paramref name="headroom"/>.
     /// </summary>
-    internal static int PlanCapacity(int current, long required, long perSlot, long held, long headroom)
+    internal static int PlanCapacity(int current, long required, long perSlot, long held, long headroom,
+        bool afterSpread = false)
     {
         if (required > Array.MaxLength)
             throw new InvalidOperationException("Array length exceeds the supported range");
         long affordable = headroom > long.MaxValue - held ? long.MaxValue : (headroom + held) / perSlot;
-        long capacity = Math.Min(Array.MaxLength, Math.Max(2L * current, required));
+        long grown = afterSpread ? current + Math.Max(4L, current / 8) : 2L * current;
+        long capacity = Math.Min(Array.MaxLength, Math.Max(grown, required));
         if (capacity > affordable)
             capacity = Math.Min(Array.MaxLength, Math.Max(current + Math.Max(1L, current / 8), required));
         if (capacity > affordable)

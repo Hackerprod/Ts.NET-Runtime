@@ -46,8 +46,16 @@ public sealed partial class TsArray
     // caller charges the 64 + 8 * capacity bytes.
     internal static TsArray CreateNative(TsHeap owner, int capacity) => new(owner, capacity);
 
-    // Pays for all of a known number of appends before any of them.
-    internal void ReserveAppend(int extra) => EnsureCapacity((long)_count + extra);
+    // Pays for all of a known number of appends before any of them. A spread sizes the buffer for what
+    // it appends, and `[...a, x]` adds a little after it: the next growth takes an eighth, not the double.
+    internal void ReserveAppend(int extra)
+    {
+        int before = _elements.Length;
+        EnsureCapacity((long)_count + extra);
+        if (_elements.Length != before) _sizedBySpread = true;
+    }
+
+    private bool _sizedBySpread;
 
     // An empty array without buffers can take over the ones a drained source has already paid for.
     internal bool TryTakeOver(TsArray drained)
