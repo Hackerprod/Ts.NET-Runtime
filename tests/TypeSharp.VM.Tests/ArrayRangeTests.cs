@@ -389,7 +389,7 @@ public sealed class ArrayRangeTests(ITestOutputHelper output)
     public void SparseReplacementChecksBothStagedBuffersAndChargesBothCopies()
     {
         var image = Compile("function run(a:any,p:any):any{return a.splice(512,0,p);}");
-        foreach (var (instructions,memory,expectMemory) in new[] {(10_000L,13_919L,true),(3_000L,14_000L,false)})
+        foreach (var (instructions,memory,expectMemory) in new[] {(10_000L,9_887L,true),(3_000L,14_000L,false)})
         {
             var vm = NewVm(instructions,memory);
             using var ctx = vm.CreateContext();
@@ -402,6 +402,13 @@ public sealed class ArrayRangeTests(ITestOutputHelper output)
             Assert.Equal(511,Int(a.Value.Get(511)));
             Assert.Equal(96,ctx.Heap.LogicalBytes);
         }
+        // RT-85: one byte short of the double, splice now grows by an eighth, as push does: 576 slots.
+        var tight = NewVm(10_000,13_919);
+        using var near = tight.CreateContext();
+        var c = Sparse(512);
+        Assert.Empty(Items(tight.Execute(image,"run",[c,TsValue.FromInt32(777)],near)));
+        Assert.Equal(576,c.Value.Capacity);
+        Assert.Equal(96 + 9 * 576,near.Heap.LogicalBytes);
         var allowed = NewVm(10_000,13_920);
         using var ok = allowed.CreateContext();
         var b = Sparse(512);
@@ -412,7 +419,7 @@ public sealed class ArrayRangeTests(ITestOutputHelper output)
         Assert.Equal(777,Int(b.Value.Get(512)));
         Assert.Equal(9_312,ok.Heap.LogicalBytes);
         Assert.InRange(ok.InstructionCount,3_073,3_106);
-        output.WriteLine($"Sparse overlap: 13919 memory or 3000 steps rejects with count/capacity 512 and retained 96; 13920 succeeds with count 513 / capacity 1024 / retained {ok.Heap.LogicalBytes} / used {ok.InstructionCount}.");
+        output.WriteLine($"Sparse overlap: 9887 memory or 3000 steps rejects with count/capacity 512 and retained 96; 13920 succeeds with count 513 / capacity 1024 / retained {ok.Heap.LogicalBytes} / used {ok.InstructionCount}.");
     }
 
     [Fact]

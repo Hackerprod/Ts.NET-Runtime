@@ -104,11 +104,16 @@ public sealed partial class TsArray
     private static void Reserve(RangeContext context, long extras)
     {
         context.CheckCancellation();
+        if (!Fits(context, extras))
+            throw new InvalidOperationException("Memory limit exceeded while processing Array range");
+    }
+
+    private static bool Fits(RangeContext context, long extras)
+    {
         long used = context.Heap.LogicalBytes;
         long limit = Math.Min(context.Heap.MaxBytes, context.Limits.MaximumMemoryBytes);
         long pending = checked(context.PendingNativeStringBytes + context.PendingBigIntBytes + context.PendingUint8ArrayBytes);
-        if (used < 0 || used > limit || pending > limit - used || extras > limit - used - pending)
-            throw new InvalidOperationException("Memory limit exceeded while processing Array range");
+        return used >= 0 && used <= limit && pending <= limit - used && extras <= limit - used - pending;
     }
 
     private long UntrackedStorage(TsHeap heap) => checked(
@@ -195,13 +200,24 @@ public sealed partial class TsArray
         };
         int capacity = _elements.Length;
         bool grow = newCount > capacity;
-        if (grow)
-            capacity = CheckRangeLength(Math.Min(Array.MaxLength, Math.Max(checked(2L * capacity), newCount)));
-
         int gapEnd = kind == RangeWrite.Set ? Math.Max(index, oldCount) : Math.Max(oldCount, newCount);
         int gap = gapEnd - oldCount;
         bool sparse = _presence != null || kind == RangeWrite.Delete || gap != 0;
         bool replacePresence = sparse && (_presence == null || grow);
+
+        var heap = context.Heap;
+        // What the buffers being replaced have already paid into this ledger.
+        long heldElements = grow && _elementCharge.IsCurrent(heap) ? ElementBytes * _elements.Length : 0;
+        long heldPresence = replacePresence && _presenceCharge.IsCurrent(heap) ? _presence?.LongLength ?? 0 : 0;
+        if (grow)
+        {
+            // As in PlanCapacity: double, or an eighth more when the quota cannot take the double.
+            long preferred = Math.Min(Array.MaxLength, Math.Max(checked(2L * capacity), newCount));
+            long reduced = Math.Min(Array.MaxLength, Math.Max(capacity + Math.Max(1L, capacity / 8), newCount));
+            long bytes = checked(UntrackedStorage(heap) + (ElementBytes + (replacePresence ? 1 : 0)) * preferred -
+                heldElements - heldPresence);
+            capacity = CheckRangeLength(preferred > reduced && !Fits(context, bytes) ? reduced : preferred);
+        }
         int trim = Math.Max(oldCount - newCount, 0);
 
         // Reserve precisely the visible slot change and any actual buffer/pass work.
@@ -212,7 +228,6 @@ public sealed partial class TsArray
             + (long)trim * (sparse ? 2 : 1));
         Debit(context, work);
 
-        var heap = context.Heap;
         long untracked = UntrackedStorage(heap);
         long newElementBytes = grow ? checked(ElementBytes * capacity) : 0;
         long newPresenceBytes = replacePresence ? capacity : 0;
@@ -221,20 +236,20 @@ public sealed partial class TsArray
         long delta = 0;
         if (grow)
         {
-            Reserve(context, checked(untracked + newElementBytes));
+            Reserve(context, checked(untracked + newElementBytes - heldElements));
             elements = new TsValue[capacity];
             context.CheckCancellation();
             CopyInChunks(_elements, elements, oldCount, context);
-            delta = checked(newElementBytes - (_elementCharge.IsCurrent(heap) ? ElementBytes * _elements.Length : 0));
+            delta = checked(newElementBytes - heldElements);
         }
         if (replacePresence)
         {
-            Reserve(context, checked(untracked + newElementBytes + newPresenceBytes));
+            Reserve(context, checked(untracked + newElementBytes + newPresenceBytes - heldElements - heldPresence));
             presence = new bool[capacity];
             context.CheckCancellation();
             if (_presence != null) CopyInChunks(_presence, presence, oldCount, context);
             else FillPrefix(presence, oldCount, context);
-            delta = checked(delta + newPresenceBytes - (_presenceCharge.IsCurrent(heap) ? _presence?.LongLength ?? 0 : 0));
+            delta = checked(delta + newPresenceBytes - heldPresence);
         }
 
         // No live slots change during cancellation-sensitive preparation. Some legacy
