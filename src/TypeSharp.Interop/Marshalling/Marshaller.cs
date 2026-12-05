@@ -188,8 +188,13 @@ public static class Marshaller
                     var propValue = prop.GetValue(value);
                     obj.SetField(prop.Name, FromManaged(propValue, options, depth + 1, path));
                 }
-                // A throwing property reads as null, but the depth/cycle RangeError of a deeper level must surface.
-                catch (Exception ex) when (ex is not TsThrownException)
+                catch (System.Reflection.TargetInvocationException ex) when (ex.InnerException is OperationCanceledException cancelled)
+                {
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cancelled).Throw();
+                }
+                // A throwing property reads as null, but the depth/cycle RangeError of a deeper level and a
+                // cancellation must surface.
+                catch (Exception ex) when (ex is not TsThrownException and not OperationCanceledException)
                 {
                     obj.SetField(prop.Name, TsValue.Null);
                 }

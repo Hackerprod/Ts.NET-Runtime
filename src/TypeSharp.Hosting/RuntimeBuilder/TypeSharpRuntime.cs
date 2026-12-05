@@ -350,13 +350,18 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         return new GenerationLease(gen, PruneRetiredGenerationsAfterLease);
     }
 
-    public TsValue? InvokeWithLease(string functionName, TsValue[]? args = null)
+    public TsValue? InvokeWithLease(string functionName, TsValue[]? args = null) =>
+        InvokeWithLease(functionName, args, CancellationToken.None);
+
+    /// <inheritdoc cref="Invoke(string, TsValue[], CancellationToken)"/>
+    public TsValue? InvokeWithLease(string functionName, TsValue[]? args, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         using var lease = AcquireGeneration();
         if (lease == null)
             throw new InvalidOperationException("No active generation");
 
-        return ExecuteWithGeneration(lease.Generation, functionName, args);
+        return ExecuteWithGeneration(lease.Generation, functionName, args, cancellationToken);
     }
 
     public TypeSharpFunctionHandle CreateFunctionHandle(string functionName)
@@ -370,19 +375,25 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         return new TypeSharpFunctionHandle(this, lease.Generation, functionName);
     }
 
-    internal TsValue? ExecuteWithGeneration(RuntimeGeneration generation, string functionName, TsValue[]? args)
+    internal TsValue? ExecuteWithGeneration(RuntimeGeneration generation, string functionName, TsValue[]? args,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         foreach (var mod in generation.Modules.Values)
         {
             if (mod.Bytecode.FunctionIndex.ContainsKey(functionName))
             {
                 var linkedName = ResolveLinkedEntryPoint(generation, mod, functionName);
                 var linkedModule = GetInstalledLinkedModule(generation);
-                var context = _interpreter.CreateContext(generation.ModuleGlobals);
+                var context = _interpreter.CreateContext(generation.ModuleGlobals, cancellationToken);
                 try
                 {
                     EnsureModuleInitializers(generation, linkedModule, context);
                     return _interpreter.Execute(linkedModule, linkedName, args, context);
+                }
+                catch (OperationCanceledException cancelled) when (IsHostCancellation(cancelled, cancellationToken))
+                {
+                    throw HostCancellation(cancelled, cancellationToken);
                 }
                 finally
                 {
@@ -394,8 +405,33 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         throw new InvalidOperationException($"Function '{functionName}' not found in generation {generation.Id}");
     }
 
-    public async Task<T> InvokeAsync<T>(string moduleName, string functionName, params object[] args)
+    public Task<T> InvokeAsync<T>(string moduleName, string functionName, params object[] args) =>
+        InvokeCoreAsync<T>(moduleName, functionName, args, CancellationToken.None);
+
+    /// <summary>
+    /// Like <see cref="InvokeAsync{T}(string, string, object[])"/>, cancelled by <paramref name="cancellationToken"/>.
+    /// A cancellation throws an <see cref="OperationCanceledException"/> carrying that token; one during module
+    /// initialization makes the generation unusable (<see cref="IsReusable"/>).
+    /// </summary>
+    public Task<T> InvokeAsync<T>(string moduleName, string functionName, CancellationToken cancellationToken,
+        params object[] args) =>
+        InvokeCoreAsync<T>(moduleName, functionName, args, cancellationToken);
+
+    private static bool IsHostCancellation(OperationCanceledException cancelled, CancellationToken host) =>
+        host.IsCancellationRequested && cancelled.CancellationToken != host;
+
+    // The VM sees a token linked with the timeout; the host is told about its own.
+    private static OperationCanceledException HostCancellation(OperationCanceledException cancelled, CancellationToken host) =>
+        new(cancelled.Message, cancelled, host);
+
+    private async Task<T> InvokeCoreAsync<T>(string moduleName, string functionName, object[] args,
+        CancellationToken cancellationToken)
     {
+        if (args != null && args.Any(argument => argument is CancellationToken))
+            throw new ArgumentException(
+                "A CancellationToken cannot be a script argument; pass it before them: " +
+                "InvokeAsync<T>(module, function, cancellationToken, args).", nameof(args));
+        cancellationToken.ThrowIfCancellationRequested();
         TsValue[] tsArgs;
         try
         {
@@ -415,9 +451,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             module = await ImportAsync(moduleName);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var linkedName = ResolveLinkedEntryPoint(lease.Generation, module, functionName);
         var linkedModule = GetInstalledLinkedModule(lease.Generation);
-        var context = _interpreter.CreateContext(lease.Generation.ModuleGlobals);
+        var context = _interpreter.CreateContext(lease.Generation.ModuleGlobals, cancellationToken);
         try
         {
             EnsureModuleInitializers(lease.Generation, linkedModule, context);
@@ -436,6 +473,10 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             }
             return (T)(managed ?? default(T)!);
         }
+        catch (OperationCanceledException cancelled) when (IsHostCancellation(cancelled, cancellationToken))
+        {
+            throw HostCancellation(cancelled, cancellationToken);
+        }
         finally
         {
             context.Dispose();
@@ -446,6 +487,14 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     {
         return InvokeWithLease(functionName, args);
     }
+
+    /// <summary>
+    /// Like <see cref="Invoke(string, TsValue[])"/>, cancelled by <paramref name="cancellationToken"/>.
+    /// A cancellation throws an <see cref="OperationCanceledException"/> carrying that token. A returned promise
+    /// that is still pending is no longer covered.
+    /// </summary>
+    public TsValue? Invoke(string functionName, TsValue[]? args, CancellationToken cancellationToken) =>
+        InvokeWithLease(functionName, args, cancellationToken);
 
     private void EnsureModuleInitializers(RuntimeGeneration generation, BytecodeModule linkedModule, TypeSharp.VM.Interpreter.ExecutionContext context)
     {

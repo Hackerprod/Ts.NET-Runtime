@@ -142,13 +142,34 @@ public sealed class ExecutionContext : IDisposable
     {
     }
 
-    internal ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals, bool throwOnNullishRead)
+    /// <summary>
+    /// A context the host can cancel through <paramref name="cancellationToken"/>, in addition to
+    /// <see cref="VMRuntimeLimits.ExecutionTimeout"/>. Dispose it: until then it stays registered on the token.
+    /// </summary>
+    public ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals,
+        VMRuntimeOptions? options, CancellationToken cancellationToken)
+        : this(limits, heap, globals, (options ?? new VMRuntimeOptions()).ThrowOnNullishMemberRead, cancellationToken)
+    {
+    }
+
+    internal ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals, bool throwOnNullishRead,
+        CancellationToken cancellationToken = default)
     {
         ThrowOnNullishRead = throwOnNullishRead;
         Limits = limits;
         Heap = heap;
         Globals = globals ?? new Dictionary<string, TsValue>(StringComparer.Ordinal);
-        _cts = new CancellationTokenSource(limits.ExecutionTimeout);
+        _cts = Deadline(limits.ExecutionTimeout, cancellationToken);
+    }
+
+    private static CancellationTokenSource Deadline(TimeSpan timeout, CancellationToken host)
+    {
+        if (!host.CanBeCanceled)
+            return new CancellationTokenSource(timeout);
+        var linked = CancellationTokenSource.CreateLinkedTokenSource(host);
+        if (timeout == TimeSpan.Zero) linked.Cancel(); // already expired, as without a host token
+        else if (timeout != Timeout.InfiniteTimeSpan) linked.CancelAfter(timeout);
+        return linked;
     }
 
     public void IncrementInstruction()
@@ -320,6 +341,20 @@ public sealed partial class Interpreter
     {
         _heap.Reset();
         return new ExecutionContext(_limits, _heap, globals, _throwOnNullishRead);
+    }
+
+    /// <summary>A context cancelled by <paramref name="cancellationToken"/> or by the execution timeout. The caller disposes it.</summary>
+    public ExecutionContext CreateContext(CancellationToken cancellationToken)
+    {
+        _heap.Reset();
+        return new ExecutionContext(_limits, _heap, null, _throwOnNullishRead, cancellationToken);
+    }
+
+    /// <inheritdoc cref="CreateContext(CancellationToken)"/>
+    public ExecutionContext CreateContext(IDictionary<string, TsValue> globals, CancellationToken cancellationToken)
+    {
+        _heap.Reset();
+        return new ExecutionContext(_limits, _heap, globals, _throwOnNullishRead, cancellationToken);
     }
 
     public TsValue? Execute(BytecodeModule module, string entryPoint, TsValue[]? args = null, ExecutionContext? context = null)

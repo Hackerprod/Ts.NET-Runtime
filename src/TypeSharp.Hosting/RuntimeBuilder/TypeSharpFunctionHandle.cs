@@ -19,9 +19,12 @@ public sealed class TypeSharpFunctionHandle
         FunctionName = functionName;
     }
 
-    public TsValue? Invoke(params TsValue[] args)
+    public TsValue? Invoke(params TsValue[] args) => Invoke(CancellationToken.None, args);
+
+    /// <summary>Like <see cref="Invoke(TsValue[])"/>, cancelled by <paramref name="cancellationToken"/>.</summary>
+    public TsValue? Invoke(CancellationToken cancellationToken, params TsValue[] args)
     {
         using var lease = new GenerationLease(_generation);
-        return _runtime.ExecuteWithGeneration(_generation, FunctionName, args);
+        return _runtime.ExecuteWithGeneration(_generation, FunctionName, args, cancellationToken);
     }
 }
