@@ -7,7 +7,7 @@ Cada sección completa una fila de [`ROADMAP.md`](../ROADMAP.md#pendientes-abier
 - Un caso de un solo archivo se ejecuta con `dotnet run --project src/TypeSharp.Hosting -c Release -f net8.0 -- C:/ruta/app.ts main`.
 - Un caso con varios archivos, cuota o funciones del host necesita un programa que use `TypeSharpRuntimeBuilder`, `AddSourceDirectory` e `InvokeAsync<object>("app", "main")`.
 - "Cuota de 100 KB" significa `ConfigureLimits(l => l.MaximumMemoryBytes = 102400)`.
-- Lo cargado se lee en `TsHeap.LogicalBytes` del intérprete y lo retenido con `GC.GetTotalMemory(true)` antes y después de la llamada.
+- Lo cargado se lee por reflexión en el campo privado `_interpreter` de `TypeSharpRuntime`, propiedad `Heap.LogicalBytes`, y lo retenido con `GC.GetTotalMemory(true)` antes y después de la llamada.
 - Las funciones del host se registran con `RegisterHostFunction("h", nombre, args => ...)` y el script las llama por su nombre.
 - Todo proceso se ejecuta con límite de tiempo y con `DOTNET_GCHeapHardLimit=0x20000000` (ver [`HANDOFF.md`](../HANDOFF.md)).
 
@@ -254,7 +254,9 @@ export function main(): string { const x = (1n << 500000n) - 1n; const s = Strin
 ```
 
 - La llamada lanza `OperationCanceledException` a los 540 ms, cuando la conversión a texto ya terminó.
-- `reverse`, `fill` y `splice` sin consultas mientras escriben se establecen leyendo `Builtins.cs`.
+- Por lectura de código, tampoco se interrumpen una sola llamada de .NET (ordenar claves, `indexOf`, `includes`, `replace` y `split` de cadenas, invertir un arreglo, mayúsculas, minúsculas y normalización), multiplicar, dividir, leer y formatear `BigInt`, una búsqueda en `Map`/`Set` (lineal), la conversión de argumentos y resultados del anfitrión, la construcción de `Uint8Array` y `JSON.parse` sin contexto, una coincidencia de expresión regular, una función síncrona del anfitrión y la compilación.
+- `reverse` no consulta mientras escribe en el arreglo, y una llamada directa a `fill` o `splice` consulta en cada escritura y la cuenta como instrucción.
+- `splice?.()` sobre un valor `any` no cuenta ni consulta mientras escribe.
 
 ## RT-117
 
@@ -266,11 +268,12 @@ export function main(): string { cancelReenter(); return "outer"; }
 ```
 
 - La llamada interior devuelve `100000` y la exterior lanza después `OperationCanceledException`.
-- `ImportAsync(string)` y `BuildAsync()` no tienen parámetro de cancelación.
+- No reciben token `ImportAsync`, `BuildAsync`, `TsModuleManager`, la compilación, el canario, las fases de `ReloadAsync` (incluida la espera de su bloqueo; solo la lectura del fuente se cancela) ni la CLI.
+- Una llamada reentrante no hereda el token de la exterior, y la conversión del resultado tampoco lo consulta.
 
 ## RT-118
 
-Con `ConfigureLimits(l => l.ExecutionTimeout = TimeSpan.FromSeconds(-5))`, `BuildAsync` termina bien, la primera llamada a cualquier función lanza `ArgumentOutOfRangeException` (`delay`) e `IsReusable` sigue verdadero.
+Con `ConfigureLimits(l => l.ExecutionTimeout = TimeSpan.FromSeconds(-5))` o `TimeSpan.FromDays(100)`, `BuildAsync` termina bien, la primera llamada a cualquier función lanza `ArgumentOutOfRangeException` (`delay`) e `IsReusable` sigue verdadero.
 
 ## RT-119
 
@@ -338,12 +341,7 @@ Cuota de 100 KB.
 | --- | --- | --- |
 | `const o: any = {}; for (let i = 0; i < 200; i++) o["k" + i] = i; for (let k = 0; k < 100; k++) keep.push({ ...o }); return "ok";` | `ok` | 15 KB y 1,3 MB |
 | `const a: number[] = []; for (let i = 0; i < 1000; i++) a.push(i); for (let k = 0; k < 20; k++) keep.push(new Set<number>(a)); return "ok";` | `ok` | 10 KB y 0,2 MB |
-
-## RT-126
-
-- Los límites del host son 768 MB, 100 millones de instrucciones y 120 s por llamada (`GameCoordinatorScriptPlugin`).
-- Antes de actualizar el submódulo hay que ejecutar `tick`, la lista de lobbies, las invitaciones y los inventarios del GC con estado poblado y el motor nuevo, con las instrucciones y la memoria cargada por llamada.
-- La cuota carga más que la del motor fijado hoy, porque el crecimiento de arreglos, `Array.from`, el spread y el resto cuentan.
+| `const s = new Set<number>(); for (let i = 0; i < 20000; i++) s.add(i); keep.push(s); return "ok";` | `ok` | 136 bytes y 0,7 MB |
 
 ## RT-127
 

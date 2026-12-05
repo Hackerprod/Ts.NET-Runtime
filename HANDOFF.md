@@ -26,10 +26,11 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/TypeSharp.Tests -c Release
 ## Estado y versión fijada
 
 - El motor de `origin/main` es `76663df`, y la rama `handoff` le añade solo documentación.
-- El servidor SKYNET compila el submódulo `external/Ts.NET-Runtime`, fijado en `0975bff`.
+- El servidor SKYNET está en `https://github.com/Hackerprod/-SKYNET-Steam-Emulator` (en esta máquina, `C:\Projects\-SKYNET-Steam-Emulator`) y fija el runtime como el submódulo `external/Ts.NET-Runtime`.
+- La revisión fijada hoy se lee en ese repositorio con `git submodule status`.
+- Un checkout local puede estar atrasado respecto del remoto o del trabajo sin publicar del mantenedor.
 - Actualizar el submódulo exige leer [`docs/entrega-rt114.md`](docs/entrega-rt114.md).
-- En la misma actualización, `GameCoordinatorScriptPlugin` debe comprobar `IsReusable` cuando una llamada falla y descartar el runtime, o un fallo de inicialización se repite en cada mensaje y `tick`.
-- Antes de actualizarlo queda la validación RT-126.
+- Pasar el submódulo a un commit que incluya RT-114 exige que `GameCoordinatorScriptPlugin` descarte el runtime cuyo `IsReusable` sea falso, o un fallo de inicialización se repite en cada mensaje y `tick`.
 - El análisis de los tipos utilitarios está aparcado en [`docs/utility-types-pendiente.md`](docs/utility-types-pendiente.md).
 
 ## Qué no romper
@@ -52,7 +53,7 @@ DOTNET_ROLL_FORWARD=Major dotnet test tests/TypeSharp.Tests -c Release
 
 - Cada hueco llega como entrada mínima, salida esperada (`node`/`tsc`) y salida obtenida.
 - Se corrige en el motor, sin rodeos en el TypeScript de SKYNET ni en el C# del host.
-- `SKYNET server/GC/570/node_modules` trae TypeScript 5.9.3 para obtener la salida esperada, y ese repositorio se lee sin modificarlo.
+- `SKYNET server/GC/570/package-lock.json` fija TypeScript 5.9.3 para obtener la salida esperada (`npm ci` en un clon propio si falta `node_modules`), y los checkouts del usuario se leen sin modificarlos.
 
 ## Seguridad en una máquina con poca memoria
 
