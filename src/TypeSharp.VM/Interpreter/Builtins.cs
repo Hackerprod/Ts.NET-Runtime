@@ -241,7 +241,11 @@ public static class Builtins
                         _ => throw ArrayScriptError("RangeError", "Invalid array length")
                     };
                     var sized = new TsArray(Math.Max(size, 4));
-                    for (int i = 0; i < size; i++) sized.SetHole(i);
+                    for (int i = 0; i < size; i++)
+                    {
+                        ExecutionContext.Poll(i);
+                        sized.SetHole(i);
+                    }
                     return new TsArrayValue(sized);
                 }
                 var fromElements = new TsArray(args.Length);
@@ -460,7 +464,10 @@ public static class Builtins
                 int count = source.Count;
                 var copy = new TsArray(count);
                 for (int i = count - 1; i >= 0; i--)
+                {
+                    ExecutionContext.Poll(count - 1 - i);
                     copy.Add(source.Get(i));
+                }
                 return new TsArrayValue(copy);
             },
             ["Array::includes"] = args =>
@@ -496,7 +503,10 @@ public static class Builtins
                 }
 
                 for (int i = start; i >= 0; i--)
+                {
+                    ExecutionContext.Poll(start - i);
                     if (!arr.IsHole(i) && Interpreter.StrictEquals(arr.Get(i), args.Length > 1 ? args[1] : TsValue.Void)) return TsValue.FromInt32(i);
+                }
                 return TsValue.FromInt32(-1);
             },
             ["Array::join"] = args =>
@@ -507,6 +517,7 @@ public static class Builtins
                 long units = 0;
                 return TsValue.FromString(string.Join(sep, Enumerable.Range(0, arr.Count).Select(i =>
                 {
+                    ExecutionContext.Poll(i);
                     string piece = JoinElement(arr.Get(i));
                     units += piece.Length + (i == 0 ? 0 : sep.Length);
                     EngineCeilings.StringLength(units);
@@ -536,6 +547,7 @@ public static class Builtins
                 var result = new TsArray(Math.Max(end - start, 0));
                 for (int i = start; i < end; i++)
                 {
+                    ExecutionContext.Poll(i - start);
                     if (arr.IsHole(i)) result.SetHole(i - start);
                     else result.Add(arr.Get(i));
                 }
@@ -569,10 +581,12 @@ public static class Builtins
                     : null;
                 var frames = new Stack<(TsArray Array, int Length, int NextIndex, long Level)>();
                 frames.Push((array, array.Count, 0, 0));
+                int visited = 0;
                 while (frames.TryPop(out var frame))
                 {
                     while (frame.NextIndex < frame.Length)
                     {
+                        ExecutionContext.Poll(visited++);
                         int index = frame.NextIndex++;
                         if (frame.Array.IsHole(index)) continue;
                         var value = frame.Array.Get(index);
@@ -601,6 +615,7 @@ public static class Builtins
                     {
                         for (int i = 0; i < av.Value.Count; i++)
                         {
+                            ExecutionContext.Poll(i);
                             if (av.Value.IsHole(i)) result.SetHole(result.Count);
                             else result.Add(av.Value.Get(i));
                         }
@@ -815,6 +830,7 @@ public static class Builtins
         bool bytes = false;
         for (int i = 0; i < array.Count; i++)
         {
+            ExecutionContext.Poll(i);
             switch (array.Get(i))
             {
                 case TsUint8ArrayValue element:
@@ -836,10 +852,12 @@ public static class Builtins
         var active = new HashSet<TsArray>(ReferenceEqualityComparer.Instance) { array };
         var frames = new Stack<(TsArray Array, int Length, int NextIndex)>();
         frames.Push((array, array.Count, 0));
+        int visited = 0;
         while (frames.TryPop(out var frame))
         {
             while (frame.NextIndex < frame.Length)
             {
+                ExecutionContext.Poll(visited++);
                 int index = frame.NextIndex++;
                 if (index != 0) EngineCeilings.Append(text, ",");
                 switch (frame.Array.Get(index))
@@ -1365,6 +1383,7 @@ public static class Builtins
     {
         for (int i = start; i < arr.Count; i++)
         {
+            ExecutionContext.Poll(i - start);
             // includes reads holes as Void; indexOf searches only present slots.
             if (!sameValueZero && arr.IsHole(i)) continue;
             var item = arr.Get(i);
@@ -1402,6 +1421,7 @@ public static class Builtins
 
     private static void WriteJsonValue(StringBuilder output, object? value, int depth, ref bool needsLegacyDepthGuard)
     {
+        ExecutionContext.Running?.CheckCancellation();
         EngineCeilings.StringLength(output.Length);
         switch (value)
         {
@@ -1465,6 +1485,7 @@ public static class Builtins
         output.Append('"');
         for (int index = 0; index < text.Length; index++)
         {
+            ExecutionContext.Poll(index);
             char unit = text[index];
             switch (unit)
             {
@@ -1500,8 +1521,11 @@ public static class Builtins
         output.Append('"');
     }
 
-    private static object? ToJsonCompatible(TsValue value, HashSet<object> ancestors, int depth) => value switch
+    private static object? ToJsonCompatible(TsValue value, HashSet<object> ancestors, int depth)
     {
+        ExecutionContext.Running?.CheckCancellation(); // shared references expand without an instruction
+        return value switch
+        {
         TsVoid => null,
         TsNull => null,
         // RT-97: JSON has no functions; a method read as a value is left out of objects, as by node.
@@ -1543,12 +1567,13 @@ public static class Builtins
                 : members;
         }),
         _ => value.ToString()
-    };
+        };
+    }
 
     private static OrderedDictionary ConvertJsonUint8Array(TsUint8ArrayValue bytes)
     {
         var members = new OrderedDictionary(bytes.Length, StringComparer.Ordinal);
-        for (var index = 0; index < bytes.Length; index++)
+        for (var index = 0; index < bytes.Length; index++, ExecutionContext.Poll(index))
             members.Add(index.ToString(CultureInfo.InvariantCulture), bytes.Get(index));
         return members;
     }

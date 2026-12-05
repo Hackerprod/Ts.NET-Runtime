@@ -81,11 +81,17 @@ public sealed partial class Interpreter
 
         var result = new TsArray((int)resultLength);
         for (int i = 0; i < start; i++)
+        {
+            ExecutionContext.Poll(i);
             result.Add(source.Get(i));
+        }
         for (int i = 3; i < args.Length; i++)
             result.Add(args[i]);
         for (int i = start + skip; i < length; i++)
+        {
+            ExecutionContext.Poll(i - start - skip);
             result.Add(source.Get(i));
+        }
         return new TsArrayValue(result);
     }
 
@@ -99,7 +105,10 @@ public sealed partial class Interpreter
         int index = (int)absolute;
         var result = new TsArray(length);
         for (int i = 0; i < length; i++)
+        {
+            ExecutionContext.Poll(i);
             result.Add(i == index ? ArrayCopyArg(args, 2) : source.Get(i));
+        }
         return new TsArrayValue(result);
     }
 
@@ -116,6 +125,7 @@ public sealed partial class Interpreter
         var undefined = new List<TsValue>();
         for (int i = 0; i < length; i++)
         {
+            ExecutionContext.Poll(i);
             var value = source.Get(i);
             if (value is TsVoid)
                 undefined.Add(value);

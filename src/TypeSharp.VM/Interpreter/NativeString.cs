@@ -972,7 +972,11 @@ internal static partial class NativeString
         if (conversion == null)
         {
             var legacy = new StringBuilder(receiver);
-            for (int i = 1; i < args.Length; i++) EngineCeilings.Append(legacy, Text(args[i]));
+            for (int i = 1; i < args.Length; i++)
+            {
+                ExecutionContext.Poll(i);
+                EngineCeilings.Append(legacy, Text(args[i]));
+            }
             return TsValue.FromString(legacy.ToString());
         }
         conversion.Reserve(128);
@@ -1065,8 +1069,9 @@ internal static partial class NativeString
         conversion?.Reserve(128);
         var result = new StringBuilder();
         int consumed = 0;
-        while (true)
+        for (int piece = 0; ; piece++)
         {
+            ExecutionContext.Poll(piece);
             Push(result, text.AsSpan(consumed, match - consumed), conversion);
             consumed = match + needle.Length;
             AppendReplacement(result, replacement, text, match, consumed, conversion);
@@ -1187,7 +1192,11 @@ internal static partial class NativeString
                 ? text.Select(unit => unit.ToString()).ToArray()
                 : text.Split(delimiter);
             var legacy = new TsArray(legacyParts.Length);
-            foreach (var part in legacyParts) legacy.Add(TsValue.FromString(part));
+            for (int i = 0; i < legacyParts.Length; i++)
+            {
+                ExecutionContext.Poll(i);
+                legacy.Add(TsValue.FromString(legacyParts[i]));
+            }
             return new TsArrayValue(legacy);
         }
 
@@ -1215,7 +1224,11 @@ internal static partial class NativeString
             conversion?.Charge(count);
             conversion?.Reserve(128 + 128L * count);
             var units = new TsArray(count);
-            for (int i = 0; i < count; i++) units.Add(TsValue.FromString(text[i].ToString()));
+            for (int i = 0; i < count; i++)
+            {
+                ExecutionContext.Poll(i);
+                units.Add(TsValue.FromString(text[i].ToString()));
+            }
             return new TsArrayValue(units);
         }
 
@@ -1224,6 +1237,7 @@ internal static partial class NativeString
         int start = 0;
         do
         {
+            ExecutionContext.Poll(parts.Count);
             int match = text.IndexOf(split, start, StringComparison.Ordinal);
             if (match < 0)
             {

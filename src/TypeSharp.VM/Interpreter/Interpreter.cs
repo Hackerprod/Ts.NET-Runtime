@@ -210,6 +210,13 @@ public sealed class ExecutionContext : IDisposable
         CancellationToken.ThrowIfCancellationRequested();
     }
 
+    // RT-114: for native loops that run no instruction. Only while reading or building, never while
+    // writing a value the script holds back in place.
+    internal static void Poll(int index)
+    {
+        if ((index & 1023) == 0) _running?.CheckCancellation();
+    }
+
     // RT-85: conversions with no context of their own still answer to the script running on this thread.
     [ThreadStatic] private static ExecutionContext? _running;
 
@@ -3763,7 +3770,10 @@ public sealed partial class Interpreter
             if (uspCallback is not TsFunctionValue)
                 throw Builtins.ArrayScriptError("TypeError", "The \"callback\" argument must be of type function");
             for (int i = 0; i < uspState.Pairs.Count; i++) // live: observes appends and removals
+            {
+                ExecutionContext.Poll(i);
                 Invoke(uspCallback, TsValue.FromString(uspState.Pairs[i].Value), TsValue.FromString(uspState.Pairs[i].Key), args[0]);
+            }
             return TsValue.Void;
         }
 
@@ -3917,8 +3927,9 @@ public sealed partial class Interpreter
             var cursor = map.BeginForEach();
             try
             {
-                while (map.TryReadForEachEntry(cursor, out var entry))
+                for (int i = 0; map.TryReadForEachEntry(cursor, out var entry); i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (mapCallback.FunctionName.EndsWith("::.ctor", StringComparison.Ordinal))
                         throw NativeMap.TypeError("Class constructor cannot be invoked without 'new'");
                     InvokeCallable(mapCallback, [entry.Value, entry.Key, mapReceiver], module, ctx, frame, thisArg);
@@ -3945,8 +3956,9 @@ public sealed partial class Interpreter
             var cursor = set.BeginForEach();
             try
             {
-                while (set.TryReadForEachValue(cursor, out var value))
+                for (int i = 0; set.TryReadForEachValue(cursor, out var value); i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (callbackKind == SetCallbackKind.ClassReference)
                         throw NativeSet.TypeError("Class constructor cannot be invoked without 'new'");
                     InvokeCallable(setCallback, [value, value, setReceiver], module, ctx, frame, thisArg);
@@ -3985,6 +3997,7 @@ public sealed partial class Interpreter
                 var mapped = new TsArray(initialLength);
                 for (int i = 0; i < initialLength; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i))
                     {
                         mapped.SetHole(i);
@@ -4002,12 +4015,14 @@ public sealed partial class Interpreter
                 var flat = new TsArray(initialLength);
                 for (int i = 0; i < initialLength; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i)) continue;
                     var produced = InvokeElement(arr.Get(i), i);
                     if (produced is TsArrayValue nested)
                     {
                         for (int j = 0; j < nested.Value.Count; j++)
                         {
+                            ExecutionContext.Poll(j);
                             if (nested.Value.IsHole(j)) continue;
                             flat.Add(nested.Value.Get(j));
                         }
@@ -4023,6 +4038,7 @@ public sealed partial class Interpreter
                 var filtered = new TsArray();
                 for (int i = 0; i < initialLength; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i)) continue;
                     var element = arr.Get(i);
                     if (AsBool(InvokeElement(element, i)))
@@ -4035,6 +4051,7 @@ public sealed partial class Interpreter
                 var initialLength = arr.Count;
                 for (int i = 0; i < initialLength; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i)) continue;
                     InvokeElement(arr.Get(i), i);
                 }
@@ -4071,6 +4088,7 @@ public sealed partial class Interpreter
                 }
                 for (int i = start; i < initialCount; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i)) continue;
                     accumulator = Invoke(reducer, accumulator, arr.Get(i), TsValue.FromInt32(i), args[0]);
                 }
@@ -4081,6 +4099,7 @@ public sealed partial class Interpreter
                 int initialCount = arr.Count;
                 for (int i = 0; i < initialCount; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i)) continue;
                     if (AsBool(InvokeElement(arr.Get(i), i)))
                         return new TsBoolValue(true);
@@ -4092,6 +4111,7 @@ public sealed partial class Interpreter
                 int initialCount = arr.Count;
                 for (int i = 0; i < initialCount; i++)
                 {
+                    ExecutionContext.Poll(i);
                     if (arr.IsHole(i)) continue;
                     if (!AsBool(InvokeElement(arr.Get(i), i)))
                         return new TsBoolValue(false);
@@ -4103,6 +4123,7 @@ public sealed partial class Interpreter
                 var initialLength = arr.Count;
                 for (int i = 0; i < initialLength; i++)
                 {
+                    ExecutionContext.Poll(i);
                     var element = arr.Get(i);
                     if (AsBool(InvokeElement(element, i)))
                         return element;
@@ -4116,6 +4137,7 @@ public sealed partial class Interpreter
                 var initialLength = arr.Count;
                 for (int i = initialLength - 1; i >= 0; i--)
                 {
+                    ExecutionContext.Poll(initialLength - 1 - i);
                     var element = arr.Get(i);
                     if (AsBool(InvokeElement(element, i)))
                         return returnIndex ? TsValue.FromInt32(i) : element;
@@ -4126,8 +4148,11 @@ public sealed partial class Interpreter
             {
                 var initialLength = arr.Count;
                 for (int i = 0; i < initialLength; i++)
+                {
+                    ExecutionContext.Poll(i);
                     if (AsBool(InvokeElement(arr.Get(i), i)))
                         return TsValue.FromInt32(i);
+                }
                 return TsValue.FromInt32(-1);
             }
             case "Array::sort":
@@ -4221,6 +4246,7 @@ public sealed partial class Interpreter
                 var skipUndefinedComparison = callback is TsFunctionValue;
                 for (int i = 0; i < arr.Count; i++)
                 {
+                    ExecutionContext.Poll(i);
                     items[i] = arr.Get(i);
                     // Preserve the legacy behavior for comparator shapes not handled above.
                     if (skipUndefinedComparison && arr.IsHole(i))
@@ -4260,7 +4286,14 @@ public sealed partial class Interpreter
                 else if (BuildDefaultFractionalSortKeys(arr, items) is { } keys)
                     Array.Sort(keys, items, StringComparer.Ordinal);
                 else
-                    Array.Sort(items, DefaultSortComparison);
+                {
+                    try { Array.Sort(items, DefaultSortComparison); }
+                    catch (InvalidOperationException ex) when (ex.InnerException is OperationCanceledException cancelled)
+                    {
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(cancelled).Throw();
+                    }
+                }
+                ctx.CheckCancellation(); // the BCL sort cannot be interrupted; nothing is written back yet
                 for (int i = 0; i < items.Length; i++) arr.Set(i, items[i]);
                 return receiver;
 
@@ -4283,6 +4316,7 @@ public sealed partial class Interpreter
                     var hasFraction = false;
                     for (int i = 0; i < items.Length; i++)
                     {
+                        ExecutionContext.Poll(i);
                         if (array.IsHole(i))
                             return null;
                         var item = items[i];
@@ -4311,11 +4345,13 @@ public sealed partial class Interpreter
         }
     }
 
-    // A script throw and a refused allocation reach the caller of sort as themselves; the CLR would wrap
-    // either in its own "Failed to compare two elements" exception.
+    // A script throw, a refused quota and a cancellation reach the caller of sort as themselves; the CLR
+    // would wrap any of them in its own "Failed to compare two elements" exception.
     private static bool LeavesTheSortUnwrapped(Exception thrown) =>
-        thrown is TsThrownException ||
-        thrown is InvalidOperationException && thrown.Message.StartsWith("Memory limit exceeded", StringComparison.Ordinal);
+        thrown is TsThrownException or OperationCanceledException ||
+        thrown is InvalidOperationException &&
+        (thrown.Message.StartsWith("Memory limit exceeded", StringComparison.Ordinal) ||
+         thrown.Message.StartsWith("Execution limit exceeded", StringComparison.Ordinal));
 
     private static bool TrySortDefaultPrimitives(TsArray array)
     {
@@ -4323,6 +4359,7 @@ public sealed partial class Interpreter
         // Disqualify the whole array before forming any keys or writing a slot.
         for (int i = 0; i < length; i++)
         {
+            ExecutionContext.Poll(i);
             if (!array.IsHole(i) && array.Get(i) is not (TsStringValue or TsBoolValue or TsNull or TsVoid
                 or TsInt32Value or TsInt64Value or TsUInt64Value or TsBigIntValue
                 or TsFloat32Value or TsFloat64Value or TsDecimalValue))
@@ -4337,6 +4374,7 @@ public sealed partial class Interpreter
         var undefined = new List<TsValue>();
         for (int i = 0; i < length; i++)
         {
+            ExecutionContext.Poll(i);
             if (array.IsHole(i))
                 continue;
             var value = array.Get(i);
@@ -4351,6 +4389,7 @@ public sealed partial class Interpreter
             int order = string.CompareOrdinal(a.Key, b.Key);
             return order != 0 ? order : a.Index.CompareTo(b.Index);
         });
+        ExecutionContext.Running?.CheckCancellation(); // nothing is written back yet
         int target = 0;
         foreach (var item in defined)
             array.Set(target++, item.Value);
@@ -4778,15 +4817,24 @@ public sealed partial class Interpreter
         {
             case TsArrayValue array:
                 for (int i = 0; i < array.Value.Count; i++)
+                {
+                    CheckpointCancellation(ctx, i);
                     AddEntry(array.Value.Get(i));
+                }
                 return;
             case TsMapValue other:
-                foreach (var entry in other.Value.Entries)
-                    map.Set(entry.Key, entry.Value);
+                for (int i = 0; i < other.Value.Entries.Count; i++)
+                {
+                    CheckpointCancellation(ctx, i);
+                    map.Set(other.Value.Entries[i].Key, other.Value.Entries[i].Value);
+                }
                 return;
             case TsSetValue set:
-                foreach (var entry in set.Value.Entries)
-                    AddEntry(entry);
+                for (int i = 0; i < set.Value.Entries.Count; i++)
+                {
+                    CheckpointCancellation(ctx, i);
+                    AddEntry(set.Value.Entries[i]);
+                }
                 return;
             case TsStringValue text:
                 if (text.Value.Length > 0)
@@ -4820,24 +4868,38 @@ public sealed partial class Interpreter
                 return;
             case TsArrayValue array:
                 for (int i = 0; i < array.Value.Count; i++)
+                {
+                    CheckpointCancellation(ctx, i);
                     set.Add(array.Value.Get(i));
+                }
                 return;
             case TsStringValue text:
                 var values = MaterializeIterableValues(text, ctx, ordinary: false, debit: true);
                 for (int i = 0; i < values.Count; i++)
+                {
+                    CheckpointCancellation(ctx, i);
                     set.Add(values.Get(i));
+                }
                 return;
             case TsSetValue source:
-                foreach (var value in source.Value.Entries)
-                    set.Add(value);
+                for (int i = 0; i < source.Value.Entries.Count; i++)
+                {
+                    CheckpointCancellation(ctx, i);
+                    set.Add(source.Value.Entries[i]);
+                }
                 return;
             case TsUint8ArrayValue bytes:
                 for (int i = 0; i < bytes.Length; i++)
+                {
+                    CheckpointCancellation(ctx, i);
                     set.Add(TsValue.FromInt32(bytes.Get(i)));
+                }
                 return;
             case TsMapValue map:
-                foreach (var entry in map.Value.Entries)
+                for (int i = 0; i < map.Value.Entries.Count; i++)
                 {
+                    CheckpointCancellation(ctx, i);
+                    var entry = map.Value.Entries[i];
                     var pair = new TsArray(2);
                     pair.Add(entry.Key);
                     pair.Add(entry.Value);
@@ -6303,6 +6365,11 @@ public sealed partial class Interpreter
         {
             throw;
         }
+        // RT-114: an interrupted frame is past its call with no result on the stack; it cannot be resumed.
+        catch (Exception) when (pushed && MarkGeneratorDone(generator))
+        {
+            throw;
+        }
         finally
         {
             try { if (pushed) PopManagedFrame(ctx, frame); }
@@ -6331,13 +6398,15 @@ public sealed partial class Interpreter
         var frame = generator.Frame;
         frame.Caller = caller;
 
-        if (isThrow && !InjectGeneratorThrow(generator, abruptValue ?? TsValue.Void))
-            throw new TsThrownException(abruptValue ?? TsValue.Void);
-
+        // A refused push runs nothing, so the generator stays suspended where it was.
+        var pushed = false;
         generator.Running = true;
-        PushManagedFrame(ctx, frame);
         try
         {
+            PushManagedFrame(ctx, frame);
+            pushed = true;
+            if (isThrow && !InjectGeneratorThrow(generator, abruptValue ?? TsValue.Void))
+                throw new TsThrownException(abruptValue ?? TsValue.Void);
             var returned = ExecuteFrame(frame, resumeModule, ctx);
             generator.Done = true;
             return CreateIteratorResult(FinishFunctionResult(frame.Function, returned), done: true);
@@ -6346,14 +6415,14 @@ public sealed partial class Interpreter
         {
             return CreateIteratorResult(yielded.Value, done: false);
         }
-        catch (TsThrownException) when (MarkGeneratorDone(generator))
+        catch (Exception) when (pushed && MarkGeneratorDone(generator))
         {
             throw;
         }
         finally
         {
-            PopManagedFrame(ctx, frame);
-            generator.Running = false;
+            try { if (pushed) PopManagedFrame(ctx, frame); }
+            finally { generator.Running = false; }
         }
     }
 
@@ -6975,6 +7044,7 @@ public sealed partial class Interpreter
 
     private static TsValue? InvokeRegisteredHost(HostFunctionDelegate function, string name, TsValue[] args)
     {
+        ExecutionContext.Running?.CheckCancellation(); // a native may call the host with no instruction between
         try
         {
             return function(name, args);

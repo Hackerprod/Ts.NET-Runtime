@@ -258,6 +258,7 @@ internal static partial class NativeString
 
     private static Match RegexMatch(Regex matcher, string text, int start, Conversion? conversion)
     {
+        ExecutionContext.Running?.CheckCancellation(); // between matches; one match is bounded by its own timeout
         conversion?.Charge(1);
         var match = matcher.Match(text, start);
         conversion?.CheckCancellation();
