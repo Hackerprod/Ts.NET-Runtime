@@ -55,13 +55,7 @@ public static class Program
         try
         {
             var builder = new TypeSharpRuntimeBuilder()
-                .ThrowOnNullishMemberRead(throwOnNullishRead)
-                .ConfigureLimits(options =>
-                {
-                    options.ExecutionTimeout = TimeSpan.FromSeconds(30);
-                    options.MaximumInstructions = 10_000_000;
-                    options.MaximumMemoryBytes = 64 * 1024 * 1024;
-                });
+                .ThrowOnNullishMemberRead(throwOnNullishRead);
 
             await using var runtime = await builder
                 .AddSourceFile(filePath)

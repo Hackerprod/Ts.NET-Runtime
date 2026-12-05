@@ -15,9 +15,20 @@ namespace TypeSharp.VM.Interpreter;
 
 public sealed class VMRuntimeLimits
 {
+    /// <summary>The value of <see cref="MaximumInstructions"/> and <see cref="MaximumMemoryBytes"/> that sets no limit.</summary>
+    public const long Unlimited = long.MaxValue;
+
+    /// <summary>Time one execution may take, 30 seconds by default; <see cref="Timeout.InfiniteTimeSpan"/> disables it.</summary>
     public TimeSpan ExecutionTimeout { get; set; } = TimeSpan.FromSeconds(30);
-    public long MaximumInstructions { get; set; } = 10_000_000;
-    public long MaximumMemoryBytes { get; set; } = 64 * 1024 * 1024;
+
+    /// <summary>Instructions one execution may run. <see cref="Unlimited"/> by default.</summary>
+    public long MaximumInstructions { get; set; } = Unlimited;
+
+    /// <summary>
+    /// Approximate safety net on what one execution allocates, cumulative and not a limit on live or process memory.
+    /// <see cref="Unlimited"/> by default.
+    /// </summary>
+    public long MaximumMemoryBytes { get; set; } = Unlimited;
 
     private int _maximumRecursionDepth = DefaultMaximumRecursionDepth;
     private int _maximumNativeReentryDepth = DefaultMaximumNativeReentryDepth;
@@ -31,7 +42,7 @@ public sealed class VMRuntimeLimits
     /// <summary>
     /// Maximum number of script call frames alive at once in one execution (the call-stack size). Exceeding it throws
     /// a catchable script <c>RangeError: Maximum call stack size exceeded</c>. Plain script-to-script calls cost heap
-    /// only (about 2.5 KB per frame, charged against <see cref="MaximumMemoryBytes"/>), so the default is deep
+    /// only (about 2.5 KB per frame, charged against <see cref="MaximumMemoryBytes"/> when a quota is set), so the default is deep
     /// enough for legitimate recursion on any host thread. Read on every call, so changing it on a live limits
     /// object applies to the next call. Values below 1 throw <see cref="ArgumentOutOfRangeException"/>.
     /// </summary>
@@ -202,7 +213,7 @@ public sealed class ExecutionContext : IDisposable
 
     public void CheckMemory()
     {
-        if (Heap.IsOverLimit())
+        if (Heap.LogicalBytes > Math.Min(Heap.MaxBytes, Limits.MaximumMemoryBytes))
         {
             var frame = CallStack.Count > 0 ? CallStack.Peek() : null;
             var frameDetail = frame == null
@@ -337,7 +348,7 @@ public sealed partial class Interpreter
         _limits = limits ?? new VMRuntimeLimits();
         // Snapshot: later changes to the caller's options object cannot flip a running interpreter.
         _throwOnNullishRead = (options ?? new VMRuntimeOptions()).ThrowOnNullishMemberRead;
-        _heap = new TsHeap(_limits.MaximumMemoryBytes);
+        _heap = new TsHeap(_limits.MaximumMemoryBytes) { LiveLimits = _limits };
     }
 
     public void RegisterHostFunction(string name, HostFunctionDelegate func)

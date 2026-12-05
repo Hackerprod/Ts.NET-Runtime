@@ -62,7 +62,7 @@ public sealed class TypeSharpRuntimeBuilder
     /// <summary>
     /// Maximum number of script call frames alive at once (<see cref="VMRuntimeLimits.MaximumRecursionDepth"/>, default
     /// 10,000). Deeper recursion throws a catchable script <c>RangeError: Maximum call stack size exceeded</c>. Each frame
-    /// is charged about 2.5 KB against <see cref="VMRuntimeLimits.MaximumMemoryBytes"/>. Throws
+    /// is charged about 2.5 KB against <see cref="VMRuntimeLimits.MaximumMemoryBytes"/> when a quota is set. Throws
     /// <see cref="ArgumentOutOfRangeException"/> for a value below 1. See docs/call-depth.md.
     /// </summary>
     public TypeSharpRuntimeBuilder MaximumCallStackDepth(int frames)

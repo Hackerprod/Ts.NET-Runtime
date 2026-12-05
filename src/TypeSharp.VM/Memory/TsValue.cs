@@ -252,10 +252,10 @@ public sealed class TsUint8ArrayValue : TsValue
         Window.CopyTo(target.Window.Slice(start, Length)); // Overlap-safe in both directions.
 
     /// <summary>The bytes in decimal, joined by commas.</summary>
-    /// <exception cref="InvalidOperationException">A running script has no quota left for the text.</exception>
+    /// <exception cref="InvalidOperationException">A running script has a memory quota with no room left for the text.</exception>
     public override string ToString()
     {
-        // RT-85: up to four characters a byte, so a running script must have room for them first.
+        // RT-85: up to four characters a byte, so a running script with a quota must have room for them first.
         Interpreter.ExecutionContext.AdmitText(TextLength);
         return FormatText();
     }
@@ -1432,9 +1432,12 @@ public sealed class TsHeap
     public long ObjectsCreated => Interlocked.Read(ref _objectsCreated);
     public long ArraysCreated => Interlocked.Read(ref _arraysCreated);
     public long MapsCreated => Interlocked.Read(ref _mapsCreated);
-    public long MaxBytes => _maxBytes;
+    public long MaxBytes => LiveLimits is { } limits ? Math.Min(_maxBytes, limits.MaximumMemoryBytes) : _maxBytes;
 
-    public TsHeap(long maxBytes = 64 * 1024 * 1024)
+    // The limits of the interpreter that owns this heap, so a quota set after it was built still counts.
+    internal Interpreter.VMRuntimeLimits? LiveLimits { get; init; }
+
+    public TsHeap(long maxBytes = long.MaxValue)
     {
         _maxBytes = maxBytes;
     }
@@ -1513,7 +1516,7 @@ public sealed class TsHeap
 
     // RT-85: the bytes an array may still take. Only running script is refused: the host may append to a
     // script array between calls, where the ledger belongs to a finished call and the next one resets it.
-    internal long ArrayHeadroom => Volatile.Read(ref _activeExecutions) == 0 ? long.MaxValue : _maxBytes - LogicalBytes;
+    internal long ArrayHeadroom => Volatile.Read(ref _activeExecutions) == 0 ? long.MaxValue : MaxBytes - LogicalBytes;
 
     internal void EnsureArrayAllocatable(long bytes)
     {
@@ -1539,7 +1542,7 @@ public sealed class TsHeap
         return new TsSet(useInterpretedMembership);
     }
 
-    public bool IsOverLimit() => LogicalBytes > _maxBytes;
+    public bool IsOverLimit() => LogicalBytes > MaxBytes;
 
     public void Reset()
     {

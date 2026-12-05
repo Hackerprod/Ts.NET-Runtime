@@ -189,6 +189,9 @@ public sealed class CallStackLimitTests
         var limits = new VMRuntimeLimits();
         Assert.Equal(10_000, limits.MaximumRecursionDepth);
         Assert.Equal(1024, limits.MaximumNativeReentryDepth);
+        Assert.Equal(long.MaxValue, limits.MaximumInstructions);
+        Assert.Equal(long.MaxValue, limits.MaximumMemoryBytes);
+        Assert.Equal(TimeSpan.FromSeconds(30), limits.ExecutionTimeout);
     }
 
     [Fact]
