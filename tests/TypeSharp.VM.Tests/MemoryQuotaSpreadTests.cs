@@ -184,11 +184,12 @@ public sealed partial class MemoryQuotaMaterializationTests
             """).Result?.ToString());
 
     [Theory]
-    [InlineData("[...o]")]
-    [InlineData("const [...r]=o")]
-    [InlineData("for(const v of o) {}")]
-    public void ABigIntArrayLikeLengthIsAScriptTypeError(string statement) =>
-        Assert.Equal("TypeError", Run($"function main():any {{ const o:any={{length:2n}}; try {{ {statement}; }} catch(e:any) {{ return e.name; }} return 'no'; }}")
+    [InlineData("[...o]", "Array-like")]
+    [InlineData("const [...r]=o", "Array-like")]
+    [InlineData("for(const v of o) {}", "Array-like")]
+    [InlineData("Array.from(o)", "Array.from")]
+    public void ABigIntArrayLikeLengthIsAScriptTypeError(string statement, string named) =>
+        Assert.Equal($"TypeError: {named} length cannot be BigInt", Run($"function main():any {{ const o:any={{length:2n}}; try {{ {statement}; }} catch(e:any) {{ return e.name+': '+e.message; }} return 'no'; }}")
             .Result?.ToString());
 
     [Theory]

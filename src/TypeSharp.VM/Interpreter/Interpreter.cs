@@ -3667,7 +3667,7 @@ public sealed partial class Interpreter
             TsFloat32Value f => FromBinary64(f.Value),
             TsFloat64Value f => FromBinary64(f.Value),
             TsStringValue text => FromBinary64(EcmaNumberText.Parse(text.Value)),
-            TsBigIntValue => throw Builtins.ArrayScriptError("TypeError", "Array.from length cannot be BigInt"),
+            TsBigIntValue => throw Builtins.ArrayScriptError("TypeError", $"{operation} length cannot be BigInt"),
             _ => 0
         };
 
