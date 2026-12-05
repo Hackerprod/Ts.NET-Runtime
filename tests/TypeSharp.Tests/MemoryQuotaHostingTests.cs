@@ -96,8 +96,8 @@ public sealed class MemoryQuotaHostingTests
             Assert.StartsWith(limit, first.Message);
             for (int i = 0; i < 2; i++)
             {
-                var later = await Assert.ThrowsAsync<InvalidOperationException>(() => Call(runtime, "main", async));
-                Assert.StartsWith("Module initialization was refused", later.Message);
+                var later = await Assert.ThrowsAsync<TypeSharpModuleInitializationException>(() => Call(runtime, "main", async));
+                Assert.StartsWith("Module initialization failed or was interrupted", later.Message);
                 Assert.Contains(limit, later.Message);
                 Assert.Same(first, later.InnerException);
             }

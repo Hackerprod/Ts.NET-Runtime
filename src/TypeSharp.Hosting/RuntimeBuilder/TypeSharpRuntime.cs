@@ -368,6 +368,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     {
         using var lease = AcquireGeneration()
             ?? throw new InvalidOperationException("No active generation");
+        ThrowIfInitializationFailed(lease.Generation);
 
         if (!lease.Generation.Modules.Values.Any(module => module.Bytecode.FunctionIndex.ContainsKey(functionName)))
             throw new InvalidOperationException($"Function '{functionName}' not found in generation {lease.Generation.Id}");
@@ -379,6 +380,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfInitializationFailed(generation);
         foreach (var mod in generation.Modules.Values)
         {
             if (mod.Bytecode.FunctionIndex.ContainsKey(functionName))
@@ -388,7 +390,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 var context = _interpreter.CreateContext(generation.ModuleGlobals, cancellationToken);
                 try
                 {
-                    EnsureModuleInitializers(generation, linkedModule, context);
+                    EnsureModuleInitializers(generation, linkedModule, context, cancellationToken);
                     return _interpreter.Execute(linkedModule, linkedName, args, context);
                 }
                 catch (OperationCanceledException cancelled) when (IsHostCancellation(cancelled, cancellationToken))
@@ -446,6 +448,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
 
         using var lease = AcquireGeneration()
             ?? throw new InvalidOperationException("No active generation");
+        ThrowIfInitializationFailed(lease.Generation);
         if (!lease.Generation.Modules.TryGetValue(moduleName, out var module))
         {
             module = await ImportAsync(moduleName);
@@ -457,7 +460,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         var context = _interpreter.CreateContext(lease.Generation.ModuleGlobals, cancellationToken);
         try
         {
-            EnsureModuleInitializers(lease.Generation, linkedModule, context);
+            EnsureModuleInitializers(lease.Generation, linkedModule, context, cancellationToken);
             var result = _interpreter.Execute(linkedModule, linkedName, tsArgs, context);
             object? managed;
             try
@@ -496,14 +499,27 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     public TsValue? Invoke(string functionName, TsValue[]? args, CancellationToken cancellationToken) =>
         InvokeWithLease(functionName, args, cancellationToken);
 
-    private void EnsureModuleInitializers(RuntimeGeneration generation, BytecodeModule linkedModule, TypeSharp.VM.Interpreter.ExecutionContext context)
+    /// <summary>
+    /// False once the initialization of the active generation failed or was interrupted: every further call into it
+    /// throws <see cref="TypeSharpModuleInitializationException"/>. Discard the runtime; with hot reload, publishing
+    /// a new generation from changed sources, or rolling back to one that did not fail, makes it true again.
+    /// </summary>
+    public bool IsReusable => InitializationFailure == null;
+
+    /// <summary>The exception that made the active generation unusable, the one the failing call received; otherwise null.</summary>
+    public Exception? InitializationFailure =>
+        Volatile.Read(ref _activeGeneration) is { } active && _failedInitializations.TryGetValue(active, out var failed)
+            ? failed.Cause : null;
+
+    private void EnsureModuleInitializers(RuntimeGeneration generation, BytecodeModule linkedModule,
+        TypeSharp.VM.Interpreter.ExecutionContext context, CancellationToken hostToken)
     {
-        lock (generation.ModuleStateLock)
+        // Another thread may be initializing; the wait answers to the timeout and the token of this call.
+        while (!Monitor.TryEnter(generation.ModuleStateLock, 20))
+            context.CheckCancellation();
+        try
         {
-            if (_refusedInitializations.TryGetValue(generation, out var refusal))
-                throw new InvalidOperationException(
-                    "Module initialization was refused by a runtime limit in an earlier call, so the module state is incomplete: " +
-                    refusal.Message, refusal);
+            ThrowIfInitializationFailed(generation);
 
             // Dependency order (imported modules first) comes from the linked
             // image; initialisers it does not list run afterwards, ordinally.
@@ -514,40 +530,53 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     .Where(name => name.StartsWith("$module_init_", StringComparison.Ordinal) && !orderedSet.Contains(name))
                     .OrderBy(name => name, StringComparer.Ordinal))
                 .ToList();
+            // Cancelled before anything ran: nothing failed.
+            if (initializers.Any(name => !generation.InitializedModules.Contains(name)))
+                context.CheckCancellation();
             foreach (var functionName in initializers)
             {
-                if (!generation.InitializedModules.Add(functionName))
-                {
-                    context.InitializedModules.Add(functionName);
-                    continue;
-                }
+                bool pending = generation.InitializedModules.Add(functionName);
                 context.InitializedModules.Add(functionName);
+                if (!pending)
+                    continue;
                 try
                 {
                     _interpreter.Execute(linkedModule, functionName, null, context);
                 }
-                catch (Exception refused) when (IsLimitRefusal(refused))
+                catch (Exception failure)
                 {
-                    _refusedInitializations.Add(generation, refused);
-                    throw;
+                    var cause = failure is OperationCanceledException cancelled && IsHostCancellation(cancelled, hostToken)
+                        ? HostCancellation(cancelled, hostToken)
+                        : failure;
+                    _failedInitializations.GetValue(generation, _ => new FailedInitialization(functionName, cause));
+                    if (ReferenceEquals(cause, failure))
+                        throw;
+                    throw cause;
                 }
+                // A host function may have swallowed the failure of a nested call that ran later initializers.
+                ThrowIfInitializationFailed(generation);
             }
+        }
+        finally
+        {
+            Monitor.Exit(generation.ModuleStateLock);
         }
     }
 
-    // RT-85: the generations a limit stopped half way through their initializers. Running one again
-    // would repeat its effects, and calling into it would read globals that were never assigned.
-    private readonly ConditionalWeakTable<RuntimeGeneration, Exception> _refusedInitializations = new();
+    // RT-114: the generations whose initialization failed or was interrupted. Running it again would repeat
+    // its effects, and calling into the generation would read globals that were never assigned.
+    private readonly ConditionalWeakTable<RuntimeGeneration, FailedInitialization> _failedInitializations = new();
 
-    // The memory quota, the instruction budget and the timeout; not a script or host error.
-    private static bool IsLimitRefusal(Exception exception) =>
-        exception is OperationCanceledException ||
-        exception is InvalidOperationException and not TypeSharpScriptException &&
-        (IsLimitMessage(exception.Message) || exception.InnerException is InvalidOperationException inner && IsLimitMessage(inner.Message));
+    private sealed record FailedInitialization(string Initializer, Exception Cause);
 
-    private static bool IsLimitMessage(string message) =>
-        message.StartsWith("Memory limit exceeded", StringComparison.Ordinal) ||
-        message.StartsWith("Execution limit exceeded", StringComparison.Ordinal);
+    private bool HasFailedInitialization(RuntimeGeneration generation) =>
+        _failedInitializations.TryGetValue(generation, out _);
+
+    private void ThrowIfInitializationFailed(RuntimeGeneration generation)
+    {
+        if (_failedInitializations.TryGetValue(generation, out var failed))
+            throw new TypeSharpModuleInitializationException(failed.Initializer, generation.Id, failed.Cause);
+    }
 
     private sealed class Uint8LengthGenerationIdentity
     {
@@ -1261,7 +1290,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                 if (_hotReloadOptions.Canary != null && !_hotReloadOptions.Canary(candidate))
                     throw new InvalidOperationException("Candidate canary was rejected");
 
-                if (previous != null)
+                // The globals of a generation that failed to initialize are only partly assigned.
+                if (previous != null && !HasFailedInitialization(previous))
                 {
                     foreach (var migrator in _hotReloadOptions.Migrators)
                     {
@@ -1529,6 +1559,7 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
         RuntimeGeneration? rollback;
         lock (_generationLock)
         {
+            _retiredGenerations.RemoveAll(HasFailedInitialization);
             rollback = _retiredGenerations.LastOrDefault();
             if (rollback != null)
                 _retiredGenerations.RemoveAt(_retiredGenerations.Count - 1);
@@ -1550,6 +1581,8 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
             return;
 
         previous.MarkRetired();
+        if (HasFailedInitialization(previous))
+            return; // not a rollback target
         lock (_generationLock)
         {
             _retiredGenerations.Add(previous);

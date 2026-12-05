@@ -137,6 +137,16 @@ public sealed class ExecutionContext : IDisposable
     public IDictionary<string, TsValue> Globals { get; }
     public HashSet<string> InitializedModules { get; } = new(StringComparer.Ordinal);
 
+    // RT-114: the initializer that failed in this context, and why.
+    internal (string Initializer, Exception Cause)? FailedInitialization { get; private set; }
+
+    // Exception-filter side effect: records the failure without catching and rethrowing it.
+    internal bool RecordFailedInitialization(string initializer, Exception cause)
+    {
+        FailedInitialization ??= (initializer, cause);
+        return false;
+    }
+
     public ExecutionContext(VMRuntimeLimits limits, TsHeap heap, IDictionary<string, TsValue>? globals = null, VMRuntimeOptions? options = null)
         : this(limits, heap, globals, (options ?? new VMRuntimeOptions()).ThrowOnNullishMemberRead)
     {
@@ -369,6 +379,9 @@ public sealed partial class Interpreter
         bool selectsObjectKeys = BytecodeVerifier.VerifyAndSelectObjectKeys(module);
         bool ownsContext = context == null;
         var ctx = context ?? CreateContext();
+        if (ctx.FailedInitialization is { } failed)
+            throw new TypeSharpModuleInitializationException(failed.Initializer, null, failed.Cause);
+        bool initializing = false;
         var previousKeysImage = ctx.ObjectKeysImage;
         ctx.ObjectKeysImage = selectsObjectKeys ? module : null;
         ctx.Heap.EnterExecution();
@@ -380,7 +393,11 @@ public sealed partial class Interpreter
                 throw new InvalidOperationException($"Entry point '{entryPoint}' not found");
 
             if (entryPoint.StartsWith("$module_init_", StringComparison.Ordinal))
+            {
+                ctx.CheckCancellation(); // a context cancelled before it starts has not failed
                 ctx.InitializedModules.Add(entryPoint);
+                initializing = true;
+            }
             else
                 EnsureModuleInitializers(module, ctx);
 
@@ -402,6 +419,10 @@ public sealed partial class Interpreter
                 // thrown message and a snapshot of the thrown value).
                 throw TypeSharpScriptException.From(thrown);
             }
+        }
+        catch (Exception failure) when (initializing && ctx.RecordFailedInitialization(entryPoint, failure))
+        {
+            throw;
         }
         finally
         {
@@ -571,9 +592,13 @@ public sealed partial class Interpreter
                 .OrderBy(name => name, StringComparer.Ordinal))
             .ToList())
         {
-            if (!ctx.InitializedModules.Add(functionName))
+            if (ctx.InitializedModules.Contains(functionName))
                 continue;
-            Execute(module, functionName, null, ctx);
+            ctx.CheckCancellation(); // a context cancelled before it starts has not failed
+            // Marked before it runs: a linked image may rename an initializer, which must not start this list again.
+            ctx.InitializedModules.Add(functionName);
+            try { Execute(module, functionName, null, ctx); }
+            catch (Exception failure) when (ctx.RecordFailedInitialization(functionName, failure)) { throw; }
         }
     }
 
