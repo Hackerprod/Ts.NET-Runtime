@@ -451,6 +451,11 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
     {
         lock (generation.ModuleStateLock)
         {
+            if (_refusedInitializations.TryGetValue(generation, out var refusal))
+                throw new InvalidOperationException(
+                    "Module initialization was refused by a runtime limit in an earlier call, so the module state is incomplete: " +
+                    refusal.Message, refusal);
+
             // Dependency order (imported modules first) comes from the linked
             // image; initialisers it does not list run afterwards, ordinally.
             var ordered = linkedModule.ModuleInitOrder ?? Array.Empty<string>();
@@ -468,10 +473,32 @@ public sealed class TypeSharpRuntime : IAsyncDisposable
                     continue;
                 }
                 context.InitializedModules.Add(functionName);
-                _interpreter.Execute(linkedModule, functionName, null, context);
+                try
+                {
+                    _interpreter.Execute(linkedModule, functionName, null, context);
+                }
+                catch (Exception refused) when (IsLimitRefusal(refused))
+                {
+                    _refusedInitializations.Add(generation, refused);
+                    throw;
+                }
             }
         }
     }
+
+    // RT-85: the generations a limit stopped half way through their initializers. Running one again
+    // would repeat its effects, and calling into it would read globals that were never assigned.
+    private readonly ConditionalWeakTable<RuntimeGeneration, Exception> _refusedInitializations = new();
+
+    // The memory quota, the instruction budget and the timeout; not a script or host error.
+    private static bool IsLimitRefusal(Exception exception) =>
+        exception is OperationCanceledException ||
+        exception is InvalidOperationException and not TypeSharpScriptException &&
+        (IsLimitMessage(exception.Message) || exception.InnerException is InvalidOperationException inner && IsLimitMessage(inner.Message));
+
+    private static bool IsLimitMessage(string message) =>
+        message.StartsWith("Memory limit exceeded", StringComparison.Ordinal) ||
+        message.StartsWith("Execution limit exceeded", StringComparison.Ordinal);
 
     private sealed class Uint8LengthGenerationIdentity
     {

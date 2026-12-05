@@ -74,6 +74,37 @@ public sealed class MemoryQuotaHostingTests
         Assert.Equal("5:4/13:7,undefined,10", (await Call(runtime, "read", async))?.ToString());
     });
 
+    [Theory]
+    [InlineData(false, 100_000, 5_000_000, "Memory limit exceeded")]
+    [InlineData(true, 100_000, 5_000_000, "Memory limit exceeded")]
+    [InlineData(false, 4_000_000, 10_000, "Execution limit exceeded")]
+    public async Task ARuntimeWhoseInitializationWasRefusedKeepsSayingSo(bool async, int memory, int instructions, string limit)
+    {
+        var directory = Directory.CreateTempSubdirectory("ts-rt85-init-");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory.FullName, "app.ts"), """
+                const table: number[] = [];
+                for (let i = 0; i < 20000; i++) table.push(i);
+                const names: string[] = ["a"];
+                export function main(): string { return table.length + "/" + names.length; }
+                """);
+            await using var runtime = await new TypeSharpRuntimeBuilder().AddSourceDirectory(directory.FullName)
+                .ConfigureLimits(limits => { limits.MaximumMemoryBytes = memory; limits.MaximumInstructions = instructions; })
+                .BuildAsync();
+            var first = await Assert.ThrowsAsync<InvalidOperationException>(() => Call(runtime, "main", async));
+            Assert.StartsWith(limit, first.Message);
+            for (int i = 0; i < 2; i++)
+            {
+                var later = await Assert.ThrowsAsync<InvalidOperationException>(() => Call(runtime, "main", async));
+                Assert.StartsWith("Module initialization was refused", later.Message);
+                Assert.Contains(limit, later.Message);
+                Assert.Same(first, later.InnerException);
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
     [Fact]
     public void ArrayCapacityArithmeticDoesNotOverflow()
     {
