@@ -8,9 +8,14 @@ El binder estrecha `T | null | undefined` dentro de la región donde una condici
 |---|---|
 | `x !== null`, `!= null`, `=== null`, `!== undefined`, `== undefined` | `!==`/`===` estrictos quitan solo `null` o solo `undefined` de una unión; `==`/`!=` quitan ambos; `T?` se trata como ambos |
 | `if (x)`, `if (!x)`, `!!x`, `a ? b : c`, `a && b`, `a \|\| b`, `while`/`for` (cuerpo) | rama verdadera sin null/undefined; la falsa conserva el tipo original (0, `""` y `false` también son falsos) |
-| `typeof x === "string"` (`number`, `boolean`, `bigint`, `undefined`, `object`, `function`) | `!==`, `==`, `!=`, operandos invertidos; `typeof null` es `"object"`, así que `"object"` conserva `null`; `any`/`unknown`/parámetros de tipo no cambian |
+| `typeof x === "string"` (`number`, `boolean`, `bigint`, `undefined`, `object`, `function`) | `!==`, `==`, `!=`, operandos invertidos; `typeof null` es `"object"`, así que `"object"` conserva `null`; `any` y los parámetros de tipo no cambian |
+| `typeof x === "string"` (`number`, `boolean`, `bigint`, `undefined`) sobre `unknown` | la rama verdadera toma ese tipo y la falsa sigue siendo `unknown`; vale en `if`, `&&`, `\|\|`, ternario y salida anticipada |
 | Salida anticipada: `if (c) return/throw/break/continue;` o `else` que sale | estrecha el resto del bloque; las rutas de miembro duran hasta el final del bloque que contiene el `if` |
 | Rutas: `x`, `this.x`, `a.b.c`, `x!.y` | `?.` en la ruta no estrecha (en lectura se acepta); índices `a[0]` no estrechan |
+
+## Operandos de `&&` y `||`
+
+El operando derecho recibe todas las guardas de su izquierda (`a != null && b != null && a.n + b.n > 3`). Una escritura en un operando posterior de la izquierda quita las guardas anteriores de lo escrito, y la guarda que sigue a la escritura vale (`typeof w === "number" && (w = "ab") !== null && typeof w === "string" && w + 1`).
 
 ## Identidad
 
@@ -32,3 +37,10 @@ Calcular candidatos de estrechamiento reenlaza el miembro de la condición sin e
 ## No cubierto
 
 Estrechamiento por asignación (`x = new L()` no estrecha a `L`), `a[0]`/`a["k"]` como ruta, `in` sobre rutas, alias, estrechamiento tras `switch` sin llaves (el guardia dentro de un `case` sin bloque no persiste) y parámetros posteriores a la última asignación en lambdas.
+
+Sobre `unknown`:
+
+- `typeof x === "object"`, `"function"` y `"symbol"` no lo estrechan, porque no hay un único tipo estático.
+- `switch (typeof x)` no lo estrecha.
+- Un parámetro de tipo `T` no se estrecha con `typeof`.
+- Dos `typeof` unidos con `||` no forman la unión de sus tipos.

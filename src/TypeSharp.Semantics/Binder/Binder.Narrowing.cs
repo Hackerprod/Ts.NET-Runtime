@@ -476,6 +476,24 @@ public sealed partial class Binder
             return null;
         }
 
+        if (original is TsUnknownType)
+        {
+            TsType? tested = kind switch
+            {
+                "string" => TsType.String,
+                "number" => TsType.Number,
+                "boolean" => TsType.Bool,
+                "bigint" => TsType.BigInt,
+                "undefined" => TsType.Undefined,
+                _ => null
+            };
+            if (tested == null)
+                return null;
+            return equal
+                ? new NullCheckNarrowing(symbol, key, original, tested, original)
+                : new NullCheckNarrowing(symbol, key, original, original, tested);
+        }
+
         var members = FlattenForTypeof(original);
         if (members == null)
             return null;

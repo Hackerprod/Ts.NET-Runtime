@@ -142,6 +142,7 @@ La marca de SKYNET se refiere a los `.ts` de producción de `SKYNET server/GC/57
 | 91 | RT-97 | **Cerrado en este alcance:** una llamada ejecuta el método del receptor, por nombre, tipada o como valor, `super.m()` el de la base y un campo que redeclara un método heredado lo sustituye; declarar como método un campo heredado es `TS2425` | `const b: B = new D(); b.m()` ejecuta el campo `m` de `D`, como node. Sin opcode ni versión de imagen nuevos; hay que recompilar. Los límites, entre ellos que sobre nombres de clase repetidos se ejecuta el método y que `(b as any).m = f` sobre un método no redeclarado no se ve en una llamada tipada, están en [`member-calls.md`](docs/member-calls.md). |
 | 108 | RT-114 | **Cerrado en este alcance:** sin límites de memoria ni de instrucciones por defecto, cancelación del anfitrión, techos del motor como `RangeError` y cualquier fallo de la inicialización de módulos deja la generación inutilizable | Ver [`ejecucion-interrumpida.md`](docs/ejecucion-interrumpida.md) y [`entrega-rt114.md`](docs/entrega-rt114.md). |
 | 109 | RT-115 | **Cerrado:** dividido en RT-109 y RT-121 a RT-125 | Cada parte tiene su fila en [Pendientes abiertos](#pendientes-abiertos). |
+| 110 | RT-133 | **Cerrado en este alcance:** `typeof x === "string"`, `"number"`, `"boolean"`, `"bigint"` y `"undefined"` estrechan `unknown`, y el operando derecho de `&&` y `||` recibe todas las guardas de su izquierda | Solo compilación, sin cambio de imagen. Ver los límites en [`narrowing.md`](docs/narrowing.md). |
 
 ## Integración y estado comprobado
 

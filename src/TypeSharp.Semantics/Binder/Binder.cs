@@ -4600,7 +4600,9 @@ public sealed partial class Binder
         if (condition is not BinaryExpressionSyntax binary)
         {
             var single = TryGetConditionNarrowing(condition);
-            return single == null ? new List<NullCheckNarrowing>() : new List<NullCheckNarrowing> { single };
+            return single == null
+                ? new List<NullCheckNarrowing>()
+                : DropNarrowingsWrittenIn(new List<NullCheckNarrowing> { single }, condition);
         }
 
         if (binary.OperatorToken.Kind == TokenKind.PipePipe)
@@ -4610,12 +4612,16 @@ public sealed partial class Binder
                 ? TryGetFalsePathNullCheckNarrowings(binary.Right)
                 : BindWithTemporaryNarrowings(result, useTrueType: false,
                     () => TryGetFalsePathNullCheckNarrowings(binary.Right));
+            // A later operand that writes a guarded variable ends that guard; the right operand's own guards stay.
+            result = DropNarrowingsWrittenIn(result, binary.Right);
             result.AddRange(right);
             return result;
         }
 
         var narrowing = TryGetConditionNarrowing(condition);
-        return narrowing == null ? new List<NullCheckNarrowing>() : new List<NullCheckNarrowing> { narrowing };
+        return narrowing == null
+            ? new List<NullCheckNarrowing>()
+            : DropNarrowingsWrittenIn(new List<NullCheckNarrowing> { narrowing }, condition);
     }
 
     private List<NullCheckNarrowing> TryGetTruePathNullCheckNarrowings(ExpressionSyntax condition)
@@ -4623,7 +4629,9 @@ public sealed partial class Binder
         if (condition is not BinaryExpressionSyntax binary)
         {
             var single = TryGetConditionNarrowing(condition);
-            return single == null ? new List<NullCheckNarrowing>() : new List<NullCheckNarrowing> { single };
+            return single == null
+                ? new List<NullCheckNarrowing>()
+                : DropNarrowingsWrittenIn(new List<NullCheckNarrowing> { single }, condition);
         }
 
         if (binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand)
@@ -4633,12 +4641,16 @@ public sealed partial class Binder
                 ? TryGetTruePathNullCheckNarrowings(binary.Right)
                 : BindWithTemporaryNarrowings(result, useTrueType: true,
                     () => TryGetTruePathNullCheckNarrowings(binary.Right));
+            // A later operand that writes a guarded variable ends that guard; the right operand's own guards stay.
+            result = DropNarrowingsWrittenIn(result, binary.Right);
             result.AddRange(right);
             return result;
         }
 
         var narrowing = TryGetConditionNarrowing(condition);
-        return narrowing == null ? new List<NullCheckNarrowing>() : new List<NullCheckNarrowing> { narrowing };
+        return narrowing == null
+            ? new List<NullCheckNarrowing>()
+            : DropNarrowingsWrittenIn(new List<NullCheckNarrowing> { narrowing }, condition);
     }
 
     private NullCheckNarrowing? TryGetConditionNarrowing(ExpressionSyntax condition)
@@ -5499,25 +5511,19 @@ public sealed partial class Binder
             return BindBranch(binary.Right, expected);
         }
 
-        var narrowing = TryGetConditionNarrowing(binary.Left);
-        if (narrowing == null)
-        {
-            return BindBranch(binary.Right, expected);
-        }
-
-        var rightType = binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand
-            ? narrowing.TrueType
-            : narrowing.FalseType;
-        if (rightType.Equals(narrowing.OriginalType))
+        bool isAnd = binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand;
+        var narrowings = (isAnd
+                ? TryGetTruePathNullCheckNarrowings(binary.Left)
+                : TryGetFalsePathNullCheckNarrowings(binary.Left))
+            .Where(n => !(isAnd ? n.TrueType : n.FalseType).Equals(n.OriginalType))
+            .ToList();
+        if (narrowings.Count == 0)
         {
             return BindBranch(binary.Right, expected);
         }
 
         // RT-46: the expected type also reaches a fresh literal on the narrowed right side (`x || [1, 2]`, x: number[] | null).
-        return BindWithTemporaryNarrowings(
-            new List<NullCheckNarrowing> { narrowing },
-            binary.OperatorToken.Kind == TokenKind.AmpersandAmpersand,
-            () => BindBranch(binary.Right, expected));
+        return BindWithTemporaryNarrowings(narrowings, isAnd, () => BindBranch(binary.Right, expected));
     }
 
     private BoundNode BindExpressionWithTemporaryType(ExpressionSyntax expression, Symbol symbol, TsType type)
