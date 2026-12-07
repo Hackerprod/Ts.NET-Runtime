@@ -1,3 +1,5 @@
 # These oracle fixtures intentionally contain physical CR and CRLF in template text.
 tests/TypeSharp.Tests/Fixtures/TaggedTemplates/line.ts -text whitespace=cr-at-eol
 tests/TypeSharp.Tests/Fixtures/TaggedTemplates/utf16-physical.ts -text whitespace=cr-at-eol
+tests/TypeSharp.Tests/Fixtures/ConditionalJoin/cases.jsonl text eol=lf
+tests/TypeSharp.Tests/Fixtures/ConditionalJoin/known-limits.tsv text eol=lf

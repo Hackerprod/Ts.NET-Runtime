@@ -7648,9 +7648,125 @@ public sealed partial class Binder
             (whenTrue is TsUndefinedType or TsUnionType || whenFalse is TsUndefinedType or TsUnionType))
             return ReduceLogicalUnion(new List<TsType> { whenTrue, whenFalse });
 
-        return whenTrue.IsAssignableTo(whenFalse) ? whenTrue :
-               whenFalse.IsAssignableTo(whenTrue) ? whenFalse :
-               whenTrue;
+        // A type parameter that inference left unresolved is not a type to build a union from: keep the first branch.
+        if (whenTrue is TsTypeParameter || whenFalse is TsTypeParameter)
+            return whenTrue.IsAssignableTo(whenFalse) ? whenTrue : whenFalse.IsAssignableTo(whenTrue) ? whenFalse : whenTrue;
+
+        // JS has one number type: two different numeric classes (`c ? 0 : n`, `c ? 0 : 1.5`) join to the wider one.
+        var wideTrue = WidenLiteralType(whenTrue);
+        var wideFalse = WidenLiteralType(whenFalse);
+        if (IsPlainNumberClass(wideTrue) && IsPlainNumberClass(wideFalse) && !wideTrue.Equals(wideFalse))
+            return WiderNumeric(wideTrue, wideFalse);
+
+        // Same shape that differs only by numeric class inside (`number[]` and `[9]`, `{ a: number }` and `{ a: 2 }`): join inside.
+        if (!wideTrue.Equals(wideFalse) && TryJoinNumericShape(whenTrue, whenFalse) is { } shapeJoin)
+            return shapeJoin;
+
+        // A branch that is a subtype of the other is absorbed by it, as in tsc's subtype reduction of the union.
+        var trueIsSub = IsSubtypeWidened(whenTrue, whenFalse);
+        var falseIsSub = IsSubtypeWidened(whenFalse, whenTrue);
+        if (trueIsSub && falseIsSub) // the same shape: a declared type wins over the fresh literal's own type
+            return whenTrue is TsClassType { Name: "Object" } && whenFalse is not TsClassType { Name: "Object" } ? whenFalse : whenTrue;
+        if (trueIsSub) return whenFalse;
+        if (falseIsSub) return whenTrue;
+        // Unrelated branches (`c ? 1 : "a"`, `c ? n : s`) are their union, never just the first branch; branches
+        // that only differ by literal-ness (`c ? 1 : 0`) keep the first one.
+        if (wideTrue.Equals(wideFalse)) return whenTrue;
+        return ReduceLogicalUnion(new List<TsType> { whenTrue, whenFalse });
+    }
+
+    // The join of two types of the same shape (arrays, anonymous objects) whose leaves differ only by numeric class,
+    // or null when the shapes differ. An object join is one of the two branches (the one whose properties already are the join).
+    private static TsType? TryJoinNumericShape(TsType left, TsType right)
+    {
+        var wideLeft = WidenLiteralType(left);
+        var wideRight = WidenLiteralType(right);
+        if (wideLeft.Equals(wideRight)) return wideLeft;
+        if (IsPlainNumberClass(wideLeft) && IsPlainNumberClass(wideRight)) return WiderNumeric(wideLeft, wideRight);
+        if (wideLeft is TsArrayType la && wideRight is TsArrayType ra && la.IsReadonly == ra.IsReadonly)
+        {
+            var element = TryJoinNumericShape(la.ElementType, ra.ElementType);
+            if (element == null) return null;
+            return element.Equals(la.ElementType) ? la : element.Equals(ra.ElementType) ? ra : new TsArrayType(element, la.IsReadonly);
+        }
+
+        var leftShape = ObjectShape(wideLeft);
+        var rightShape = ObjectShape(wideRight);
+        if (leftShape == null || rightShape == null || leftShape.Count != rightShape.Count) return null;
+        var joined = new Dictionary<string, TsType>();
+        foreach (var (name, type) in leftShape)
+        {
+            if (!rightShape.TryGetValue(name, out var other)) return null;
+            var member = TryJoinNumericShape(type, other);
+            if (member == null) return null;
+            joined[name] = member;
+        }
+
+        if (joined.All(kv => kv.Value.Equals(leftShape[kv.Key]))) return wideLeft;
+        if (joined.All(kv => kv.Value.Equals(rightShape[kv.Key]))) return wideRight;
+        return null;
+    }
+
+    // `sub` is assignable to `sup` once numeric classes are widened (`{ a: int32 }` is a `{ a: number }`) and a missing
+    // property of `sup` that is optional is allowed. The global assignability stays strict; this is only used to reduce
+    // the two branches of a conditional.
+    private static bool IsSubtypeWidened(TsType sub, TsType sup, int depth = 0)
+    {
+        if (sub.IsAssignableTo(sup)) return true;
+        if (depth > 6) return false;
+        var wideSub = WidenLiteralType(sub);
+        var wideSup = WidenLiteralType(sup);
+        if (IsPlainNumberClass(wideSub) && IsPlainNumberClass(wideSup)) return WiderNumeric(wideSub, wideSup).Equals(wideSup);
+        if (wideSub is TsArrayType subArray && wideSup is TsArrayType supArray)
+            return (!subArray.IsReadonly || supArray.IsReadonly) && IsSubtypeWidened(subArray.ElementType, supArray.ElementType, depth + 1);
+        if (wideSup is TsNullableType supNullable)
+            return IsSubtypeWidened(wideSub is TsNullableType subNullable ? subNullable.ElementType : wideSub, supNullable.ElementType, depth + 1);
+        // Two declared classes relate by their declarations (instanceof narrowing on siblings), not by shape.
+        if (wideSub is TsClassType { Name: not "Object" } && wideSup is TsClassType { Name: not "Object" }) return false;
+        var supMembers = DataMembers(wideSup, out var supHasMethods);
+        var subMembers = DataMembers(wideSub, out _);
+        if (supMembers == null || subMembers == null || supHasMethods) return false;
+        foreach (var (name, supType) in supMembers)
+        {
+            if (!subMembers.TryGetValue(name, out var memberType))
+            {
+                if (supType is TsNullableType) continue;
+                return false;
+            }
+
+            if (!IsSubtypeWidened(memberType, supType, depth + 1)) return false;
+        }
+
+        return true;
+    }
+
+    // The data members of an interface, an object literal type or a plain class (public instance fields, no base
+    // class, no accessors); null for anything else.
+    private static Dictionary<string, TsType>? DataMembers(TsType type, out bool hasMethods)
+    {
+        hasMethods = false;
+        switch (type)
+        {
+            case TsInterfaceType iface:
+                hasMethods = iface.AllMethods().Any();
+                return iface.AllProperties().ToDictionary(p => p.Name, p => p.Type);
+            case TsClassType { BaseType: null, Properties.Count: 0, IndexSignatures.Count: 0 } cls
+                when cls.Fields.Values.All(f => f.IsStatic || f.AccessModifier == TsAccessModifier.Public && !f.IsPrivateName):
+                hasMethods = cls.Methods.Count > 0;
+                return cls.Fields.Values.Where(f => !f.IsStatic).ToDictionary(f => f.Name, f => f.Type);
+            default:
+                return null;
+        }
+    }
+
+    // The data properties of an anonymous object type or an object literal type; null for anything else.
+    private static Dictionary<string, TsType>? ObjectShape(TsType type)
+    {
+        if (type is TsInterfaceType { Methods.Count: 0, ExtendedInterfaces.Count: 0 } iface && iface.Properties.Count > 0)
+            return iface.Properties.ToDictionary(kv => kv.Key, kv => kv.Value.Type);
+        if (type is TsClassType { Name: "Object", BaseType: null, Properties.Count: 0, Methods.Count: 0 } literal && literal.Fields.Count > 0)
+            return literal.Fields.ToDictionary(kv => kv.Key, kv => kv.Value.Type);
+        return null;
     }
 
     // JS has one number type: int64 (a number-class carrier) joined with float64 is float64,

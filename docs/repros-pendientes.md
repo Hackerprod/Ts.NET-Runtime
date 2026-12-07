@@ -432,3 +432,56 @@ El costo viene de las consultas de cancelación y de la comprobación de techos 
 | `const a: any = [1, 2]; const r = a.push?.(3); return String(r) + "\|" + a.join();` | `3\|1,2,3` | `undefined\|1,2` |
 
 `a?.fill(7)` sí ejecuta el método.
+
+## RT-138
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function mk(): any { return (x: number): number => x; } const g = mk(); return String(g.length);` | `1` | `undefined` |
+| `const f = (x: number): number => x + 1; return String(f.length);` | `1` | `No member 'length' on type '(number) => number'` |
+
+## RT-143
+
+Causa: `InferGenericArguments` solo recorre arreglos, tuplas, `Record`, `Map`, `Promise`, funciones y tipos genéricos; no recorre uniones ni objetos anónimos, y `T` queda sin instanciar. El condicional lo contiene con una guarda (un parámetro de tipo sin instanciar en una rama conserva el tipo de la primera).
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function run<T>(v: () => T): T { return v(); } const w = run(() => "s"); const n: number = w; return String(n);` | error TS2322 | `s` |
+| `function must<T>(v: T | null): T { return v as T; } const w = must("s" as string | null); const n: number = w; return String(n);` | error TS2322 | `s` |
+| `function wrap<T>(a: { v: T }): T { return a.v; } const w = wrap({ v: "s" }); const n: number = w; return String(n);` | error TS2322 | `s` |
+
+Una corrección debe conservar estos casos, que compilan y dan el resultado de node con el motor actual:
+
+| Cuerpo de `main` | Node |
+| --- | --- |
+| `function f<T>(x: T | undefined, d: T): T { return x === undefined ? d : x; } const o: { a?: number } = {}; return String(f(o.a, 3) + 1);` | `4` |
+| `function f<T>(x: T | undefined): T | undefined { return x; } const o: { a?: string } = { a: "q" }; return String(f(o.a));` | `q` |
+| `function f<T>(v: T | T[]): T[] { return Array.isArray(v) ? v : [v]; } const r = f(["a"]); return r[0].toUpperCase();` | `A` |
+| `function f<T>(v: T | (() => T)): T { return typeof v === "function" ? (v as () => T)() : v; } return f(() => "a").toUpperCase();` | `A` |
+| `function f<T>(...xs: (T | null)[]): number { return xs.length; } return String(f(1, null, 3));` | `3` |
+
+## RT-144
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `const s: string = "a"; const arr: number[] = [1]; const c = Math.random() > 2; const w = c ? s : arr; return Array.isArray(w) ? "A" : w.toUpperCase();` | `A` | `No member 'toUpperCase' on type 'string | number[]'` |
+
+## RT-145
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `const c = Math.random() > 2; const w = c ? [1] : ["x"]; return w.join(",");` | `x` | `No member 'join' on type 'int32[] \| string[]'` |
+| `const s: string[] = ["x"]; const c = Math.random() > 2; const w = c ? s : [1]; let t = ""; for (const x of w) { t += x; } return t;` | `1` | `for...of requires an iterable value` |
+| `class Box<T> { constructor(public v: T) {} get(): T { return this.v; } } const c = Math.random() > 2; const w = c ? new Box<number>(4294967296) : new Box(1); return String(w.get() + 1);` | `2` | `Operator '+' cannot be applied to types 'T' and '1'` |
+
+## RT-146
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `interface Sh { kind: string; area(): number } class Sq implements Sh { kind = "sq"; area(): number { return 4; } } const sh: Sh = { kind: "q", area: () => 3 }; const c = Math.random() > 2; const w = c ? sh : new Sq(); return w.kind.toUpperCase();` | `SQ` | `No member 'toUpperCase' on type 'string \| any'` |
+
+## RT-147
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `interface Rw { a: number } const rw: Rw = { a: 4294967296 }; const c = Math.random() > 2; const w = c ? { a: 1, b: 2 } : rw; if ("b" in w) { return "has" + w.b; } return "no" + w.a;` | `no4294967296` | `No member 'b' on type 'Rw'` |

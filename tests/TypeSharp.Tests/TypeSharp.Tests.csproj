@@ -43,6 +43,9 @@
     <None Update="Fixtures/OrdinaryIndex/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/OrdinaryOwnDelete/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/OrdinaryIn/*.ts" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/ConditionalJoin/cases.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/ConditionalJoin/known-limits.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\ROADMAP.md" Link="ROADMAP.md" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/TaggedTemplates/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeStringRaw/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\**\*" Link="samples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
