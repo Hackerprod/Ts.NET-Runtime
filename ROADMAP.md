@@ -143,6 +143,7 @@ La marca de SKYNET se refiere a los `.ts` de producción de `SKYNET server/GC/57
 | 108 | RT-114 | **Cerrado en este alcance:** sin límites de memoria ni de instrucciones por defecto, cancelación del anfitrión, techos del motor como `RangeError` y cualquier fallo de la inicialización de módulos deja la generación inutilizable | Ver [`ejecucion-interrumpida.md`](docs/ejecucion-interrumpida.md) y [`entrega-rt114.md`](docs/entrega-rt114.md). |
 | 109 | RT-115 | **Cerrado:** dividido en RT-109 y RT-121 a RT-125 | Cada parte tiene su fila en [Pendientes abiertos](#pendientes-abiertos). |
 | 110 | RT-133 | **Cerrado en este alcance:** `typeof x === "string"`, `"number"`, `"boolean"`, `"bigint"` y `"undefined"` estrechan `unknown`, y el operando derecho de `&&` y `||` recibe todas las guardas de su izquierda | Solo compilación, sin cambio de imagen. Ver los límites en [`narrowing.md`](docs/narrowing.md). |
+| 111 | RT-134 | **Cerrado en este alcance:** el tipo de `c ? a : b` es la unión de las dos ramas (`unknown` absorbe, `never` desaparece), así que `const w = c ? undefined : pick(o, "k")` con `pick(...): unknown` se estrecha con `typeof` | Solo compilación. Ver los límites en [`logical-overloads.md`](docs/logical-overloads.md). |
 
 ## Integración y estado comprobado
 

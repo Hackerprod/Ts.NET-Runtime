@@ -25,6 +25,21 @@ Límites:
 - Ni `x = x || d` ni `x ||= d` estrechan el tipo de `x` después (`let x: number | null = null; x ||= 3; x + 1` falla). Con arreglos use `(a ||= [4]).length`.
 - La aritmética sobre una unión de literales (`1 | 2`) no existe en el motor; por eso los literales frescos se ensanchan.
 
+## Tipo de `c ? a : b`
+
+El tipo estático de un condicional es la unión de los tipos de sus dos ramas, reducida como la de `||` y `&&`. No cambia el IR, el bytecode ni la VM.
+
+- Con una rama `any` el resultado es `any`; con una rama `unknown`, `unknown` (`c ? undefined : pick(o, "k")` con `pick(...): unknown` es `unknown`, así que `typeof` lo estrecha después); una rama `never` desaparece.
+- Con `undefined` o una unión en cualquiera de las ramas el resultado es la unión reducida de ambas (`c ? undefined : u` con `u: string | number | undefined` es `string | number | undefined`); los tipos numéricos se funden en el más ancho y un literal lo absorbe su tipo base.
+- Con `null` en una rama el resultado es la otra rama nullable (`T?`), y `unknown` sigue absorbiendo (`c ? null : u` con `u: unknown` es `unknown`).
+- Dos ramas iguales, o una `int64` con una `float64`, dan el mismo resultado que antes (`c ? 1 : 2` es `number`).
+- Límite: un subtipo y su supertipo dan el subtipo (`c ? new B() : a` con `B extends A` y `a: A` es `B`, y tsc da `A`).
+- Límite: dos ramas sin relación que no son `undefined`, `unknown` ni una unión toman el tipo de la primera (`c ? 1 : "a"` es `1`, y tsc da `1 | "a"`), y dos clases hermanas toman la primera.
+- Límite: un `T | null` junto a `undefined` no añade `null` a la unión, como en `||`, así que `c ? s : undefined` con `s: string | null` es `string | undefined`.
+- Límite: una unión con literales no admite acceso a miembros ni aritmética, como cualquier unión de literales (`c ? "ab" : undefined` no admite `w?.length`, ni `c ? 1 : n` con `n: 2 | 3` admite `w * 2`).
+- Límite: `(c ? a : undefined) ?? []` con `a: number[]` es `any[]` y `for...of` lo rechaza, igual que `a ?? []` con `a: number[] | undefined`.
+- Límite: `a ?? b` y los elementos de un literal de arreglo siguen eligiendo una sola rama o elemento (`[undefined, 5]` es `undefined[]`).
+
 ## Tipo esperado a través de `||`, `&&`, `??` y en argumentos
 
 El tipo esperado llega a un literal fresco (arreglo u objeto) en el lado derecho de `||`, `&&` y `??`, también cuando el lado izquierdo estrecha (`x || [1, 2]` con `x: number[] | null`), y a `||=`, `&&=` y `??=` (`a ||= [4]` con `a: number[] | null`). En posición de argumento el tipo del parámetro llega a `a || [1, 2, 3]`, `a && [1, 2]`, `a ?? [..]` y `c ? [1] : [2, 3]`. Los arreglos son invariantes: una variable `int32[]` no se acepta como `number[]`, y `string[] = [1]` falla. `g(a && [1, 2])` con `g(x: number[])` es error porque `null` no es `number[]` (como en tsc). El tipo esperado atraviesa además uniones y parámetros opcionales y llega a los argumentos de `new`; ver [`union-expected-types.md`](union-expected-types.md).

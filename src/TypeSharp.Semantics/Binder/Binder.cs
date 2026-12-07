@@ -7617,6 +7617,16 @@ public sealed partial class Binder
         if (whenTrue is TsAnyType || whenFalse is TsAnyType)
             return TsType.Any;
 
+        // `never` drops out and `unknown` absorbs, as in the union `a | b`.
+        if (whenTrue is TsNeverType)
+            return whenFalse;
+
+        if (whenFalse is TsNeverType)
+            return whenTrue;
+
+        if (whenTrue is TsUnknownType || whenFalse is TsUnknownType)
+            return TsType.Unknown;
+
         if (whenTrue is TsNullType)
             return whenFalse is TsNullableType ? whenFalse : new TsNullableType(whenFalse);
 
@@ -7631,6 +7641,12 @@ public sealed partial class Binder
 
         if (TryJoinInt64WithFloat64(WidenLiteralType(whenTrue), WidenLiteralType(whenFalse), out var joinedNumber))
             return joinedNumber;
+
+        // `undefined` is assignable to every union, so the subtype rule below would pick it and lose the other
+        // branch: with `undefined` or a union on either side the result is the reduced union of both.
+        if (!whenTrue.Equals(whenFalse) &&
+            (whenTrue is TsUndefinedType or TsUnionType || whenFalse is TsUndefinedType or TsUnionType))
+            return ReduceLogicalUnion(new List<TsType> { whenTrue, whenFalse });
 
         return whenTrue.IsAssignableTo(whenFalse) ? whenTrue :
                whenFalse.IsAssignableTo(whenTrue) ? whenFalse :
