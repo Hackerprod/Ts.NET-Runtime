@@ -5475,10 +5475,13 @@ public sealed partial class Binder
         if (bin.OperatorToken.Kind == TokenKind.InstanceofKeyword)
             return BindDeclaredInstanceof(bin);
         var left = BindExpression(bin.Left);
-        var right = BindRightOperand(bin, expected);
+        var rightExpected = expected;
+        if (rightExpected == null && bin.OperatorToken.Kind == TokenKind.QuestionQuestion && MayBeNullish(left.Type))
+            rightExpected = ContextualTypeForNullishRight(bin.Right, NonNullishPart(left.Type));
+        var right = BindRightOperand(bin, rightExpected);
         var leftType = left.Type;
         var rightType = right.Type;
-        if (bin.OperatorToken.Kind is TokenKind.PipePipe or TokenKind.AmpersandAmpersand && !HasLiteralMember(expected))
+        if (bin.OperatorToken.Kind is TokenKind.PipePipe or TokenKind.AmpersandAmpersand or TokenKind.QuestionQuestion && !HasLiteralMember(expected))
         {
             // RT-53: like `c ? 1 : 2`, a fresh literal operand does not make a literal union (`c && 1 || 2` is a number).
             if (IsFreshLiteralOperand(left)) leftType = WidenLiteralType(leftType);
@@ -7266,6 +7269,7 @@ public sealed partial class Binder
             TokenKind.QuestionQuestionEquals => TokenKind.QuestionQuestion,
             _ => (TokenKind?)null
         };
+        var assignedValueType = value.Type; // `x ??= v` stores v only: v, not the join, must fit the target
         if (compoundOp is TokenKind op)
         {
             var resultType = InferBinaryResultType(target.Type, value.Type, op);
@@ -7302,7 +7306,7 @@ public sealed partial class Binder
         if (assign.OperatorToken.Kind is TokenKind.Equals or TokenKind.AmpersandAmpersandEquals or
             TokenKind.PipePipeEquals or TokenKind.QuestionQuestionEquals)
             KillWritten(assign.Target);
-        var valueType = value.Type;
+        var valueType = assign.OperatorToken.Kind == TokenKind.QuestionQuestionEquals ? assignedValueType : value.Type;
         if ((target is BoundVariableExpression { Symbol: LocalSymbol nativeLocal } &&
                 _nativeEncoderLocals.Contains(nativeLocal) &&
                 (compoundOp != null || !IsDirectTextEncoderReceiver(value))) ||
@@ -7719,13 +7723,21 @@ public sealed partial class Binder
         if (IsPlainNumberClass(wideSub) && IsPlainNumberClass(wideSup)) return WiderNumeric(wideSub, wideSup).Equals(wideSup);
         if (wideSub is TsArrayType subArray && wideSup is TsArrayType supArray)
             return (!subArray.IsReadonly || supArray.IsReadonly) && IsSubtypeWidened(subArray.ElementType, supArray.ElementType, depth + 1);
+        // `new Set()` / `new Map()` without type arguments are `Set<any>` / `Map<any, any>` (RT-86): tsc infers them from the
+        // context, so an instance whose arguments are `any` fits the same collection of any other arguments.
+        if (wideSub is TsSetType subSet && wideSup is TsSetType supSet)
+            return subSet.ElementType is TsAnyType || supSet.ElementType is TsAnyType || subSet.ElementType.Equals(supSet.ElementType);
+        if (wideSub is TsMapType subMap && wideSup is TsMapType supMap)
+            return (subMap.KeyType is TsAnyType || supMap.KeyType is TsAnyType || subMap.KeyType.Equals(supMap.KeyType)) &&
+                   (subMap.ValueType is TsAnyType || supMap.ValueType is TsAnyType || subMap.ValueType.Equals(supMap.ValueType));
         if (wideSup is TsNullableType supNullable)
             return IsSubtypeWidened(wideSub is TsNullableType subNullable ? subNullable.ElementType : wideSub, supNullable.ElementType, depth + 1);
         // Two declared classes relate by their declarations (instanceof narrowing on siblings), not by shape.
         if (wideSub is TsClassType { Name: not "Object" } && wideSup is TsClassType { Name: not "Object" }) return false;
         var supMembers = DataMembers(wideSup, out var supHasMethods);
         var subMembers = DataMembers(wideSub, out _);
-        if (supMembers == null || subMembers == null || supHasMethods) return false;
+        if (supMembers == null || subMembers == null) return false;
+        if (supHasMethods && !MethodsCovered(wideSub, wideSup)) return false;
         foreach (var (name, supType) in supMembers)
         {
             if (!subMembers.TryGetValue(name, out var memberType))
@@ -7738,6 +7750,20 @@ public sealed partial class Binder
         }
 
         return true;
+    }
+
+    // Every method of `sup` (an interface or a plain class) exists in `sub` with an assignable signature.
+    private static bool MethodsCovered(TsType sub, TsType sup)
+    {
+        IEnumerable<TsMethod> Methods(TsType t) => t switch
+        {
+            TsInterfaceType i => i.AllMethods(),
+            TsClassType c => c.Methods.Values,
+            _ => Enumerable.Empty<TsMethod>()
+        };
+        var subMethods = Methods(sub).GroupBy(m => m.Name).ToDictionary(g => g.Key, g => g.First());
+        return Methods(sup).All(m => subMethods.TryGetValue(m.Name, out var found) &&
+            new TsFunctionType(found.Parameters, found.ReturnType).IsAssignableTo(new TsFunctionType(m.Parameters, m.ReturnType)));
     }
 
     // The data members of an interface, an object literal type or a plain class (public instance fields, no base
@@ -10143,7 +10169,7 @@ public sealed partial class Binder
     }
 
     // Type inference helpers
-    private static TsType InferBinaryResultType(TsType left, TsType right, TokenKind op)
+    private TsType InferBinaryResultType(TsType left, TsType right, TokenKind op)
     {
         if (op is TokenKind.PipePipe or TokenKind.AmpersandAmpersand)
             return InferLogicalResultType(left, right, op == TokenKind.PipePipe);
@@ -10151,36 +10177,7 @@ public sealed partial class Binder
         var widenedRight = WidenLiteralType(right);
 
         if (op == TokenKind.QuestionQuestion)
-        {
-            if (left is TsNullableType nullableLeft)
-            {
-                if (right is TsNullType or TsUndefinedType)
-                {
-                    return left;
-                }
-
-                if (nullableLeft.ElementType.IsNumeric && widenedRight.IsNumeric)
-                {
-                    return WiderNumeric(nullableLeft.ElementType, widenedRight);
-                }
-
-                return TsType.IsCompatibleWith(nullableLeft.ElementType, widenedRight)
-                    ? nullableLeft.ElementType
-                    : NormalizeUnion(new List<TsType> { nullableLeft.ElementType, right });
-            }
-
-            if (left is TsNullType or TsUndefinedType or TsAnyType)
-            {
-                return right;
-            }
-
-            if (TryJoinInt64WithFloat64(widenedLeft, widenedRight, out var joinedNumber))
-            {
-                return joinedNumber;
-            }
-
-            return TsType.IsCompatibleWith(left, right) ? left : right;
-        }
+            return InferNullishResultType(left, right);
 
         left = widenedLeft;
         right = widenedRight;
@@ -10225,6 +10222,131 @@ public sealed partial class Binder
             TokenKind.Slash or TokenKind.Percent when IsIntegerClass(left) && IsIntegerClass(right) => TsType.Number,
             _ => left.IsNumeric && right.IsNumeric ? WiderNumeric(left, right) : TsType.Void
         };
+    }
+
+    // RT-135b: `A ?? B` is NonNullish(A) joined with B (tsc: the left type itself when it cannot be nullish).
+    private TsType InferNullishResultType(TsType left, TsType right)
+    {
+        if (left is TsAnyType) return TsType.Any;
+        if (!MayBeNullish(left)) return left;
+        if (right is TsAnyType) return TsType.Any;
+        var core = NonNullishPart(left);
+        if (right is TsTypeParameter rightParameter && core is not TsNeverType && core is not TsTypeParameter)
+        {
+            // A type parameter that inference left unresolved (`run(() => "ab")`) is not a type to build a union from: keep
+            // the non-null left. A parameter declared by the enclosing function or class is a real type: `number | T`.
+            return IsDeclaredTypeParameter(rightParameter)
+                ? ReduceLogicalUnion(new List<TsType> { core, rightParameter })
+                : core;
+        }
+        return InferConditionalResultType(core, right);
+    }
+
+    // The signature pass and the body pass of a function push separate TsTypeParameter instances for the same declaration, so
+    // a declared parameter is recognised by name (an unresolved parameter of another generic callee that happens to share
+    // the name of an enclosing one is then kept as a union member too: a loud result, never a silent one).
+    private bool IsDeclaredTypeParameter(TsTypeParameter parameter) =>
+        _typeParameterScopes.Any(scope => scope.ContainsKey(parameter.ParameterName));
+
+    // tsc types the right operand of `??` by the contextual type of the whole expression, else by the type of the left;
+    // the engine only passes an expected type to fresh array/object literals, so keep the members of the left that such a
+    // literal can take (an array literal next to a `bigint | undefined` left has no context).
+    private static TsType? ContextualTypeForNullishRight(ExpressionSyntax right, TsType core)
+    {
+        bool array = false, obj = false;
+        void Scan(ExpressionSyntax e)
+        {
+            switch (e)
+            {
+                case ArrayLiteralExpressionSyntax: array = true; break;
+                case ObjectLiteralExpressionSyntax: obj = true; break;
+                case ConditionalExpressionSyntax c: Scan(c.WhenTrue); Scan(c.WhenFalse); break;
+                case BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe or TokenKind.AmpersandAmpersand } b: Scan(b.Right); break;
+            }
+        }
+        Scan(right);
+        if (!array && !obj) return null;
+        var members = core is TsUnionType u ? u.Types : new List<TsType> { core };
+        var kept = members.Where(m => array && m is TsArrayType or TsTupleType || obj && m is TsInterfaceType or TsClassType)
+            .Where(m => LiteralsMayFit(right, m)).ToList();
+        return kept.Count == 0 ? null : kept.Count == 1 ? kept[0] : new TsUnionType(kept);
+    }
+
+    // True unless a fresh literal in `expression` visibly disagrees with `context` (a string next to `number[]`, an extra or
+    // missing property): the context is a hint, so a literal that does not fit it is bound without one and joined afterwards.
+    private static bool LiteralsMayFit(ExpressionSyntax expression, TsType context)
+    {
+        switch (expression)
+        {
+            case ConditionalExpressionSyntax c: return LiteralsMayFit(c.WhenTrue, context) && LiteralsMayFit(c.WhenFalse, context);
+            case BinaryExpressionSyntax { OperatorToken.Kind: TokenKind.QuestionQuestion or TokenKind.PipePipe or TokenKind.AmpersandAmpersand } b:
+                return LiteralsMayFit(b.Right, context);
+            case ArrayLiteralExpressionSyntax array when context is TsArrayType arrayType:
+                return array.Elements.All(e => e is SpreadExpressionSyntax || ElementMayFit(e, arrayType.ElementType));
+            case ArrayLiteralExpressionSyntax array when context is TsTupleType tuple:
+                return array.Elements.Count == tuple.ElementTypes.Count &&
+                       array.Elements.Select((e, i) => e is not SpreadExpressionSyntax && ElementMayFit(e, tuple.ElementTypes[i])).All(x => x);
+            // A spread or computed key supplies members that BindObjectLiteral does not credit against an expected
+            // interface (`const w: Cfg = { ...DEF }` is rejected the same way), so such a literal gets no context.
+            case ObjectLiteralExpressionSyntax obj when obj.Properties.Any(p => p is ObjectSpreadPropertySyntax or ComputedObjectPropertySyntax):
+                return false;
+            case ObjectLiteralExpressionSyntax obj when context is TsInterfaceType iface:
+                return obj.Properties.All(p => iface.TryFindProperty(p.Key, out var prop)
+                           ? p.Value == null || ElementMayFit(p.Value, prop.Type)
+                           : iface.TryFindMethod(p.Key, out _)) &&
+                       iface.AllProperties().All(p => p.Type is TsNullableType || obj.Properties.Any(q => q.Key == p.Name)) &&
+                       iface.AllMethods().All(m => obj.Properties.Any(q => q.Key == m.Name));
+            case ObjectLiteralExpressionSyntax: return context is TsClassType; // class context: left to the existing check
+            default: return true;
+        }
+    }
+
+    private static bool ElementMayFit(ExpressionSyntax element, TsType type)
+    {
+        if (type is TsAnyType or TsTypeParameter or TsUnknownType) return true;
+        if (type is TsNullableType n) return ElementMayFit(element, n.ElementType);
+        if (type is TsUnionType u) return u.Types.Any(t => ElementMayFit(element, t));
+        switch (element)
+        {
+            case LiteralExpressionSyntax lit:
+                return lit.Token.Kind switch
+                {
+                    TokenKind.IntegerLiteral or TokenKind.FloatLiteral => type.IsNumeric || type is TsLiteralType { BaseType.IsNumeric: true },
+                    TokenKind.StringLiteral => type is TsPrimitiveType { Name: "string" } or TsLiteralType { BaseType: TsPrimitiveType { Name: "string" } },
+                    TokenKind.TrueLiteral or TokenKind.FalseLiteral => type is TsPrimitiveType { Name: "bool" } or TsLiteralType { BaseType: TsPrimitiveType { Name: "bool" } },
+                    _ => true
+                };
+            case ArrayLiteralExpressionSyntax or ObjectLiteralExpressionSyntax:
+                return type is TsArrayType or TsTupleType or TsInterfaceType or TsClassType && LiteralsMayFit(element, type);
+            default:
+                return true;
+        }
+    }
+
+    private static bool MayBeNullish(TsType type) => type switch
+    {
+        TsNullableType or TsNullType or TsUndefinedType or TsUnknownType => true,
+        TsPrimitiveType { Name: "void" } => true,
+        TsUnionType union => union.Types.Any(MayBeNullish),
+        _ => false
+    };
+
+    private static TsType NonNullishPart(TsType type)
+    {
+        var members = new List<TsType>();
+        void Add(TsType t)
+        {
+            switch (t)
+            {
+                case TsNullableType n: Add(n.ElementType); break;
+                case TsNullType or TsUndefinedType or TsNeverType: break;
+                case TsPrimitiveType { Name: "void" }: break;
+                case TsUnionType u: foreach (var m in u.Types) Add(m); break;
+                default: members.Add(t); break;
+            }
+        }
+        Add(type);
+        return members.Count == 0 ? TsType.Never : members.Count == 1 ? members[0] : ReduceLogicalUnion(members);
     }
 
     // RT-53: `A || B` is Truthy(A) | B and `A && B` is Falsy(A) | B: the value of an operand, never a coerced bool.

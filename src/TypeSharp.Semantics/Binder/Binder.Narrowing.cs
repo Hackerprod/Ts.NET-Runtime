@@ -502,6 +502,14 @@ public sealed partial class Binder
         var rest = new List<TsType>();
         foreach (var candidate in members)
         {
+            // A type parameter inside a union (`number | T`) is what the other members are not: a value that passes
+            // `typeof x === "number"` is a number (or a `T & number`), so the parameter stays only on the other side.
+            if (candidate is TsTypeParameter)
+            {
+                rest.Add(candidate);
+                continue;
+            }
+
             var kinds = TypeofKind(candidate);
             if (kinds == null)
             {
@@ -516,6 +524,14 @@ public sealed partial class Binder
                 rest.Add(candidate);
         }
 
+        // A union that holds a type parameter (`0 | T`, `int32 | T`) is only narrowed when every matching member is the
+        // widest representation of its kind. A value that passes `typeof x === "number"` may be `0`, but it may also be
+        // any double carried by `T` (tsc keeps `0 | (T & number)`); typing the branch as the int32 literal `0` would pick
+        // int32 comparison and arithmetic for it and silently truncate. Without a narrowing the value stays `0 | T` and
+        // the dynamic paths are used, which is what the engine did before typeof looked inside such unions.
+        if (members.Any(m => m is TsTypeParameter) && matching.Any(IsWidthSpecificForTypeof))
+            return null;
+
         if (matching.Count == 0 || rest.Count == 0)
             return null;
 
@@ -529,6 +545,15 @@ public sealed partial class Binder
             : new NullCheckNarrowing(symbol, key, original, restType, matchingType);
     }
 
+    // Types whose static representation is narrower than the JS value of the same typeof kind (int32 / int64 numbers and
+    // literal types), so a value that merely passes the typeof test may not fit them.
+    private static bool IsWidthSpecificForTypeof(TsType type) => type switch
+    {
+        TsLiteralType => true,
+        TsPrimitiveType { IsNumericType: true, Name: not ("float64" or "number") } => true,
+        _ => false
+    };
+
     // Members of the type as typeof sees them; null when the type is opaque.
     private static List<TsType>? FlattenForTypeof(TsType type)
     {
@@ -540,6 +565,12 @@ public sealed partial class Binder
                 var result = new List<TsType>();
                 foreach (var member in union.Types)
                 {
+                    if (member is TsTypeParameter)
+                    {
+                        result.Add(member);
+                        continue;
+                    }
+
                     var inner = FlattenForTypeof(member);
                     if (inner == null)
                         return null;

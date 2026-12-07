@@ -26,7 +26,7 @@ public sealed class Rt135aConditionalDifferentialTests
         "x.objectLiteralWidth.add", "x.intLiteralPair.add", "x.mustShape.add", "x.arrayLiteral.length", "x.unresolvedT.assign",
         "x.mustUnresolved.assign", "x.wrapUnresolved.assign", "x.bigintNumber.compare", "x.strArray.isArray",
         "x.arrayUnrelated.join", "x.arrayUnrelated.map", "x.arrayUnrelated.forof", "x.genericInstance.union",
-        "x.ifaceMethods.member", "x.inNarrowing.absorbed", "x.objectLiteralWidth.absorbedWrite"
+        "x.inNarrowing.absorbed", "x.objectLiteralWidth.absorbedWrite"
     };
 
     private static string FixturePath(string name) => Path.Combine(AppContext.BaseDirectory, "Fixtures", "ConditionalJoin", name);

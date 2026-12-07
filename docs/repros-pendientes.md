@@ -478,10 +478,22 @@ Una corrección debe conservar estos casos, que compilan y dan el resultado de n
 
 | Cuerpo de `main` | Node | Motor |
 | --- | --- | --- |
-| `interface Sh { kind: string; area(): number } class Sq implements Sh { kind = "sq"; area(): number { return 4; } } const sh: Sh = { kind: "q", area: () => 3 }; const c = Math.random() > 2; const w = c ? sh : new Sq(); return w.kind.toUpperCase();` | `SQ` | `No member 'toUpperCase' on type 'string \| any'` |
+| `interface Sh { kind: string; area(): number } class Sq implements Sh { kind = "sq"; side = 2; area(): number { return 4; } } const sh: Sh = { kind: "q", area: () => 3 }; const c = Math.random() > 2; const w = c ? sh : new Sq(); return w instanceof Sq ? "S" + w.side : w.kind;` | `S2` | `No member 'side' on type 'Sh'` |
+| `interface Hd { name: string; run(x: number): string } const hd: Hd = { name: "q", run: (x: number) => "q" + x }; const c = Math.random() > 2; const w = c ? hd : { name: "d", run: (x: number) => "r" + x }; return w.run(1);` | `r1` | `Cannot return 'void' from function returning 'string'` |
+| `class Man { legs = 2; walk(): string { return "man"; } } function g(a: Man | undefined): string { const w = a ?? { legs: 3, walk() { return "tri"; } }; return w.legs + w.walk(); } return g(undefined);` | `3tri` | `Unsupported binary operator 'Plus' for operand type 'any | int32'` |
+| `class Man { legs = 2; walk(): string { return "man"; } } function g(a: Man | undefined): string { const w = a ?? { legs: 3, walk() { return "tri"; } }; return String(w.legs * 2); } return g(undefined);` | `6` | `Operator '*' cannot be applied to types 'any | int32' and '2'` |
+| `class Man { legs = 2; walk(): string { return "man"; } } function g(a: Man | undefined): string { const w = a ?? { legs: 3, walk() { return "tri"; } }; return w.walk() + w.legs; } return g(undefined);` | `tri3` | `Unsupported binary operator 'Plus' for operand type 'void'` |
+
+El acceso a un miembro de una unión de un interfaz y una clase tipa como `any` los campos de clase sin anotar (`kind = "sq"`); la absorción del interfaz lo oculta y pierde la clase.
 
 ## RT-147
 
 | Cuerpo de `main` | Node | Motor |
 | --- | --- | --- |
 | `interface Rw { a: number } const rw: Rw = { a: 4294967296 }; const c = Math.random() > 2; const w = c ? { a: 1, b: 2 } : rw; if ("b" in w) { return "has" + w.b; } return "no" + w.a;` | `no4294967296` | `No member 'b' on type 'Rw'` |
+
+## RT-152
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function mk(a?: number, b = a ?? 5): number { return b + 1; } return String(mk());` | `6` | `undefined` |

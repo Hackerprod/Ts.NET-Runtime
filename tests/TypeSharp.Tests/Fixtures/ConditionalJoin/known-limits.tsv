@@ -8,8 +8,6 @@ string-conversion	SILENT	RT-96	An array, object or function value in `+` or a te
 any-arithmetic	SILENT	RT-77	Arithmetic and `+` on an `any` operand do not coerce like JS.	(^|\.)any\.
 function-length	SILENT	RT-138	`.length` of a function value read through `any` is undefined, and a typed function has no `length` member.	(^|\.)fn[AB]\..*\.length$
 object-literal-width	SILENT	RT-137	An object literal property initialised with an integer literal is int32, so the join of `{ n: 0 }` and `{ n: big }` truncates the property.	^x\.objectLiteralWidth\.(add|absorbedWrite)$
-nullish-result-type	LOUD	RT-135b	The type of `a ?? b` still takes one operand, so its union consumers fail (the `??` ticket).	\.nullish\.
-nullish-result-type-lenient	LENIENT	RT-135b	Same `??` typing: invalid programs after `a ?? (c ? x : y)` are accepted.	\.nullish\.
 instanceof-intersection	LOUD	-	`w instanceof K` with K not in the union of `w` needs the intersection `T & K`, which the engine has no type for.	\.instanceof$	No member '[abn]' on type
 typeof-dead-guard	LOUD	-	A `typeof w === "number"` guard that can never hold leaves the whole union instead of `never`, so `w + 1` and `w.length` in it fail.	\.typeof$	Operator '\+' cannot be applied|Unsupported binary operator|No member 'length' on type
 forof-union	LOUD	-	`for...of` over a union (`string | T[]`, literal unions) is rejected.	\.forof$	for\.\.\.of requires an iterable
@@ -30,5 +28,5 @@ unresolved-type-parameter-silent	SILENT	RT-143	A branch whose generic call leave
 isarray-else-narrowing	LOUD	RT-144	The else branch of `Array.isArray(w)` does not narrow `string | number[]` (from `c ? s : arr`) to `string`, so `w.toUpperCase()` fails.	^x\.strArray\.isArray$	No member .toUpperCase.
 member-on-union-array	LOUD	RT-145	A member (`join`, `map`) or `for...of` on the union of unrelated array types (`c ? [1] : ["x"]`) is not resolved.	^x\.arrayUnrelated\.	No member|for\.\.\.of requires
 generic-instance-union	LOUD	RT-143	A constructor call does not infer its type arguments, so `c ? new Box<number>(n) : new Box(1)` is the union `Box<number> | Box` and `w.get()` is an unresolved type parameter.	^x\.genericInstance\.union$	Operator .\+. cannot be applied
-interface-methods-union	LOUD	RT-146	An interface with methods and a class that implements it (`c ? sh : new Sq()`) are not reduced to the interface, so a member of a data property of the union (`w.kind.toUpperCase()`) is not resolved.	^x\.ifaceMethods\.member$	No member
 in-narrowing-absorbed	LOUD	RT-147	After one branch is absorbed by the other, `"b" in w` does not give back the property of the absorbed branch (`c ? { a: 1, b: 2 } : rw` is `{ a: number }`), so `w.b` does not compile.	^x\.inNarrowing\.absorbed$	No member
+lenient-union-arithmetic	LENIENT	-	Arithmetic (`*`) on a union that holds an array (`nu() ?? (c ? arr : fnResult)`) is accepted, tsc reports it (TS2362).	^(genFn|genNull)\.arrStr\.nullish\.mul$
