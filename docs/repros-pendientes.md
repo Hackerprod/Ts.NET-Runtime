@@ -11,6 +11,11 @@ Cada sección completa una fila de [`ROADMAP.md`](../ROADMAP.md#pendientes-abier
 - Las funciones del host se registran con `RegisterHostFunction("h", nombre, args => ...)` y el script las llama por su nombre.
 - Todo proceso se ejecuta con límite de tiempo y con `DOTNET_GCHeapHardLimit=0x20000000` (ver [`HANDOFF.md`](../HANDOFF.md)).
 
+## Medición en SKYNET (2026-12-07)
+
+Resumen: con el motor en `4402a41` y SKYNET `d14a14c`, ninguna clase silenciosa (RT-77, RT-96, RT-137, RT-138, RT-143, RT-152) produce un valor erróneo en `GC/570` ni en Backends de producción, y de las clases que no compilan solo RT-144 nos afecta, con un workaround (9 casts `as unknown[]` tras `Array.isArray` en `battlerite`); el resto de las filas queda `No nos afecta` y todas siguen abiertas.
+Método: sonda temporal en el binder (nunca en el repositorio) que registra cada ruta silenciosa con módulo, línea y tipos al compilar las 48 imágenes de `GC/570` (copia fresca, 125 funciones del host simuladas), `compile` de `battlerite`, `tbh` y `_selftest` y las 57 `.ts` de `tests/vm` (`test` 3564 pasan, 0 fallan), más un scan con tipos de `tsc` 5.6.3 (casts, `!`, `toString`, `toFixed`, `??=`, uniones, `instanceof`, `Array.isArray`, `typeof`). Para repetirlo hay que reponer la sonda en el binder y ejecutar el arnés de SKYNET (`VmHarness compile` y `test`) y la compilación de `GC/570` contra ese motor.
+
 ## RT-13e
 
 ```ts
