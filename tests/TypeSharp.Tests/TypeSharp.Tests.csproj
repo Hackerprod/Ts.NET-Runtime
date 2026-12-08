@@ -47,7 +47,10 @@
     <None Update="Fixtures/ConditionalJoin/known-limits.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NullishJoin/cases.jsonl" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NullishJoin/known-limits.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/*/claims.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/*/fixture.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\ROADMAP.md" Link="ROADMAP.md" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\docs\differential-tests.md" Link="docs\differential-tests.md" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/TaggedTemplates/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NativeStringRaw/*.ts" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\samples\**\*" Link="samples\%(RecursiveDir)%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />

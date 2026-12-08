@@ -1,8 +1,10 @@
 # Known disagreements between the engine and the oracle (node and tsc 5.9.3 --strict) in cases.jsonl, one row per class.
-# Columns (tab separated): class, kind, rt, reason, id regex, detail regex, tags regex.
+# Columns (tab separated): class, kind, rt, reason, id regex, detail regex, tags regex, flags (optional).
 # kind: SILENT = the engine accepts the program and prints a different result than node (needs an open RT number);
 #       LOUD = tsc accepts it and the engine reports a compile error; LENIENT = tsc rejects it and the engine accepts it.
-# The first row whose kind, id regex, detail regex and tags regex match a disagreement claims it; a class that claims nothing fails the test.
+# The first row whose kind, id regex, detail regex and tags regex match a disagreement claims it (claims.tsv records every matching class); a class that claims nothing fails the test.
+# rt: an OPEN row of ROADMAP.md (LOUD and SILENT need one; a LENIENT class needs one or the flag by-design, documented in docs/differential-tests.md).
+# flags: by-design (LENIENT: the engine is not a full type checker), catchall (broad class: counted as a weak explanation in the report).
 # The detail is the engine message (LOUD), the engine output (LENIENT) or engine=<output> node=<output> (SILENT).
 # The tags regex is matched against " tag1 tag2 ... " (the tags computed by generate.js from the axes of the program and from tsc);
 # a class never claims by the spelling of an id.
@@ -15,9 +17,9 @@ typeof-dead-guard	LOUD	RT-148	A `typeof w === "number"` guard that can never hol
 iface-instanceof-absorbed	LOUD	RT-146	After `iface ?? new Impl()` or `c ? iface : new Impl()` the interface absorbs the class, so `w instanceof Impl ? w.side : w.kind` does not find `side`.	.	No member	.* (ifaceInstanceof)\x20
 in-narrowing-absorbed	LOUD	RT-147	After one branch is absorbed by the other, `"age" in w` does not give back the property of the absorbed branch.	.	No member	.* (ifaceIn)\x20
 method-literal	LOUD	RT-146	An object literal with an arrow or shorthand method next to a class with methods (or an interface in a conditional) stays a union with `Object`: the method call does not compile, nor does arithmetic or a comparison on a numeric property of the union (`w.legs * 2`, `w.legs > 2`, `w.legs + w.walk()`, `w.walk() + w.legs`).	.	Cannot return|No member|Operator '[^']*' cannot be applied|Unsupported binary operator	.* (methodLiteral|fam:methodLit)\x20
-instanceof-intersection	LOUD	-	`w instanceof K` with K not in the union of `w` needs the intersection `T & K`, which the engine has no type for.	.	No member	.* (c:instanceof)\x20
+instanceof-intersection	LOUD	RT-153	`w instanceof K` with K not in the union of `w` needs the intersection `T & K`, which the engine has no type for.	.	No member	.* (c:instanceof)\x20
 isarray-narrowing	LOUD	RT-144	`Array.isArray(w)` does not narrow `unknown` or a union with a member that is not an array (`bool | string`, `number[] | () => any`), so `w.length` fails.	.	No member	.* (c:isArray|unknownIsArray)\x20
-unknown-member	LOUD	-	`unknown ?? x` stays `unknown` (tsc: `{}`), so `(u ?? "d").toString()` has no member.	.	No member	.* (unknownMember)\x20
+unknown-member	LOUD	RT-157	`unknown ?? x` stays `unknown` (tsc: `{}`), so `(u ?? "d").toString()` has no member.	.	No member	.* (unknownMember)\x20
 generic-body-narrowing	LOUD	RT-143	Inside a generic body `number | T` narrows by `typeof` but `P | T`, `string | T` by `typeof w === "number"`/`"string"` and `w instanceof P` over `T` do not (tsc: `T & number`); after `typeof x !== "number"` on `number | T` the rest is a bare `T` whose truthiness (`if (x)`, `x ? a : b`) fails with `Condition has type 'T', expected 'bool'`.	.	.	.* (genericBody|genericBodyTruthy)\x20
 int32-variable	LOUD	RT-137	A variable initialised from an int32 source (`let x = a?.length; x ??= 4294967296`) is `int32?`, so a wider value cannot be assigned or compared (same on 3fa20e2).	.	.	^(?=.* int32Left )(?=.* f:assign )
 bigint-number-comparison	LOUD	RT-141	A comparison on the union `bigint | number` is not supported by the IR.	.	Failed to compile|Unsupported binary operator	.* (c:cmp)\x20
@@ -25,13 +27,13 @@ assign-narrowing	LOUD	RT-150	`x ??= d` and `x = x ?? d` do not narrow `x` afterw
 wrong-member-literal	LOUD	RT-151	A non-literal member of the right literal with another type than the left (`a ?? [s]`, `a ?? { x: s }`) is rejected instead of giving the union.	.	Array element \d+ has type|Property '[^']*': cannot assign|Argument \d+: cannot assign	.* (wrongMember|fam:wrongMember)\x20
 collection-args	LOUD	RT-145	Two collections with unrelated type arguments (`Set<string> | Set<number>`) are a union without `size`, and `Set<any>` absorbed by `Set<number>` rejects `add("s")`.	.	No member|cannot assign	.* (collectionArgs|fam:collections)\x20
 array-union-member	LOUD	RT-145	A member (`join`, `map`) of the union of arrays with unrelated elements (`number[] | string[]`) is not resolved.	.	No member|for\.\.\.of requires	.* (arrayUnionMember)\x20
-forof-union	LOUD	-	`for...of` over a union (`string | T[]`, literal unions) is rejected.	.	for\.\.\.of requires an iterable	.* (c:(forof|sum))\x20
-member-on-union	LOUD	RT-145	A member (`length`, `toUpperCase`, a property tested with `in`) of only some members of a union is not resolved.	.	No member	.* (wUnion)\x20
+forof-union	LOUD	RT-154	`for...of` over a union (`string | T[]`, literal unions) is rejected.	.	for\.\.\.of requires an iterable	.* (c:(forof|sum))\x20
+member-on-union	LOUD	RT-145	A member (`length`, `toUpperCase`, a property tested with `in`) of only some members of a union is not resolved.	.	No member	.* (wUnion)\x20	catchall
 unresolved-type-parameter	LOUD	RT-143	A union member that is the unresolved type parameter of a generic call (`run(() => ...)`, `must(x)`) is still `T` in the union, so its consumer fails.	.	types 'T'|on type '[^']*T[^']*'	.* (r:runAb|r:mustDecs)\x20
-lenient-unreachable-nullish	LENIENT	-	tsc reports a right operand of `??` that can never run (TS2869/TS2871/TS2881); the engine accepts it.	.	.	.* (tsc:TS2869|tsc:TS2871|tsc:TS2881)\x20
-lenient-possibly-undefined	LENIENT	-	tsc reports a possibly undefined value (TS18048/TS2532); the engine reads the member and throws or gives undefined.	.	.	.* (tsc:TS18048|tsc:TS2532)\x20
-lenient-spread-overwritten	LENIENT	-	tsc reports a property overwritten by a later spread (TS2783); the engine accepts it.	.	.	.* (tsc:TS2783)\x20
-lenient-implicit-any	LENIENT	-	tsc reports an implicit `any` parameter (TS7006) in a callback on an `any` value; the engine accepts it.	.	.	.* (tsc:TS7006)\x20
-lenient-unknown-use	LENIENT	-	tsc rejects a member, an index or `in` on a value of type `unknown` (TS18046/TS2638); the engine accepts it.	.	.	.* (tsc:TS18046|tsc:TS2638)\x20
-lenient-member	LENIENT	-	tsc reports a member or index that does not exist on the union (TS2339/TS7053); the engine accepts it and yields undefined.	.	.	.* (tsc:TS2339|tsc:TS7053)\x20
-lenient-type-error	LENIENT	-	tsc reports a type error (TS2322/TS2349/TS2362/TS2365/TS2367/TS2678) that the engine does not check on the union.	.	.	.* (tsc:TS2322|tsc:TS2349|tsc:TS2362|tsc:TS2365|tsc:TS2367|tsc:TS2678)\x20
+lenient-unreachable-nullish	LENIENT	RT-158	tsc reports a right operand of `??` that can never run (TS2869/TS2871/TS2881); the engine accepts it.	.	.	.* (tsc:TS2871|tsc:TS2881)\x20
+lenient-possibly-undefined	LENIENT	RT-158	tsc reports a possibly undefined value (TS18048/TS2532); the engine reads the member and throws or gives undefined.	.	.	.* (tsc:TS18048)\x20
+lenient-spread-overwritten	LENIENT	-	tsc reports a property overwritten by a later spread (TS2783); the engine accepts it.	.	.	.* (tsc:TS2783)\x20	by-design
+lenient-implicit-any	LENIENT	RT-159	tsc reports an implicit `any` parameter (TS7006) in a callback on an `any` value; the engine accepts it.	.	.	.* (tsc:TS7006)\x20
+lenient-unknown-use	LENIENT	RT-158	tsc rejects a member, an index or `in` on a value of type `unknown` (TS18046/TS2638); the engine accepts it.	.	.	.* (tsc:TS18046|tsc:TS2638)\x20
+lenient-member	LENIENT	-	tsc reports a member or index that does not exist on the union (TS2339/TS7053); the engine accepts it and yields undefined.	.	.	.* (tsc:TS2339|tsc:TS7053)\x20	by-design,catchall
+lenient-type-error	LENIENT	-	tsc reports a type error (TS2322/TS2349/TS2362/TS2365/TS2367/TS2678) that the engine does not check on the union.	.	.	.* (tsc:TS2322|tsc:TS2349|tsc:TS2362|tsc:TS2365|tsc:TS2678)\x20	by-design,catchall

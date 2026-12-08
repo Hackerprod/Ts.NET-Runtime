@@ -5,3 +5,9 @@ tests/TypeSharp.Tests/Fixtures/ConditionalJoin/cases.jsonl text eol=lf
 tests/TypeSharp.Tests/Fixtures/ConditionalJoin/known-limits.tsv text eol=lf
 tests/TypeSharp.Tests/Fixtures/NullishJoin/cases.jsonl text eol=lf
 tests/TypeSharp.Tests/Fixtures/NullishJoin/known-limits.tsv text eol=lf
+# RT-135c1: the differential harness hashes these files with LF line endings and the generator embeds them in programs.
+tests/TypeSharp.Tests/Fixtures/*/claims.tsv text eol=lf
+tests/TypeSharp.Tests/Fixtures/*/fixture.json text eol=lf
+tests/TypeSharp.Tests/Differential/*.cs text eol=lf
+docs/differential-tests.md text eol=lf
+tools/differential/** text eol=lf

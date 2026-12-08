@@ -1,32 +1,34 @@
 # Known disagreements between the engine and the oracle (node and tsc 5.9.3 --strict) in cases.jsonl, one row per class.
-# Columns (tab separated): class, kind, rt, reason, id regex, detail regex (optional).
+# Columns (tab separated): class, kind, rt, reason, id regex, detail regex (optional), tags regex (optional, unused here), flags (optional).
 # kind: SILENT = the engine accepts the program and prints a different result than node (needs an open RT number);
 #       LOUD = tsc accepts it and the engine reports a compile error; LENIENT = tsc rejects it and the engine accepts it.
-# The first row whose kind, id regex and detail regex match a disagreement claims it; a class that claims nothing fails the test.
+# The first row whose kind, id regex and detail regex match a disagreement claims it (claims.tsv records every matching class); a class that claims nothing fails the test.
+# rt: an OPEN row of ROADMAP.md (LOUD and SILENT need one; a LENIENT class needs one or the flag by-design, documented in docs/differential-tests.md).
+# flags: by-design (LENIENT: the engine is not a full type checker), catchall (broad class: counted as a weak explanation in the report).
 # The detail is the engine message (LOUD), the engine output (LENIENT) or engine=<output> node=<output> (SILENT).
 string-conversion	SILENT	RT-96	An array, object or function value in `+` or a template prints a .NET type name instead of JS text.	.	TypeSharp\.VM\.Memory|\[function \$module
 any-arithmetic	SILENT	RT-77	Arithmetic and `+` on an `any` operand do not coerce like JS.	(^|\.)any\.
 function-length	SILENT	RT-138	`.length` of a function value read through `any` is undefined, and a typed function has no `length` member.	(^|\.)fn[AB]\..*\.length$
 object-literal-width	SILENT	RT-137	An object literal property initialised with an integer literal is int32, so the join of `{ n: 0 }` and `{ n: big }` truncates the property.	^x\.objectLiteralWidth\.(add|absorbedWrite)$
-instanceof-intersection	LOUD	-	`w instanceof K` with K not in the union of `w` needs the intersection `T & K`, which the engine has no type for.	\.instanceof$	No member '[abn]' on type
-typeof-dead-guard	LOUD	-	A `typeof w === "number"` guard that can never hold leaves the whole union instead of `never`, so `w + 1` and `w.length` in it fail.	\.typeof$	Operator '\+' cannot be applied|Unsupported binary operator|No member 'length' on type
-forof-union	LOUD	-	`for...of` over a union (`string | T[]`, literal unions) is rejected.	\.forof$	for\.\.\.of requires an iterable
-member-on-union	LOUD	-	A member (`length`, a property tested with `in`) of only some branches of a union is not resolved after narrowing.	\.(length|in)$	No member
+instanceof-intersection	LOUD	RT-153	`w instanceof K` with K not in the union of `w` needs the intersection `T & K`, which the engine has no type for.	\.instanceof$	No member '[abn]' on type
+typeof-dead-guard	LOUD	RT-148	A `typeof w === "number"` guard that can never hold leaves the whole union instead of `never`, so `w + 1` and `w.length` in it fail.	\.typeof$	Operator '\+' cannot be applied|Unsupported binary operator|No member 'length' on type
+forof-union	LOUD	RT-154	`for...of` over a union (`string | T[]`, literal unions) is rejected.	\.forof$	for\.\.\.of requires an iterable
+member-on-union	LOUD	RT-145	A member (`length`, a property tested with `in`) of only some branches of a union is not resolved after narrowing.	\.(length|in)$	No member		catchall
 bigint-number-comparison	LOUD	RT-141	A comparison on the union `bigint | number` from a conditional (`(c ? 5n : n) > 1`) is not supported by the IR.	^x.bigintNumber.compare$	Unsupported binary operator
-union-arithmetic	LOUD	-	Arithmetic on a union of literals (`2 | 3`, `1.5 | 2 | 3`) or on `number | any` is not supported.	\.(add|mul)$	Operator '[+*]' cannot be applied|Unsupported binary operator
-unannotated-return	LENIENT	-	The return type of a function without annotation is not inferred (it is `any`), so invalid uses of the call are accepted.	\.retInferred\.
-lenient-forof	LENIENT	-	`for...of` over a value that is not iterable is accepted for some unions.	\.forof$
-lenient-index	LENIENT	-	`w[0]` on a union or a non-indexable type is accepted and yields undefined.	\.index$
-lenient-call	LENIENT	-	Calling a value narrowed to `never` or to a non-function is accepted.	\.call$
-lenient-in	LENIENT	-	`"p" in w` with a primitive member in the union is accepted.	\.in$
+union-arithmetic	LOUD	RT-155	Arithmetic on a union of literals (`2 | 3`, `1.5 | 2 | 3`) or on `number | any` is not supported.	\.(add|mul)$	Operator '[+*]' cannot be applied|Unsupported binary operator
+unannotated-return	LENIENT	RT-159	The return type of a function without annotation is not inferred (it is `any`), so invalid uses of the call are accepted.	\.retInferred\.
+lenient-forof	LENIENT	-	`for...of` over a value that is not iterable is accepted for some unions.	\.forof$			by-design
+lenient-index	LENIENT	-	`w[0]` on a union or a non-indexable type is accepted and yields undefined.	\.index$			by-design
+lenient-call	LENIENT	-	Calling a value narrowed to `never` or to a non-function is accepted.	\.call$			by-design
+lenient-in	LENIENT	-	`"p" in w` with a primitive member in the union is accepted.	\.in$			by-design
 integer-literal-width	SILENT	RT-137	A conditional of integer literals keeps an int32 type, so `(c ? 2147483647 : 1) + 1` wraps instead of giving 2147483648; the same holds for an integer literal beyond int32 as a branch (`c ? 0 : must(nu() ?? 4294967296)`).	^x\.(intLiteralPair|mustShape)\.add$
-array-literal-element	LOUD	-	An array literal takes the type of its first element, so `[1, 2, c ? 0 : n]` with `n: number` is rejected (`int32` expected).	^x\.arrayLiteral\.length$
-lenient-typeof	LENIENT	-	A `typeof` guard that can never hold is accepted for some unions where tsc reports an error.	\.typeof$
-lenient-instanceof	LENIENT	-	`w instanceof K` with a primitive or function member in the union is accepted.	\.instanceof$
+array-literal-element	LOUD	RT-156	An array literal takes the type of its first element, so `[1, 2, c ? 0 : n]` with `n: number` is rejected (`int32` expected).	^x\.arrayLiteral\.length$
+lenient-typeof	LENIENT	-	A `typeof` guard that can never hold is accepted for some unions where tsc reports an error.	\.typeof$			by-design
+lenient-instanceof	LENIENT	-	`w instanceof K` with a primitive or function member in the union is accepted.	\.instanceof$			by-design
 unresolved-type-parameter	LENIENT	RT-143	A generic call whose type parameter is inferred through a union, an object type or a function-typed parameter (`must<T>(v: T | null)`, `wrap<T>(a: { v: T })`, `run<T>(f: () => T)`) leaves `T` unresolved, so `const n: number = must(x)` is accepted.	^x.(unresolvedT|mustUnresolved|wrapUnresolved).assign$
 unresolved-type-parameter-silent	SILENT	RT-143	A branch whose generic call leaves `T` unresolved keeps the first branch type, so a function-or-string conditional through `must<T>(x: T | null)` or `run<T>(f: () => T)` (also under `??`) treats the value as the function and throws where node returns the string.	^fnA\.(genNull\.nested|genFn\.nullish)\.call$
 isarray-else-narrowing	LOUD	RT-144	The else branch of `Array.isArray(w)` does not narrow `string | number[]` (from `c ? s : arr`) to `string`, so `w.toUpperCase()` fails.	^x\.strArray\.isArray$	No member .toUpperCase.
 member-on-union-array	LOUD	RT-145	A member (`join`, `map`) or `for...of` on the union of unrelated array types (`c ? [1] : ["x"]`) is not resolved.	^x\.arrayUnrelated\.	No member|for\.\.\.of requires
 generic-instance-union	LOUD	RT-143	A constructor call does not infer its type arguments, so `c ? new Box<number>(n) : new Box(1)` is the union `Box<number> | Box` and `w.get()` is an unresolved type parameter.	^x\.genericInstance\.union$	Operator .\+. cannot be applied
 in-narrowing-absorbed	LOUD	RT-147	After one branch is absorbed by the other, `"b" in w` does not give back the property of the absorbed branch (`c ? { a: 1, b: 2 } : rw` is `{ a: number }`), so `w.b` does not compile.	^x\.inNarrowing\.absorbed$	No member
-lenient-union-arithmetic	LENIENT	-	Arithmetic (`*`) on a union that holds an array (`nu() ?? (c ? arr : fnResult)`) is accepted, tsc reports it (TS2362).	^(genFn|genNull)\.arrStr\.nullish\.mul$
+lenient-union-arithmetic	LENIENT	-	Arithmetic (`*`) on a union that holds an array (`nu() ?? (c ? arr : fnResult)`) is accepted, tsc reports it (TS2362).	^(genFn|genNull)\.arrStr\.nullish\.mul$			by-design
