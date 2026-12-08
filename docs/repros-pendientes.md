@@ -13,7 +13,7 @@ Cada sección completa una fila de [`ROADMAP.md`](../ROADMAP.md#pendientes-abier
 
 ## Medición en SKYNET (2026-12-07)
 
-Resumen: con el motor en `4402a41` y SKYNET `d14a14c`, ninguna clase silenciosa (RT-77, RT-96, RT-137, RT-138, RT-143, RT-152) produce un valor erróneo en `GC/570` ni en Backends de producción, y de las clases que no compilan solo RT-144 nos afecta, con un workaround (9 casts `as unknown[]` tras `Array.isArray` en `battlerite`); el resto de las filas queda `No nos afecta` y todas siguen abiertas.
+Resumen: con el motor en `4402a41` y SKYNET `d14a14c`, ninguna clase silenciosa (RT-77, RT-96, RT-137, RT-138, RT-143, RT-152) produce un valor erróneo en `GC/570` ni en Backends de producción, y de las clases que no compilan solo RT-144 nos afectaba, con un workaround (9 sitios con `as unknown[]` tras `Array.isArray` en `battlerite`); RT-144 está cerrada (sin los casts, `compile` da 3/0 y `tests/vm` 3564/0 con el motor de RT-144 sobre SKYNET `57f2782`; quitarlos es un commit de SKYNET) y ninguna clase que no compila nos afecta ya; el resto de las filas queda `No nos afecta` y sigue abierto.
 Método: sonda temporal en el binder (nunca en el repositorio) que registra cada ruta silenciosa con módulo, línea y tipos al compilar las 48 imágenes de `GC/570` (copia fresca, 125 funciones del host simuladas), `compile` de `battlerite`, `tbh` y `_selftest` y las 57 `.ts` de `tests/vm` (`test` 3564 pasan, 0 fallan), más un scan con tipos de `tsc` 5.6.3 (casts, `!`, `toString`, `toFixed`, `??=`, uniones, `instanceof`, `Array.isArray`, `typeof`). Para repetirlo hay que reponer la sonda en el binder y ejecutar el arnés de SKYNET (`VmHarness compile` y `test`) y la compilación de `GC/570` contra ese motor.
 
 ## RT-13e
@@ -95,8 +95,20 @@ Node devuelve `1,2` en ambos; el motor devuelve `0`, porque los dos enlaces son 
 | `const o: any = {}; return String(o.q - 5);` | `NaN` | `-5` |
 | `const r: Record<string, number> = {}; return String(r["k"] + 1);` | `NaN` | `1` |
 | `const a: number[] = []; return String(a[5] + 1);` | `NaN` | `1` |
+| `const a: any[] = [63, 64, 65, undefined]; let t = ""; for (const x of a) { t += String(x <= 64) + ","; } return t;` | `true,true,false,false,` | `true,true,false,true,` |
 
 Las dos últimas filas tienen tipo estático y `tsc` las admite.
+
+Los elementos de un `unknown` estrechado a `any[]` por `Array.isArray` (RT-144) y el `for...of` sobre `any[]` (RT-75) llegan a las mismas rutas; los mismos programas con `v: any` o con un índice sobre `any[]` dan lo mismo en `f4d27a1`, así que no hay una clase silenciosa nueva. Cada fila usa `const u: unknown = [...]; let t = ""; if (Array.isArray(u)) { for (const x of u) t += String(OPERACIÓN) + ","; } return t;`:
+
+| `OPERACIÓN` con el valor | Node | Motor |
+| --- | --- | --- |
+| `x \| 0` con `[4294967296, 7, 2147483648]` | `0,7,-2147483648,` | `4294967296,7,2147483648,` |
+| `x * 4294967296` con `[4294967296, 2, 0.5]` | `18446744073709552000,8589934592,2147483648,` | `0,8589934592,0,` |
+| `x << 1` con `[1073741824, 4294967296]` | `-2147483648,0,` | `2147483648,8589934592,` |
+| `x == 1` con `["1", 1, true]` | `true,true,true,` | `false,true,false,` |
+
+Un `any[]` pasa sin comprobar a un `number[]` (también un `any`, igual que antes): `function sum(x: number[]): number { let t = 0; for (let i = 0; i < x.length; i++) { t = t + x[i]; } return t; } const u: unknown = ["1", "2"]; return Array.isArray(u) ? String(sum(u)) : "n";` da `0` y node `012`. Suman, comparan y dividen bien (`t += x`, `x + 1`, `x / 2`, `x >>> 0`, `x * 65536`, `Math.max`, `sort((a, b) => a - b)`) y siguen igual a node en las 22 formas que se probaron.
 
 ## RT-79
 
@@ -460,15 +472,86 @@ Una corrección debe conservar estos casos, que compilan y dan el resultado de n
 | --- | --- |
 | `function f<T>(x: T | undefined, d: T): T { return x === undefined ? d : x; } const o: { a?: number } = {}; return String(f(o.a, 3) + 1);` | `4` |
 | `function f<T>(x: T | undefined): T | undefined { return x; } const o: { a?: string } = { a: "q" }; return String(f(o.a));` | `q` |
-| `function f<T>(v: T | T[]): T[] { return Array.isArray(v) ? v : [v]; } const r = f(["a"]); return r[0].toUpperCase();` | `A` |
 | `function f<T>(v: T | (() => T)): T { return typeof v === "function" ? (v as () => T)() : v; } return f(() => "a").toUpperCase();` | `A` |
 | `function f<T>(...xs: (T | null)[]): number { return xs.length; } return String(f(1, null, 3));` | `3` |
 
-## RT-144
+## RT-160
 
 | Cuerpo de `main` | Node | Motor |
 | --- | --- | --- |
-| `const s: string = "a"; const arr: number[] = [1]; const c = Math.random() > 2; const w = c ? s : arr; return Array.isArray(w) ? "A" : w.toUpperCase();` | `A` | `No member 'toUpperCase' on type 'string | number[]'` |
+| `const c = Math.random() > 2; const w: string \| number = c ? "a" : 1; return Array.isArray(w) ? String(w.length) : "n";` | `n` | `No member 'length' on type 'string \| number'` |
+| `function f(w: Record<string, any> \| number[]): string { return Array.isArray(w) ? String(w.length) : "n"; } return f([1, 2]);` | `2` | `No member 'length' on type 'Record<string, any> \| number[]'` |
+| `function f(v: readonly [number, string] \| string): string { if (!Array.isArray(v)) { return v.toUpperCase(); } return "arr"; } return f("s");` | `tsc` TS2339 | compila y da `S` (LENIENT, sin valor erróneo) |
+
+## RT-161
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `const u: unknown = [1, 2]; return Array.isArray(u) === true ? String(u.length) : "n";` | `2` | `No member 'length' on type 'unknown'` |
+| `const u: unknown = [1, 2]; switch (true) { case Array.isArray(u): return String(u.length); default: return "n"; }` | `2` | `No member 'length' on type 'unknown'` |
+| `const a: unknown[] = [[1, 2]]; return Array.isArray(a[0]) ? String(a[0].length) : "n";` | `2` | `No member 'length' on type 'unknown'` |
+| `const o: { v: unknown } \| undefined = { v: [1, 2] }; if (Array.isArray(o?.v)) { return String(o.v.length); } return "n";` | `2` | `No member 'length' on type 'unknown?'` |
+| `const isArr = Array.isArray; const u: unknown = [1, 2]; return isArr(u) ? String(u.length) : "n";` | `2` | `No member 'length' on type 'unknown'` |
+
+## RT-162
+
+| Cuerpo de `main` (con la clase al inicio del módulo) | Node | Motor |
+| --- | --- | --- |
+| `class Array { static isArray(x: unknown): boolean { return true; } }` y `return [Array.isArray(1), Array.isArray([1])].join("\|");` | `true\|true` | `false\|false` |
+
+## RT-163
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `type Tree = number \| Tree[]; function sum(t: Tree): number { return Array.isArray(t) ? t.reduce((a: number, x: Tree) => a + sum(x), 0) : t; } return String(sum([1, [2, [3]], 4]));` | `10` | `Failed to compile ... Recursive type alias 'Tree' cannot be resolved` |
+
+## RT-164
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function f(w: Promise<number> \| number[]): string { return Array.isArray(w) ? String(w.length) : "promise"; }` y `return [f([1, 2]), f(Promise.resolve(1))].join("\|");` | `2\|promise` | `Failed to compile ... Undefined symbol: 'Promise'` |
+
+## RT-165
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `class MyArr extends Array<number> {}` y `const m = new MyArr(); m.push(1); return String(m.length);` | `1` | `Failed to compile ... No member 'push' on type 'MyArr'` |
+
+## RT-166
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function f(w: unknown[] \| string): string { return Array.isArray(w) ? String(w.length) : w.toUpperCase(); }` y `return [f([1, "a"]), f("s")].join("\|");` | `2\|S` | `Failed to compile ... Array element 1 has type '1', expected 'unknown[] \| string'` |
+
+## RT-167
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function f(o: { items?: unknown }): string { return Array.isArray(o.items) ? String(o.items.length) : "none"; }` y `return f({ items: [1] });` | `1` | `Failed to compile ... cannot assign 'unknown[]' to 'unknown?'` |
+
+## RT-168
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `let v = 0; for (v of [1, 2]) { } return String(v);` | `2` | `Failed to compile ... Expected Semicolon, got OfKeyword 'of'` |
+
+## RT-169
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `const xs = [10, 20]; let t = ""; for (const [i, x] of xs.entries()) { t += i + ":" + x + ","; } return t;` | `0:10,1:20,` | `Failed to compile ... No member 'entries' on type 'int32[]'` |
+
+## RT-170
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function f<T extends number \| number[]>(v: T): string { return Array.isArray(v) ? "arr" : "num"; }` y `return [f(1), f([1])].join("\|");` | `num\|arr` | `Failed to compile ... Type argument 'int32[]' does not satisfy constraint` |
+
+## RT-171
+
+| Cuerpo de `main` | Node | Motor |
+| --- | --- | --- |
+| `function f(v: unknown): string { if (v === undefined) { v = [1]; } if (Array.isArray(v)) { return [0].map(() => v.length).join(","); } return "n"; }` y `return [f(undefined), f([1, 2])].join("\|");` | `1\|2` | `Failed to compile ... No member 'length' on type 'unknown'` |
 
 ## RT-145
 

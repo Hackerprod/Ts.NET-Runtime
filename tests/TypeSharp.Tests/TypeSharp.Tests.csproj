@@ -47,6 +47,8 @@
     <None Update="Fixtures/ConditionalJoin/known-limits.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NullishJoin/cases.jsonl" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/NullishJoin/known-limits.tsv" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/IsArrayNarrow/cases.jsonl" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures/IsArrayNarrow/known-limits.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/*/claims.tsv" CopyToOutputDirectory="PreserveNewest" />
     <None Update="Fixtures/*/fixture.json" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\ROADMAP.md" Link="ROADMAP.md" CopyToOutputDirectory="PreserveNewest" />

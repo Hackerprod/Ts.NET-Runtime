@@ -403,8 +403,10 @@ public sealed class DifferentialTamperTests
         Assert.Contains(DifferentialLogic.ValidateLimits(f.Limits, roadmap.Replace("| " + rt + " |", "| 1 | " + rt + " |"), doc, f.Manifest, f.Cases), p => p.Contains(rt));
         var (relabelled, _) = DifferentialLogic.ParseLimits(f.LimitsText.Select(l => l.Replace("\t" + rt + "\t", "\tRT-9999\t")));
         Assert.Contains(DifferentialLogic.ValidateLimits(relabelled, roadmap, doc, f.Manifest, f.Cases), p => p.Contains("RT-9999"));
-        var (untracked, _) = DifferentialLogic.ParseLimits(f.LimitsText.Select(l => l.StartsWith("instanceof-intersection\t") ? l.Replace("\tRT-153\t", "\t-\t") : l));
-        Assert.Contains(DifferentialLogic.ValidateLimits(untracked, roadmap, doc, f.Manifest, f.Cases), p => p.Contains("'instanceof-intersection'") && p.Contains("no RT row"));
+        // A LOUD class that loses its RT needs an `untracked` ceiling: the first such class of the fixture stands for all.
+        var victim = f.Limits.First(l => l.Kind == "LOUD" && l.Rt != "-");
+        var (untracked, _) = DifferentialLogic.ParseLimits(f.LimitsText.Select(l => l.StartsWith(victim.Class + "\t") ? l.Replace("\t" + victim.Rt + "\t", "\t-\t") : l));
+        Assert.Contains(DifferentialLogic.ValidateLimits(untracked, roadmap, doc, f.Manifest, f.Cases), p => p.Contains("'" + victim.Class + "'") && p.Contains("no RT row"));
 
         var lines = f.RawCases.Split('\n').ToList();
         lines.RemoveAt(lines.Count / 2);

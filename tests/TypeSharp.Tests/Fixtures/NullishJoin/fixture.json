@@ -80,7 +80,6 @@
     "x.ifaceIn.narrow",
     "x.wrongMember.array",
     "x.wrongMember.object",
-    "x.unknownArray.isArray",
     "x.unknownLeft.toString",
     "x.setUnrelated.size",
     "x.setAnyAbsorbed.add",
@@ -97,8 +96,7 @@
     "x.methodLiteral.compare",
     "x.methodLiteral.walkPlus",
     "x.genericBody.restTruthy",
-    "x.int64Wrap.map",
-    "x.unknownLeft.isArrayString"
+    "x.int64Wrap.map"
   ],
   "untracked": {}
 }

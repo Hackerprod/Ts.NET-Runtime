@@ -1,0 +1,25 @@
+# Known disagreements between the engine and the oracle (node and tsc 5.9.3 --strict) in cases.jsonl, one row per class.
+# Columns (tab separated): class, kind, rt, reason, id regex, detail regex, tags regex, flags (optional).
+# kind: SILENT = the engine accepts the program and prints a different result than node (needs an open RT number);
+#       LOUD = tsc accepts it and the engine reports a compile error; LENIENT = tsc rejects it and the engine accepts it.
+# The first row whose kind, id regex, detail regex and tags regex match a disagreement claims it (claims.tsv records every matching class); a class that claims nothing fails the test.
+# rt: an OPEN row of ROADMAP.md (LOUD and SILENT need one; a LENIENT class needs one or the flag by-design, documented in docs/differential-tests.md).
+# flags: by-design (LENIENT: the engine is not a full type checker), catchall (broad class: counted as a weak explanation in the report).
+# The detail is the engine message (LOUD), the engine output (LENIENT) or engine=<output> node=<output> (SILENT).
+# The tags regex is matched against " tag1 tag2 ... " (the tags computed by generate.js from the axes of the program and from tsc);
+# a class never claims by the spelling of an id.
+isarray-alias	LOUD	RT-161	`const isArr = Array.isArray; isArr(v)` is not a guard (tsc narrows through the alias): the false and true branches keep `unknown`.	.	No member	(?=.* isArrayAlias )
+isarray-compared	LOUD	RT-161	`Array.isArray(v) === true` (and `!== false`) is not a guard, like any typeof or instanceof guard compared with a boolean.	.	No member	(?=.* isArrayCompared )
+isarray-switch-true	LOUD	RT-161	`switch (true) { case Array.isArray(v): ... }` does not narrow `v` in the case.	.	No member	(?=.* isArraySwitchCase )
+isarray-element-access	LOUD	RT-161	`Array.isArray(a[0])` does not narrow the element access (tsc narrows `a[0]` with a literal index); element access is not a narrowing path for typeof either.	.	No member	(?=.* isArrayElementAccess )
+isarray-optional-chain	LOUD	RT-161	`Array.isArray(o?.v)` does not narrow `o` or `o.v` in the true branch.	.	No member	(?=.* isArrayOptionalChain )
+isarray-no-array-member	LOUD	RT-160	`Array.isArray(w)` with `w: string | number` (no array-like member): tsc types the true branch `(string & any[]) | (number & any[])`; the engine has no union of intersections, so it leaves the union and `w.length` fails. Never a wrong value: the branch is dead for that static type.	.	No member	(?=.* argNoArray )
+isarray-undecided-member	LOUD	RT-160	A union member that `any[]` could satisfy (`{ length: number }`, an all-optional interface, `object`, `Record<string, any>`) or whose members the engine does not model (`RegExp`) stays on both branches, so a member read on the true branch resolves on a union and fails; the engine does not decide assignability of an array to an object type.	.	No member	(?=.* argUnion )
+lenient-readonly-tuple	LENIENT	RT-160	`!Array.isArray(v)` on `readonly [number, string] | string`: tsc keeps the readonly tuple in the false branch (`v.toUpperCase()` is TS2339); the engine's tuple type has no readonly flag, drops it and accepts. No wrong value: an array never reaches that branch.	.	.	(?=.* argReadonlyTuple )
+lenient-any-isarray	LENIENT	-	`Array.isArray(x)` on `x: any` does not narrow it (tsc: `any[]`, so `x.name` is TS2339): narrowing `any` would also flip the RT-138 `.length` class and change GC/570 images; the engine accepts what tsc rejects and no value is wrong.	.	.	(?=.* argAny )(?=.* tsc:TS2339 )	by-design
+forof-string-literal	LOUD	RT-75	`for (const c of "ab")` over a string literal is rejected.	.	for\.\.\.of requires an iterable	(?=.* forOfStringLiteral )
+forof-tuple	LOUD	RT-75	`for...of` over a tuple (`[number, string]`, `[any, any]`) is rejected.	.	for\.\.\.of requires an iterable	(?=.* forOfTuple )
+forof-snapshot	SILENT	RT-75	A `for...of` over an array iterates a snapshot (docs/lazy-for-of.md): what the body appends is not visited, node visits it (`for (const x of a) { if (n < 3) a.push(x); n++; }` gives 5, the engine 2). The same for `number[]`; `any[]` is now reachable through the guard.	.	.	(?=.* forOfBodyPush )
+any-array-unchecked	SILENT	RT-77	An `any[]` (the narrowed `unknown`) or `any` is handed to a `number[]` parameter or variable without a check, as an `any` value already is: `sum(v)` with `["1", "2"]` prints 0 (node 012).	.	.	(?=.* anyArrayToTyped )
+any-arithmetic	SILENT	RT-77	Arithmetic, bitwise and loose-equality operators on an `any` (or `unknown`) operand do not coerce like JS (`x | 0` with 4294967296, `x * 4294967296`, `x << 1`, `x == 1` with "1"); the elements of the narrowed `any[]` and of `for...of` over `any[]` are such operands. The same programs on `any` are equally wrong on the base.	.	.	(?=.* anyOperand )
+class-array-shadow	SILENT	RT-162	A module-level `class Array { static isArray(...) }` does not shadow the built-in at run time: `Array.isArray(v)` still calls the built-in (the binder correctly does not treat it as a guard).	.	.	(?=.* classArrayShadow )

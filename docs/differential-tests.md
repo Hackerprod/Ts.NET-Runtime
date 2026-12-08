@@ -2,7 +2,11 @@
 
 Una prueba diferencial hace la misma pregunta de tipado sobre muchas combinaciones de tipos y compara el motor con dos oráculos: `tsc 5.9.3 --strict` (¿acepta el programa?) y `node` (¿qué imprime?). Cada discrepancia tiene que estar explicada por una clase de `known-limits.tsv` que cite un ticket RT abierto de [`ROADMAP.md`](../ROADMAP.md). Las pruebas de xUnit no necesitan node, tsc ni red: leen los ficheros de la fixture y ejecutan solo el motor.
 
-Fixtures actuales (`tests/TypeSharp.Tests/Fixtures/<Nombre>/`): `ConditionalJoin` (RT-135a, tipo de `c ? a : b`) y `NullishJoin` (RT-135b, tipo de `a ?? b`). El arnés es común (RT-135c1); la biblioteca de generación y la matriz nueva son RT-135c2.
+Fixtures actuales (`tests/TypeSharp.Tests/Fixtures/<Nombre>/`): `ConditionalJoin` (RT-135a, tipo de `c ? a : b`), `NullishJoin` (RT-135b, tipo de `a ?? b`) e `IsArrayNarrow` (RT-144, tipo de `x` en las dos ramas de `Array.isArray(x)`; ver la sección siguiente). El arnés es común (RT-135c1); la biblioteca de generación y la matriz nueva son RT-135c2.
+
+## `IsArrayNarrow` (RT-144)
+
+Programas con `Array.isArray(x)` y un consumidor de `x` en cada rama; `generate.js` es determinista (sin azar) y lo regenera byte a byte (dos ejecuciones, mismo SHA-256 de `cases.jsonl`). Familias por el primer segmento del id: `g` (matriz de 27 tipos izquierdos por 9 formas de guarda: `c ? a : b`, `if/else`, salida anticipada, `!`, `&&`, `||`, `switch (true)`, `=== true`, cierre), `p` (rutas `o.v` y `this.v`), `h` (flujo, cierres, sombreado, alias, genéricos, tipos parecidos a arreglos), `c` (estrechamientos encadenados y asignaciones), `r77` y `r77i` (aritmética sobre elementos `any`), `s` (las formas de `battlerite`), `fo` (`for...of` sobre `any[]`) y `x` (curados: los repros de las filas RT-144, RT-160, RT-161, RT-162, RT-77 y RT-75). La semilla son los 618 programas de la validación independiente de RT-144; salen del generador 21 de ellos porque fallan por algo ajeno a la guarda (sintaxis o globales que el motor no tiene, un literal de arreglo contra un parámetro unión, alias de tipo recursivos, `entries()`, narrowing en cierres tras la última asignación, `instanceof Array`, una `async main` que el arnés no espera), con su motivo en `UNRELATED` de `generate.js`; los tipos izquierdos `E | number[]` (un miembro de `enum` no se puede usar como valor de su tipo) y los argumentos `new Set([1])`, `new Map([...])` y `[new Foo()]` contra un parámetro unión se sustituyeron por ayudas del preludio (`aSet()`, `aMap()`, `foos()`). Las etiquetas de `tsc` de esta fixture son hechos del programa (`argNoArray`, `argAny`, `argUnknown`, `argReadonlyTuple`, `isArrayCompared`, `isArraySwitchCase`, `isArrayElementAccess`, `isArrayOptionalChain`, `isArrayAlias`, `anyOperand`, `anyArrayToTyped`, `forOfBodyPush`, `classArrayShadow`...). Las clases `SILENT` citan RT-77 (elementos `any`: `x | 0`, `* 4294967296`, `<< 1`, `== 1`, y un `any[]` sin comprobar contra `number[]`), RT-75 (`for...of` recorre una instantánea) y RT-162 (`class Array`); las `LOUD`, RT-160, RT-161 y RT-75 (cadena literal y tupla).
 
 ## Ficheros de una fixture
 
@@ -27,7 +31,7 @@ Una discrepancia la reclama la primera fila de `known-limits.tsv` cuyo `kind`, `
 ## Reglas que comprueba `Fixture_LimitsData` (sin motor)
 
 1. Toda clase `SILENT` cita `RT-n` y esa fila existe como FILA ABIERTA de `ROADMAP.md` (`| RT-n |` al inicio de línea; una fila cerrada `| nn | RT-n |` no vale: un ticket cerrado no mantiene viva una clase). Lo mismo para cualquier RT citado.
-2. Una clase `LOUD` sin RT, o una `LENIENT` sin RT que no sea `by-design`, tiene que figurar en `untracked` de `fixture.json` con un techo de discrepancias que reclama en primer lugar. El techo cuenta discrepancias, no clases: una clase no puede crecer ensanchando una regex. Hoy `untracked` está vacío en las dos fixtures.
+2. Una clase `LOUD` sin RT, o una `LENIENT` sin RT que no sea `by-design`, tiene que figurar en `untracked` de `fixture.json` con un techo de discrepancias que reclama en primer lugar. El techo cuenta discrepancias, no clases: una clase no puede crecer ensanchando una regex. Hoy `untracked` está vacío en las tres fixtures.
 3. `by-design` solo existe en clases `LENIENT` y exige que el nombre de la clase aparezca entre comillas invertidas SOLO dentro de la sección "Límites por diseño" (hasta el siguiente encabezado) de este fichero.
 4. El mismo nombre de clase lleva el mismo RT (y la misma marca `by-design`) en todas las fixtures (`CrossFixture_SameClassSameRt`).
 5. Nombres de clase únicos, `kind` y `flags` conocidos, regex que compilan, cada clase coincide con algún programa y cada etiqueta que menciona su regex de etiquetas existe en algún programa (solo se comprueban las etiquetas dentro de alternancias entre paréntesis `(a|b)` y de lookaheads `(?=.* tag )`; una etiqueta suelta fuera de ellas no se verifica).
@@ -46,7 +50,7 @@ Todas se descubren desde `fixture.json`; ninguna llama a node.
 | Prueba | Qué hace |
 | --- | --- |
 | `Fixture_CasesData`, `Fixture_LimitsData`, `CrossFixture_SameClassSameRt` | Datos, sin motor (milisegundos) |
-| `Group(fixture, group)` | Ejecuta solo los programas de un grupo (hoy 34 en `ConditionalJoin`, por el primer segmento del id, y 36 en `NullishJoin`, por la etiqueta `l:` del tipo izquierdo más el grupo `x` de los curados) y falla con solo sus líneas `unlisted ...` |
+| `Group(fixture, group)` | Ejecuta solo los programas de un grupo (hoy 34 en `ConditionalJoin`, por el primer segmento del id, 36 en `NullishJoin`, por la etiqueta `l:` del tipo izquierdo más el grupo `x` de los curados, y 9 en `IsArrayNarrow`, por el primer segmento del id) y falla con solo sus líneas `unlisted ...` |
 | `Fixture_NoStaleClass(fixture)` | Una clase sin ninguna coincidencia es `stale`; una que coincide pero nunca es la primera es `shadowed`; los techos de `untracked` |
 | `Fixture_Ledger(fixture)` | Compara `claims.tsv` con el resultado real y agrupa la diferencia |
 | `DifferentialTamperTests` | Manipulaciones en memoria (ver abajo) |
@@ -135,9 +139,12 @@ El motor no es un verificador completo de tipos: acepta programas que `tsc --str
 * `lenient-union-arithmetic`: aritmética que tsc rechaza sobre uniones.
 * `lenient-spread-overwritten`: propiedad sobrescrita por un spread posterior (TS2783).
 * `lenient-member`: miembro o índice inexistente en la unión (TS2339, TS7053); además `catchall`.
-* `lenient-type-error`: errores de tipo de tsc (TS2322, TS2349, TS2362, TS2365, TS2367, TS2678) que el motor no comprueba sobre la unión; además `catchall`.
+* `lenient-any-isarray`: `Array.isArray(x)` con `x: any` no estrecha (tsc da `any[]` y rechaza `x.name`, TS2339); estrechar `any` cambiaría además la clase `.length` de RT-138 y las imágenes de `GC/570`.
+* `lenient-type-error`: errores de tipo de tsc (TS2322, TS2349, TS2362, TS2365, TS2367, TS2454, TS2678) que el motor no comprueba sobre la unión; además `catchall`.
 
-Los huecos que sí son defectos tienen fila RT: RT-158 (nulabilidad y `unknown`: `lenient-possibly-undefined`, `lenient-unknown-use`, `lenient-unreachable-nullish`) y RT-159 (`unannotated-return`, `lenient-implicit-any`). Las clases `LOUD` sin fila de antes de RT-135c1 pasan a RT-153 (`instanceof-intersection`), RT-154 (`forof-union`), RT-155 (`union-arithmetic`), RT-156 (`array-literal-element`) y RT-157 (`unknown-member`); `typeof-dead-guard` y `member-on-union` de `ConditionalJoin` citan RT-148 y RT-145 como en `NullishJoin`.
+Dos casos que la guarda `Array.isArray` dejó de tapar con un error de compilación (RT-144) caen aquí por diseño, sin valor erróneo: comparar `v.length === 0` sobre una tupla de longitud fija (TS2367) y usar una `var` asignada solo en una rama (TS2454); el motor los acepta como a cualquier programa que `tsc --strict` rechaza.
+
+Los huecos que sí son defectos tienen fila RT: RT-160 (`lenient-readonly-tuple`: la rama falsa de `readonly [number, string] | string`), RT-158 (nulabilidad y `unknown`: `lenient-possibly-undefined`, `lenient-unknown-use`, `lenient-unreachable-nullish`) y RT-159 (`unannotated-return`, `lenient-implicit-any`). Las clases `LOUD` sin fila de antes de RT-135c1 pasan a RT-153 (`instanceof-intersection`), RT-154 (`forof-union`), RT-155 (`union-arithmetic`), RT-156 (`array-literal-element`) y RT-157 (`unknown-member`); `typeof-dead-guard` y `member-on-union` de `ConditionalJoin` citan RT-148 y RT-145 como en `NullishJoin`.
 
 ## Lo que el arnés no hace
 

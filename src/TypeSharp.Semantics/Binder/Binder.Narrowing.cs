@@ -545,6 +545,147 @@ public sealed partial class Binder
             : new NullCheckNarrowing(symbol, key, original, restType, matchingType);
     }
 
+    // ---- Array.isArray (RT-144) ----------------------------------------------
+
+    // `Array.isArray(x)` is a type guard `x is any[]`. On `unknown` (and `unknown?`) the true branch is `any[]` (the false
+    // branch keeps the original type). On a union the true branch keeps the members that can be an array and the false branch the members that
+    // cannot be one (tsc: the constituents assignable to `any[]` / not assignable). A readonly array and an object type
+    // that `any[]` could satisfy structurally stay on both sides. `any`, a bare type parameter and a type without
+    // members on either side are left alone. The call must resolve to the built-in `Array` (a shadowing local is not it).
+    private NullCheckNarrowing? TryGetIsArrayNarrowing(ExpressionSyntax condition)
+    {
+        if (condition is not CallExpressionSyntax
+            {
+                Callee: MemberAccessExpressionSyntax { MemberName: "isArray", Object: IdentifierExpressionSyntax { Name: "Array" } },
+                IsNullConditional: false,
+                Arguments.Count: 1
+            } call ||
+            !ReferenceEquals(_symbolTable.Lookup("Array"), _builtinArrayNamespace))
+        {
+            return null;
+        }
+
+        Symbol? symbol = null;
+        NarrowKey? key = null;
+        TsType original;
+        if (call.Arguments[0] is IdentifierExpressionSyntax identifier)
+        {
+            symbol = _symbolTable.Lookup(identifier.Name);
+            if (symbol is not (LocalSymbol or ParameterSymbol))
+                return null;
+            original = symbol.Type;
+        }
+        else if (call.Arguments[0] is MemberAccessExpressionSyntax member &&
+                 GetMemberAccessPath(member) is { } memberKey)
+        {
+            key = memberKey;
+            original = BindSilently(() => BindExpression(member).Type);
+        }
+        else
+        {
+            return null;
+        }
+
+        // `unknown` and `unknown?` (a `Map<string, unknown>.get(k)` or an optional `unknown` property: tsc absorbs the
+        // nullish part into `unknown`) narrow to `any[]` on the true branch and stay as they were on the false branch.
+        if (original is TsUnknownType or TsNullableType { ElementType: TsUnknownType })
+            return new NullCheckNarrowing(symbol, key, original, new TsArrayType(TsType.Any), original);
+
+        var members = FlattenForTypeof(original);
+        if (members == null)
+            return null;
+
+        var matching = new List<TsType>();
+        var rest = new List<TsType>();
+        foreach (var candidate in members)
+        {
+            switch (ArrayGuardKind(candidate))
+            {
+                case ArrayGuard.Array:
+                    matching.Add(candidate);
+                    break;
+                case ArrayGuard.NotArray:
+                    rest.Add(candidate);
+                    break;
+                default:
+                    matching.Add(candidate);
+                    rest.Add(candidate);
+                    break;
+            }
+        }
+
+        // A bare type parameter (`T | T[]`) is what the array is not: it stays on the false side only.
+        if (matching.Count == 0 || rest.Count == 0 ||
+            members.Any(m => m is TsTypeParameter) && matching.Any(m => m is not TsArrayType and not TsTupleType))
+        {
+            return null;
+        }
+
+        var matchingType = NormalizeUnion(matching);
+        var restType = NormalizeUnion(rest);
+        if (matchingType.Equals(original) && restType.Equals(original))
+            return null;
+        return new NullCheckNarrowing(symbol, key, original, matchingType, restType);
+    }
+
+    private enum ArrayGuard { Array, NotArray, Either }
+
+    private ArrayGuard ArrayGuardKind(TsType type)
+    {
+        switch (type)
+        {
+            case TsArrayType { IsReadonly: false } or TsTupleType:
+                return ArrayGuard.Array;
+            case TsTypeParameter:
+                return ArrayGuard.NotArray;
+            case TsPrimitiveType or TsLiteralType or TsNullType or TsUndefinedType or TsFunctionType or TsMapType or
+                TsSetType or TsPromiseType or TsEnumType or TsSymbolType:
+                return ArrayGuard.NotArray;
+            case TsGenericType generic:
+                return ArrayGuardKind(generic.Definition);
+            // `any[]` has no string index signature: a `Record<string, V>` is never an array unless V is `any`.
+            case TsRecordType { AcceptsStringKeys: true, ValueType: not TsAnyType }:
+                return ArrayGuard.NotArray;
+            case TsClassType or TsInterfaceType:
+                return RequiresNonArrayMember(type) ? ArrayGuard.NotArray : ArrayGuard.Either;
+            default:
+                return ArrayGuard.Either;
+        }
+    }
+
+    // An object type needs a member `any[]` does not have: `any[]` is then not assignable to it, so it is never an array.
+    private bool RequiresNonArrayMember(TsType type)
+    {
+        bool Required(TsType memberType) => memberType is not (TsNullableType or TsUndefinedType) &&
+            !(memberType is TsUnionType union && union.Types.Any(t => t is TsUndefinedType));
+        bool NotArrayMember(string name) => !IsArrayMemberName(name);
+        switch (type)
+        {
+            case TsClassType cls:
+                for (var current = cls; current != null; current = current.BaseType)
+                {
+                    if (current.Fields.Values.Any(f => !f.IsStatic && NotArrayMember(f.Name) && Required(f.Type)) ||
+                        current.Properties.Values.Any(p => !p.IsStatic && NotArrayMember(p.Name) && Required(p.Type)) ||
+                        current.Methods.Values.Any(m => !m.IsStatic && NotArrayMember(m.Name) && !m.IsOptionalSignature))
+                        return true;
+                }
+                return false;
+            case TsInterfaceType iface:
+                foreach (var (declaring, _) in iface.Bases())
+                {
+                    if (declaring.Properties.Values.Any(p => NotArrayMember(p.Name) && Required(p.Type)) ||
+                        declaring.Methods.Values.Any(m => NotArrayMember(m.Name) && !m.IsOptionalSignature))
+                        return true;
+                }
+                return false;
+            default:
+                return false;
+        }
+    }
+
+    // A member `any[]` has: the one table the binder resolves array members from (BindArrayMember), never a second list.
+    private bool IsArrayMemberName(string name) => BindArrayMember(new TsArrayType(TsType.Any), name, default) != null;
+
     // Types whose static representation is narrower than the JS value of the same typeof kind (int32 / int64 numbers and
     // literal types), so a value that merely passes the typeof test may not fit them.
     private static bool IsWidthSpecificForTypeof(TsType type) => type switch

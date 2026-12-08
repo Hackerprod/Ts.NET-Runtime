@@ -4657,6 +4657,7 @@ public sealed partial class Binder
     {
         return TryGetTypePredicateNarrowing(condition) ??
                TryGetTypeofNarrowing(condition) ??
+               TryGetIsArrayNarrowing(condition) ??
                TryGetInstanceofNarrowing(condition) ??
                TryGetInOperatorNarrowing(condition) ??
                TryGetDiscriminatedUnionNarrowing(condition) ??

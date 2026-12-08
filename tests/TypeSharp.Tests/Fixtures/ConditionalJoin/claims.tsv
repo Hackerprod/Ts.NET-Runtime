@@ -610,6 +610,5 @@ x.mustShape.add	SILENT	integer-literal-width*	RT-137	5c07f4
 x.mustUnresolved.assign	LENIENT	unresolved-type-parameter*	RT-143	-
 x.objectLiteralWidth.absorbedWrite	SILENT	object-literal-width*	RT-137	522df9
 x.objectLiteralWidth.add	SILENT	object-literal-width*	RT-137	5c07f4
-x.strArray.isArray	LOUD	isarray-else-narrowing*	RT-144	-
 x.unresolvedT.assign	LENIENT	unresolved-type-parameter*	RT-143	-
 x.wrapUnresolved.assign	LENIENT	unresolved-type-parameter*	RT-143	-

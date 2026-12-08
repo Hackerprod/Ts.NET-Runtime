@@ -1,0 +1,59 @@
+{
+  "schema": 1,
+  "name": "IsArrayNarrow",
+  "rt": "RT-144",
+  "question": "type of `x` after `Array.isArray(x)` (true and false branch)",
+  "oracle": {
+    "typescript": "5.9.3",
+    "nodeMajor": 26
+  },
+  "groupBy": {
+    "idRegex": "^([^.]+)\\.",
+    "curated": "x."
+  },
+  "cases": 621,
+  "casesSha256": "c30cf2cee98f8a460770cd5ccae8499df2d772fbc0d91cb3f7129ad47ac5e4e1",
+  "duplicateBodyGroups": 0,
+  "exactDuplicateGroups": 0,
+  "groupMinCases": {
+    "c": 70,
+    "fo": 32,
+    "g": 243,
+    "h": 68,
+    "p": 50,
+    "r77": 66,
+    "r77i": 24,
+    "s": 32,
+    "x": 36
+  },
+  "requiredCurated": [
+    "x.unknownArray.isArray",
+    "x.strArray.isArray",
+    "x.tNarrow.isArray",
+    "x.readonlyElse.isArray",
+    "x.shadowArray.isArray"
+  ],
+  "knownCurated": [
+    "x.alias.isArray",
+    "x.anyArrayToTyped.anyParam",
+    "x.anyArrayToTyped.isArray",
+    "x.anyLooseEq.isArray",
+    "x.anyMul.isArray",
+    "x.anyOr0.anyParam",
+    "x.anyOr0.isArray",
+    "x.anyShl.isArray",
+    "x.anyUntouched.isArray",
+    "x.elementAccess.isArray",
+    "x.eqTrue.isArray",
+    "x.forOfStringLiteral.plain",
+    "x.forOfTuple.plain",
+    "x.noArrayMember.isArray",
+    "x.optionalChain.isArray",
+    "x.readonlyTuple.isArray",
+    "x.recordAny.isArray",
+    "x.snapshotForOf.isArray",
+    "x.snapshotForOf.numberArray",
+    "x.switchTrue.isArray"
+  ],
+  "untracked": {}
+}

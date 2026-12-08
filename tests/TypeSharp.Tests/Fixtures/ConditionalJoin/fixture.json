@@ -61,7 +61,6 @@
     "x.mustUnresolved.assign",
     "x.wrapUnresolved.assign",
     "x.bigintNumber.compare",
-    "x.strArray.isArray",
     "x.arrayUnrelated.join",
     "x.arrayUnrelated.map",
     "x.arrayUnrelated.forof",
