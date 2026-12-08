@@ -276,7 +276,6 @@ main.mapU.runAb.cond.arg.switch	LENIENT	lenient-type-error*	-	-
 main.mapU.zero.nn.const.isArray	LOUD	isarray-narrowing*|member-on-union	RT-144	-
 main.nullL.arr12.chain.prop.length	LENIENT	lenient-unreachable-nullish*	RT-158	-
 main.nullL.bigint.cond.iife.add	LENIENT	lenient-type-error*	-	-
-main.nullL.emptyArr.nn.prop.sum	LOUD	forof-union*	RT-154	-
 main.nullL.newBox.nn.arg.str	SILENT	string-conversion*	RT-96	08815e
 main.nullL.newMap.nn.const.instanceof	LOUD	instanceof-intersection*	RT-153	-
 main.nullL.newSet.cond.prop.instanceof	LOUD	instanceof-intersection*|member-on-union	RT-153	-
@@ -454,7 +453,6 @@ main.undefL.arrStrv.and.prop.isArray	LENIENT	lenient-member*	-	-
 main.undefL.arrX.or.iife.upper	LENIENT	lenient-member*	-	-
 main.undefL.bool.condOuter.arg.isArray	LOUD	isarray-narrowing*|member-on-union	RT-144	-
 main.undefL.condMix.condLeft.iife.index	LENIENT	lenient-member*	-	-
-main.undefL.emptyArr.index.arg.sum	LOUD	forof-union*	RT-154	-
 main.undefL.fn.chain.iife.forof	LENIENT	lenient-unreachable-nullish*	RT-158	-
 main.undefL.newBox.index.prop.str	SILENT	string-conversion*	RT-96	08815e
 main.undefL.newMap.index.iife.addOne	LENIENT	lenient-member*	-	-

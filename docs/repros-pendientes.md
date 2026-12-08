@@ -82,7 +82,6 @@ Node devuelve `1,2` en ambos; el motor devuelve `0`, porque los dos enlaces son 
 
 | Cuerpo de `main` | Node | Motor |
 | --- | --- | --- |
-| `const a: any[] = [1, 2]; let s = ""; for (const v of a) s += v; return s;` | `12` | `for...of requires an iterable value, got 'any[]'` |
 | `let s = ""; for (const c of "ab") s += c + "."; return s;` | `a.b.` | `for...of requires an iterable value, got ''ab''` |
 | `const t: [number, string] = [1, "b"]; let s = ""; for (const v of t) s += v; return s;` | `1b` | `for...of requires an iterable value, got '[number, string]'` |
 | `const f = new Float32Array(2); return String(f.length);` | `2` | `Float32Array is not supported yet` |

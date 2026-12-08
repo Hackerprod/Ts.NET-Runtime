@@ -8782,7 +8782,7 @@ public sealed partial class Binder
             TsPrimitiveType { Name: "string" } => TsType.String,
             _ => TsType.Any
         };
-        if (elementType is TsAnyType && iterable.Type is not (TsAnyType or TsClassType or TsInterfaceType or TsMapType or TsSetType))
+        if (elementType is TsAnyType && iterable.Type is not (TsAnyType or TsArrayType or TsClassType or TsInterfaceType or TsMapType or TsSetType))
         {
             _diagnostics.Error($"for...of requires an iterable value, got '{iterable.Type}'",
                 forOf.Iterable.Range.Start);
